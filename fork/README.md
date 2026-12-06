@@ -44,7 +44,9 @@ GitHub Actions 的 [Sync stable upstream and release](https://github.com/HenTaku
 
 查看失败日志中的冲突文件，在 `stable` 上合入对应上游 tag，修复并运行测试；将 `fork/upstream.json` 更新为准确 tag 和 commit，然后推送，再手动运行工作流。不要使用 GitHub 的 Discard commits 覆盖 fork 补丁。
 
-`fork/config.json` 的 `patch_revision` 区分同一上游版本下的补丁修订。发布名为 `v<上游版本>-codexheaders.<修订号>`。上游当前版本比较逻辑只比较三段数字，同一上游版本的补丁修订需要手动安装；不同上游版本正常提示更新。
+`fork/config.json` 的 `patch_revision` 默认为 `0`，发布名直接采用上游正式版本号（例如 `v0.2.27`），后续自动同步也使用不带后缀的版本号。正整数仍可用于兼容旧的 `v<上游版本>-codexheaders.<修订号>` 命名。
+
+当前更新逻辑只比较三段数字，因此从 `v0.2.27-codexheaders.1` 切换到 `v0.2.27` 不会提示升级，需要手动安装；后续数字版本递增时正常提示更新。
 
 ## 本地验证与构建
 

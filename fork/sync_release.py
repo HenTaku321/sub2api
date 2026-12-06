@@ -22,9 +22,9 @@ def release_tag(release, revision):
     tag = release["tag_name"]
     if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise ValueError("Only upstream stable vMAJOR.MINOR.PATCH releases are accepted")
-    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-        raise ValueError("patch_revision must be a positive integer")
-    return f"{tag}-codexheaders.{revision}"
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+        raise ValueError("patch_revision must be a non-negative integer")
+    return tag if revision == 0 else f"{tag}-codexheaders.{revision}"
 
 
 def prepare_merge(old_commit, target_commit, tag):

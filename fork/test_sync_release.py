@@ -8,12 +8,13 @@ from sync_release import git, prepare_merge, release_tag
 
 class ReleaseSyncTests(unittest.TestCase):
     def test_stable_releases_only(self):
+        self.assertEqual(release_tag({"tag_name": "v0.2.28"}, 0), "v0.2.28")
         self.assertEqual(release_tag({"tag_name": "v0.2.28"}, 1), "v0.2.28-codexheaders.1")
         for release in [{"tag_name": "v0.2.28-rc1"}, {"tag_name": "main"},
                         {"tag_name": "v0.2.28", "prerelease": True},
                         {"tag_name": "v0.2.28", "draft": True}]:
             with self.assertRaises(ValueError):
-                release_tag(release, 1)
+                release_tag(release, 0)
 
     @contextlib.contextmanager
     def repository(self):
