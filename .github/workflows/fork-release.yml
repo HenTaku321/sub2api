@@ -24,6 +24,7 @@ jobs:
         with:
           ref: stable
           fetch-depth: 0
+          ssh-key: ${{ secrets.FORK_SYNC_SSH_KEY }}
       - name: Configure merge identity
         run: |
           git config user.name 'github-actions[bot]'

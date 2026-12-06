@@ -22,6 +22,8 @@
 
 默认分支为 `stable`，由最新已验证的上游正式版和本仓库补丁组成；保留的 `main` 是创建 fork 时的上游快照，不是部署分支。
 
+同步推送使用仅限本仓库的 deploy key（`FORK_SYNC_SSH_KEY`），以支持上游工作流文件随版本一并更新；发布使用内置 `GITHUB_TOKEN`，不保存个人访问令牌。
+
 GitHub Actions 的 [Sync stable upstream and release](https://github.com/HenTaku321/sub2api/actions/workflows/fork-release.yml) 每 6 小时检查一次上游正式 Release，也可手动 Run workflow。
 
 流程依次执行：
