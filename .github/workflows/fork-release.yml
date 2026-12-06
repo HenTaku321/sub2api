@@ -1,0 +1,82 @@
+name: Sync stable upstream and release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-stable-release
+  cancel-in-progress: false
+
+jobs:
+  sync-build-release:
+    if: github.repository == 'HenTaku321/sub2api'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: stable
+          fetch-depth: 0
+      - name: Configure merge identity
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Test synchronization behavior
+        run: python3 -B -m unittest discover -s fork -p 'test_*.py' -v
+      - name: Prepare latest stable release without pushing
+        id: plan
+        run: python3 -B fork/sync_release.py
+      - uses: actions/setup-go@v6
+        if: steps.plan.outputs.build == 'true'
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Verify header forwarding and update behavior
+        if: steps.plan.outputs.build == 'true'
+        working-directory: backend
+        run: |
+          test -f internal/service/openai_codex_preserved_headers_test.go
+          go test ./internal/service -run 'TestOpenAICodexPreservedHeaders|TestOpenAIBuildUpstreamRequest|Test.*Update|Test.*Rollback|Test.*Version' -count=1 -timeout=10m
+      - uses: pnpm/action-setup@v6
+        if: steps.plan.outputs.build == 'true'
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        if: steps.plan.outputs.build == 'true'
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build management UI
+        if: steps.plan.outputs.build == 'true'
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - name: Build Linux amd64 release
+        if: steps.plan.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          SOURCE_SHA: ${{ steps.plan.outputs.sha }}
+          UPSTREAM_TAG: ${{ steps.plan.outputs.upstream_tag }}
+        run: bash fork/build-release.sh
+      - name: Verify tracked sources are unchanged by build
+        if: steps.plan.outputs.build == 'true'
+        run: git diff --exit-code HEAD
+      - name: Push validated merge and publish complete package
+        if: steps.plan.outputs.build == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          SOURCE_SHA: ${{ steps.plan.outputs.sha }}
+        run: bash fork/publish-release.sh
+      - name: Explain stopped synchronization
+        if: failure()
+        run: |
+          echo 'Synchronization/build failed. No unverified merge is pushed. Inspect the failed step; merge conflicts require manual resolution.' >> "$GITHUB_STEP_SUMMARY"

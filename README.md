@@ -1,3 +1,6 @@
+> **Codex 请求头透传维护版**：自动跟随上游正式 Release，默认分支为 `stable`。
+> [修改及更新说明](fork/README.md) · [下载带补丁的安装包](https://github.com/HenTaku321/sub2api/releases/latest)
+
 <div align="center">
 
 <img src="assets/logo.svg" alt="Sub2API Logo" width="128" />
