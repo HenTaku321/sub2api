@@ -1,6 +1,6 @@
-/** Decimal units match the traffic page's explicit MB/GB convention. */
-export function formatTrafficBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+/** Payload bytes use decimal KB/MB/GB; null means not recorded. */
+export function formatTrafficBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
   let value = bytes
   let index = 0

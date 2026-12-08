@@ -276,6 +276,9 @@ func (l *openAIWSConnLease) Release() {
 	if !l.released.CompareAndSwap(false, true) {
 		return
 	}
+	if conn, ok := l.conn.ws.(interface{ BindTrafficRequest(context.Context) }); ok {
+		conn.BindTrafficRequest(nil)
+	}
 	l.conn.release()
 	if l.pool != nil {
 		l.pool.notifyAccountPoolChanged(l.accountID)
@@ -1136,6 +1139,9 @@ func (p *openAIWSConnPool) Acquire(ctx context.Context, req openAIWSAcquireReque
 		p.metrics.acquireQueueWaitMs.Add(queueWait.total.Milliseconds())
 	}
 	if lease != nil && lease.conn != nil {
+		if conn, ok := lease.conn.ws.(interface{ BindTrafficRequest(context.Context) }); ok {
+			conn.BindTrafficRequest(ctx)
+		}
 		now := time.Now()
 		lease.idleBefore = lease.conn.idleDuration(now)
 		lease.ageBefore = lease.conn.age(now)

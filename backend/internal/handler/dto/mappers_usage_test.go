@@ -398,3 +398,16 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageTrafficDTOHistoricalAndMeasuredZero(t *testing.T) {
+	old := UsageLogFromService(&service.UsageLog{})
+	raw, err := json.Marshal(old)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"client_received_bytes":null`)
+	var zero int64
+	bytes := int64(42)
+	log := &service.UsageLog{ClientReceivedBytes: &zero, ClientSentBytes: &bytes, UpstreamReceivedBytes: &bytes, UpstreamSentBytes: &zero}
+	user, admin := UsageLogFromService(log), UsageLogFromServiceAdmin(log)
+	require.Equal(t, &zero, user.ClientReceivedBytes)
+	require.Equal(t, &bytes, admin.UpstreamReceivedBytes)
+}

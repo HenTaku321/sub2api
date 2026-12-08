@@ -422,12 +422,6 @@ const routes: RouteRecordRaw[] = [
 
   // ==================== Admin Routes ====================
   {
-    path: '/admin/traffic',
-    name: 'AdminTraffic',
-    component: () => import('@/views/admin/TrafficView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: true, title: 'Traffic statistics', titleKey: 'traffic.title' }
-  },
-  {
     path: '/admin',
     redirect: '/admin/dashboard'
   },

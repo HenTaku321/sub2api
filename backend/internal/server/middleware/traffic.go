@@ -9,8 +9,9 @@ import (
 // The embedded writer preserves Flush, Hijack, CloseNotify and HTTP/2 Push.
 func Traffic(collector *traffic.Collector) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		counter := collector.Client()
-		c.Request = c.Request.WithContext(traffic.WithCounter(c.Request.Context(), counter))
+		ctx := traffic.WithCounter(traffic.NewRequest(c.Request.Context()), collector.Client())
+		counter := traffic.FromContext(ctx)
+		c.Request = c.Request.WithContext(ctx)
 		c.Request.Body = traffic.ReadBody(c.Request.Body, counter.Receive)
 		c.Writer = &trafficWriter{ResponseWriter: c.Writer, counter: counter}
 		c.Next()

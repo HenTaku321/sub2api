@@ -12,6 +12,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
@@ -635,6 +636,14 @@ func (s *GatewayService) billingDeps() *billingDeps {
 func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) {
 	if repo == nil || usageLog == nil {
 		return
+	}
+	if usageLog.ClientReceivedBytes == nil {
+		if b := traffic.Snapshot(ctx); b != nil {
+			usageLog.ClientReceivedBytes = &b.ClientReceived
+			usageLog.ClientSentBytes = &b.ClientSent
+			usageLog.UpstreamReceivedBytes = &b.UpstreamReceived
+			usageLog.UpstreamSentBytes = &b.UpstreamSent
+		}
 	}
 	usageCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()

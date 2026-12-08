@@ -598,6 +598,11 @@ type BatchUpdateRedeemCodesRequest struct {
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
 type UsageLog struct {
+	ClientReceivedBytes   *int64 `json:"client_received_bytes"`
+	ClientSentBytes       *int64 `json:"client_sent_bytes"`
+	UpstreamReceivedBytes *int64 `json:"upstream_received_bytes"`
+	UpstreamSentBytes     *int64 `json:"upstream_sent_bytes"`
+
 	ID        int64  `json:"id"`
 	UserID    int64  `json:"user_id"`
 	APIKeyID  int64  `json:"api_key_id"`

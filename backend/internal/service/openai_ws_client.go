@@ -396,3 +396,9 @@ func (c *coderOpenAIWSClientConn) CloseNow() error {
 	_ = c.conn.CloseNow()
 	return nil
 }
+
+func (c *coderOpenAIWSClientConn) BindTrafficRequest(ctx context.Context) {
+	if conn, ok := c.conn.(interface{ BindRequest(context.Context) }); ok {
+		conn.BindRequest(ctx)
+	}
+}

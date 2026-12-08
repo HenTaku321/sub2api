@@ -610,7 +610,7 @@ func (c *openAIWSClientFrameConn) ReadFrame(ctx context.Context) (coderws.Messag
 		controlCtx = c.controlCtx
 	}
 	msgType, payload, err := readOpenAIWSClientMessageWithTimeoutStart(
-		controlCtx,
+		traffic.WithoutRequest(controlCtx),
 		c.conn,
 		c.interTurnIdleTimeout,
 		coderws.StatusNormalClosure,
@@ -965,6 +965,20 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 
+	// The relay observes a terminal before writing it to the client. Settle its
+	// usage after that write so the final SSE/WS payload is in the snapshot.
+	var pendingTrafficTurn *OpenAIForwardResult
+	var pendingTrafficTurnNo int
+	settleTrafficTurn := func() {
+		if pendingTrafficTurn == nil {
+			return
+		}
+		result, turnNo := pendingTrafficTurn, pendingTrafficTurnNo
+		pendingTrafficTurn = nil
+		if hooks != nil && hooks.AfterTurn != nil {
+			hooks.AfterTurn(turnNo, result, nil)
+		}
+	}
 	completedTurns := atomic.Int32{}
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
@@ -1020,6 +1034,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}()
 			}
+			// The socket read may precede the previous terminal write. Attribute
+			// the original payload only after the lifecycle accepts this turn.
+			traffic.RecordClientReceived(ctx, len(payload))
 			responsesLite := isResponseCreate && isOpenAIResponsesLiteWebSocketPayload(payload)
 			if isResponseCreate {
 				if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, payload, account, responsesLite); normalizeErr != nil {
@@ -1267,9 +1284,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					turnResult.Usage.OutputTokens,
 					turnResult.Usage.CacheReadInputTokens,
 				)
-				if hooks != nil && hooks.AfterTurn != nil {
-					hooks.AfterTurn(turnNo, turnResult, nil)
-				}
+				settleTrafficTurn()
+				pendingTrafficTurn, pendingTrafficTurnNo = turnResult, turnNo
 			},
 			BeforeClientWrite: func(msgType coderws.MessageType, payload []byte) {
 				if msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
@@ -1277,6 +1293,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			},
 			AfterClientWrite: func(msgType coderws.MessageType, payload []byte, writeErr error) {
+				settleTrafficTurn()
 				if msgType == coderws.MessageText && writeErr == nil {
 					eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
 					markOpenAIWSClientVisibleFailure(c, eventType, payload)
@@ -1396,6 +1413,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		FirstTokenMs:                  relayResult.FirstTokenMs,
 	}
 
+	settleTrafficTurn()
 	turnCount := int(completedTurns.Load())
 	if relayExit == nil {
 		logOpenAIWSV2Passthrough(

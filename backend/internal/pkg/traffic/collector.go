@@ -131,6 +131,7 @@ func (c *Collector) Flush(ctx context.Context, stopped bool) error {
 type Counter struct {
 	collector *Collector
 	account   int64
+	request   *Request
 }
 
 func (c *Collector) Client() Counter { return Counter{collector: c} }
@@ -143,6 +144,7 @@ func (c *Collector) Upstream(account int64) Counter {
 func (c Counter) Receive(n int) { c.add(n, false) }
 func (c Counter) Send(n int)    { c.add(n, true) }
 func (c Counter) add(n int, sent bool) {
+	c.request.add(c.account, n, sent)
 	if c.collector == nil || n <= 0 {
 		return
 	}
@@ -170,6 +172,7 @@ func (c Counter) add(n int, sent bool) {
 type counterKey struct{}
 
 func WithCounter(ctx context.Context, counter Counter) context.Context {
+	counter.request = RequestFromContext(ctx)
 	return context.WithValue(ctx, counterKey{}, counter)
 }
 func FromContext(ctx context.Context) Counter {

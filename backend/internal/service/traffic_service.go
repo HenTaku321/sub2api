@@ -17,6 +17,7 @@ type TrafficAccount struct {
 type TrafficRepository interface {
 	traffic.Store
 	Metadata(context.Context) (traffic.Metadata, error)
+	BatchAccounts(context.Context, []int64, string) (map[int64]TrafficAccountWindow, error)
 	Sum(context.Context, string, string) (traffic.Bytes, error)
 	Daily(context.Context, string, string) (map[string]traffic.Bytes, error)
 	Accounts(context.Context, string, string, string, int, int) ([]TrafficAccount, int, error)
@@ -128,4 +129,26 @@ func (s *OpenAIGatewayService) trafficCollector() *traffic.Collector {
 }
 func (s *OpenAIGatewayService) upstreamTrafficContext(ctx context.Context, accountID int64) context.Context {
 	return traffic.WithCounter(ctx, s.trafficCollector().Upstream(accountID))
+}
+
+// Account columns read only the visible IDs, over the current calendar month.
+type TrafficAccountWindow struct {
+	TodayBytes traffic.Bytes `json:"today_bytes"`
+	MonthBytes traffic.Bytes `json:"month_bytes"`
+}
+type TrafficAccountBatch struct {
+	traffic.Metadata
+	Accounts map[int64]TrafficAccountWindow `json:"accounts"`
+}
+
+func (s *TrafficService) BatchAccounts(ctx context.Context, ids []int64) (*TrafficAccountBatch, error) {
+	meta, err := s.repo.Metadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := s.repo.BatchAccounts(ctx, ids, meta.Today)
+	if err != nil {
+		return nil, err
+	}
+	return &TrafficAccountBatch{Metadata: meta, Accounts: accounts}, nil
 }

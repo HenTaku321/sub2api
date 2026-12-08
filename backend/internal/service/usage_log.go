@@ -102,6 +102,12 @@ func ApplyLegacyRequestFields(requestType RequestType, fallbackStream bool, fall
 }
 
 type UsageLog struct {
+	// Nil distinguishes historical/unobserved traffic from a measured zero.
+	ClientReceivedBytes   *int64
+	ClientSentBytes       *int64
+	UpstreamReceivedBytes *int64
+	UpstreamSentBytes     *int64
+
 	ID        int64
 	UserID    int64
 	APIKeyID  int64

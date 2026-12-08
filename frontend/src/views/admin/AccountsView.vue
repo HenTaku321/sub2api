@@ -309,6 +309,16 @@
               <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
             </button>
           </template>
+          <template #cell-traffic="{ row }">
+            <AccountTrafficCell
+              :stats="accountTraffic?.accounts[String(row.id)]"
+              :loading="accountTrafficLoading"
+              :error="accountTrafficError"
+              :stale="accountTraffic?.stale"
+              :started-at="accountTraffic?.started_at"
+              :timezone="accountTraffic?.timezone"
+            />
+          </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
               :stats="todayStatsByAccountId[String(row.id)] ?? null"
@@ -509,6 +519,8 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
+import { trafficAPI, type AccountTrafficBatch } from '@/api/admin/traffic'
+import AccountTrafficCell from '@/components/account/AccountTrafficCell.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
@@ -941,7 +953,36 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   }, 0)
 }
 
+const accountTraffic = ref<AccountTrafficBatch | null>(null)
+const accountTrafficLoading = ref(false)
+const accountTrafficError = ref(false)
+let accountTrafficRequest = 0
+let accountTrafficController: AbortController | null = null
+const refreshTrafficBatch = async () => {
+  const sequence = ++accountTrafficRequest
+  accountTrafficController?.abort()
+  const ids = accounts.value.map(account => account.id)
+  accountTrafficError.value = false
+  accountTrafficLoading.value = false
+  if (hiddenColumns.has('traffic') || ids.length === 0) {
+    accountTraffic.value = null
+    return
+  }
+  const controller = new AbortController()
+  accountTrafficController = controller
+  accountTrafficLoading.value = true
+  try {
+    const data = await trafficAPI.accounts(ids, controller.signal)
+    if (sequence === accountTrafficRequest && !controller.signal.aborted) accountTraffic.value = data
+  } catch {
+    if (sequence === accountTrafficRequest && !controller.signal.aborted) accountTrafficError.value = true
+  } finally {
+    if (sequence === accountTrafficRequest) accountTrafficLoading.value = false
+  }
+}
+
 const refreshTodayStatsBatch = async () => {
+  void refreshTrafficBatch()
   // Why this checks both columns:
   // - today_stats column shows dedicated today's metrics.
   // - usage column also embeds today's stats for Key/Bedrock rows.
@@ -1127,6 +1168,7 @@ const toggleColumn = (key: string) => {
       console.error('Failed to load account today stats after showing column:', error)
     })
   }
+  if (key === 'traffic') void refreshTrafficBatch()
   if (key === 'scheduler_score') {
     // The server only returns scheduler scores when this column is visible, so reload the current page immediately.
     syncAccountListDerivedParams()
@@ -1426,6 +1468,24 @@ watch(loading, (isLoading, wasLoading) => {
     })
   }
 })
+
+// Invalidate synchronously when visible IDs change. A queued watcher could
+// otherwise abort the fresh batch started by an incremental table refresh.
+watch(() => accounts.value.map(row => row.id).join(','), () => {
+  accountTrafficController?.abort()
+  accountTrafficRequest++
+  accountTrafficLoading.value = false
+  accountTrafficError.value = false
+  if (accountTraffic.value) {
+    const ids = new Set(accounts.value.map(row => String(row.id)))
+    accountTraffic.value = {
+      ...accountTraffic.value,
+      accounts: Object.fromEntries(
+        Object.entries(accountTraffic.value.accounts).filter(([id]) => ids.has(id))
+      )
+    }
+  }
+}, { flush: 'sync' })
 
 watch(accounts, (rows) => {
   const visibleIDs = new Set(rows.map((row) => String(row.id)))
@@ -1877,7 +1937,8 @@ const allColumns = computed(() => {
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
-    { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false }
+    { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false },
+    { key: 'traffic', label: t('traffic.column'), sortable: false }
   ]
   if (!authStore.isSimpleMode) {
     c.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })
@@ -2675,6 +2736,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  accountTrafficController?.abort()
+  accountTrafficRequest++
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)

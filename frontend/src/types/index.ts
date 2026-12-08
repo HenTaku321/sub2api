@@ -1839,6 +1839,12 @@ export type ImageSizeSource = 'output' | 'input' | 'default' | 'legacy'
 export type ImageSizeBreakdown = Record<string, number>
 
 export interface UsageLog {
+  /** Missing historical measurements remain null, not zero. */
+  client_received_bytes?: number | null
+  client_sent_bytes?: number | null
+  upstream_received_bytes?: number | null
+  upstream_sent_bytes?: number | null
+
   id: number
   user_id: number
   api_key_id: number

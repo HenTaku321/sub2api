@@ -13,42 +13,15 @@ export interface TrafficMetadata {
   stale: boolean
   today: string
 }
-export interface TrafficSummary extends TrafficMetadata {
+export interface AccountTraffic {
   today_bytes: TrafficBytes
   month_bytes: TrafficBytes
 }
-export interface TrafficTrend extends TrafficMetadata {
-  start_date: string
-  end_date: string
-  points: { date: string; bytes: TrafficBytes | null }[]
+export interface AccountTrafficBatch extends TrafficMetadata {
+  accounts: Record<string, AccountTraffic>
 }
-export interface TrafficAccount extends TrafficBytes {
-  account_id: number
-  account_name: string
-  deleted: boolean
-}
-export interface TrafficAccounts extends TrafficMetadata {
-  items: TrafficAccount[]
-  total: number
-  page: number
-  page_size: number
-}
-export interface TrafficQuery {
-  start_date?: string
-  end_date?: string
-  search?: string
-  page?: number
-  page_size?: number
-}
-
 export const trafficAPI = {
-  async summary(): Promise<TrafficSummary> {
-    return (await apiClient.get<TrafficSummary>('/admin/traffic/summary')).data
-  },
-  async trend(params: TrafficQuery): Promise<TrafficTrend> {
-    return (await apiClient.get<TrafficTrend>('/admin/traffic/trend', { params })).data
-  },
-  async accounts(params: TrafficQuery): Promise<TrafficAccounts> {
-    return (await apiClient.get<TrafficAccounts>('/admin/traffic/accounts', { params })).data
+  async accounts(account_ids: number[], signal?: AbortSignal): Promise<AccountTrafficBatch> {
+    return (await apiClient.post<AccountTrafficBatch>('/admin/accounts/traffic/batch', { account_ids }, { signal })).data
   }
 }

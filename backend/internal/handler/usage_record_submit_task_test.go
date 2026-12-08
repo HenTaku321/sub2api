@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -218,4 +219,17 @@ func TestOpenAIGatewayHandlerSubmitOpenAIUsageRecordTask_SearchCountUsesMandator
 	close(release)
 
 	require.True(t, called.Load(), "search surcharge usage task must be mandatory when async submit is dropped")
+}
+
+func TestUsageTaskFreezesTrafficBeforeWorkerRuns(t *testing.T) {
+	parent := traffic.NewRequest(context.Background())
+	var collector *traffic.Collector
+	counter := traffic.FromContext(traffic.WithCounter(parent, collector.Upstream(1)))
+	counter.Receive(123)
+	var captured *traffic.Bytes
+	task, _ := wrapUsageRecordTaskContext(parent, func(ctx context.Context) { captured = traffic.Snapshot(ctx) })
+	counter.Receive(456)
+	task(context.Background())
+	require.Equal(t, &traffic.Bytes{UpstreamReceived: 123}, captured)
+	require.Equal(t, &traffic.Bytes{UpstreamReceived: 456}, traffic.Snapshot(parent))
 }

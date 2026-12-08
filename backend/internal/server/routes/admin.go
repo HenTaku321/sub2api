@@ -38,10 +38,6 @@ func RegisterAdminRoutes(
 
 		// 仪表盘
 		registerDashboardRoutes(admin, h)
-		traffic := admin.Group("/traffic")
-		traffic.GET("/summary", h.Admin.Traffic.Summary)
-		traffic.GET("/trend", h.Admin.Traffic.Trend)
-		traffic.GET("/accounts", h.Admin.Traffic.Accounts)
 
 		// 用户管理
 		registerUserManagementRoutes(admin, h)
@@ -414,6 +410,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/today-stats", h.Admin.Account.GetTodayStats)
 		accounts.POST("/usage/batch", h.Admin.Account.GetBatchUsage)
 		accounts.POST("/today-stats/batch", h.Admin.Account.GetBatchTodayStats)
+		accounts.POST("/traffic/batch", h.Admin.Traffic.BatchAccounts)
 		accounts.POST("/:id/clear-rate-limit", h.Admin.Account.ClearRateLimit)
 		accounts.POST("/:id/reset-quota", h.Admin.Account.ResetQuota)
 		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)

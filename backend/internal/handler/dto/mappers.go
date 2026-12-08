@@ -699,6 +699,11 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		requestedModel = l.Model
 	}
 	return UsageLog{
+		ClientReceivedBytes:   l.ClientReceivedBytes,
+		ClientSentBytes:       l.ClientSentBytes,
+		UpstreamReceivedBytes: l.UpstreamReceivedBytes,
+		UpstreamSentBytes:     l.UpstreamSentBytes,
+
 		ID:                        l.ID,
 		UserID:                    l.UserID,
 		APIKeyID:                  l.APIKeyID,

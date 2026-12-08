@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/coder/websocket"
 )
@@ -82,10 +83,14 @@ type WSConn interface {
 type WebSocket struct {
 	*websocket.Conn
 	counter Counter
+	request atomic.Pointer[Request]
 }
 
 func WrapWebSocket(conn *websocket.Conn, counter Counter) *WebSocket {
-	return &WebSocket{Conn: conn, counter: counter}
+	wrapped := &WebSocket{Conn: conn, counter: counter}
+	wrapped.request.Store(counter.request)
+	wrapped.counter.request = nil
+	return wrapped
 }
 func Accept(w http.ResponseWriter, r *http.Request, opts *websocket.AcceptOptions) (*WebSocket, error) {
 	conn, err := websocket.Accept(w, r, opts)
@@ -99,7 +104,7 @@ func (c *WebSocket) Read(ctx context.Context) (websocket.MessageType, []byte, er
 	if err != nil {
 		return kind, nil, err
 	}
-	p, err := io.ReadAll(&countingReader{Reader: r, count: c.counter.Receive})
+	p, err := io.ReadAll(&countingReader{Reader: r, count: func(n int) { c.count(ctx, n, false) }})
 	return kind, p, err
 }
 func (c *WebSocket) Write(ctx context.Context, kind websocket.MessageType, p []byte) error {
@@ -108,7 +113,7 @@ func (c *WebSocket) Write(ctx context.Context, kind websocket.MessageType, p []b
 		return err
 	}
 	n, writeErr := w.Write(p)
-	c.counter.Send(n)
+	c.count(ctx, n, true)
 	closeErr := w.Close()
 	if writeErr != nil {
 		return writeErr
@@ -131,3 +136,20 @@ func WriteJSON(ctx context.Context, c WSConn, value any) error {
 }
 
 func IsCountedBody(body io.ReadCloser) bool { _, ok := body.(*countingBody); return ok }
+
+// Binding follows a pool lease, not the connection's original dial request.
+// Resolve it when bytes arrive: the pool reader can start while the lease is idle.
+func (c *WebSocket) BindRequest(ctx context.Context) {
+	c.request.Store(RequestFromContext(ctx))
+}
+func (c *WebSocket) count(ctx context.Context, n int, sent bool) {
+	counter := c.counter
+	counter.request = RequestFromContext(ctx)
+	if counter.request == nil {
+		counter.request = c.request.Load()
+	}
+	if suppressed, _ := ctx.Value(suppressRequestKey{}).(bool); suppressed {
+		counter.request = nil
+	}
+	counter.add(n, sent)
+}

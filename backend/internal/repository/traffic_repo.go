@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 type trafficRepository struct{ db *sql.DB }
@@ -118,4 +119,32 @@ func (r *trafficRepository) Accounts(ctx context.Context, start, end, search str
 		out = append(out, a)
 	}
 	return out, total, rows.Err()
+}
+
+func (r *trafficRepository) BatchAccounts(ctx context.Context, ids []int64, today string) (map[int64]service.TrafficAccountWindow, error) {
+	out := make(map[int64]service.TrafficAccountWindow, len(ids))
+	for _, id := range ids {
+		out[id] = service.TrafficAccountWindow{}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT account_id,
+ COALESCE(SUM(upstream_received_bytes) FILTER (WHERE bucket_date=$2::date),0),
+ COALESCE(SUM(upstream_sent_bytes) FILTER (WHERE bucket_date=$2::date),0),
+ COALESCE(SUM(upstream_received_bytes),0),COALESCE(SUM(upstream_sent_bytes),0)
+ FROM traffic_daily WHERE account_id=ANY($1) AND bucket_date BETWEEN $3::date AND $2::date GROUP BY account_id`, pq.Array(ids), today, today[:7]+"-01")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var value service.TrafficAccountWindow
+		if err := rows.Scan(&id, &value.TodayBytes.UpstreamReceived, &value.TodayBytes.UpstreamSent, &value.MonthBytes.UpstreamReceived, &value.MonthBytes.UpstreamSent); err != nil {
+			return nil, err
+		}
+		out[id] = value
+	}
+	return out, rows.Err()
 }
