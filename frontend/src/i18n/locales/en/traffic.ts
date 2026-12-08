@@ -9,10 +9,12 @@ export default {
   "started": "Collection started",
   "loading": "Loading…",
   "column": "Traffic",
+  "upload": "Upload",
+  "download": "Download",
   "clientShort": "Client",
   "upstreamShort": "Upstream",
   "staleShort": "May be incomplete",
-  "requestHint": "Directions are relative to sub2api: ↓ received, ↑ sent. Actual request payload bytes include retries. Historical or unobserved measurements show —.",
+  "requestHint": "The list uses the client perspective: ↑ upload to sub2api, ↓ download from sub2api. Upstream details count payload bytes exchanged with sub2api, including retries, and may differ from client traffic. Historical or unobserved measurements show —.",
   "loadError": "Traffic unavailable",
   "accountHint": "Today / this month upstream payload: ↓ received, ↑ sent. Includes failures and retries; saved in batches about every 15 seconds."
 }

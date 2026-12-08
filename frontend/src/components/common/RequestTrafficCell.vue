@@ -1,18 +1,42 @@
 <template>
-  <div class="whitespace-nowrap text-xs tabular-nums" :title="t('traffic.requestHint')">
-    <div>
-      <span class="text-gray-500">{{ t('traffic.clientShort') }}</span>
-      ↓ {{ formatTrafficBytes(row.client_received_bytes) }} ↑ {{ formatTrafficBytes(row.client_sent_bytes) }}
-    </div>
-    <div class="mt-1">
-      <span class="text-gray-500">{{ t('traffic.upstreamShort') }}</span>
-      ↓ {{ formatTrafficBytes(row.upstream_received_bytes) }} ↑ {{ formatTrafficBytes(row.upstream_sent_bytes) }}
-    </div>
+  <div class="flex items-center gap-1.5">
+    <dl class="grid grid-cols-[auto_auto] items-center gap-x-2 gap-y-1 whitespace-nowrap text-xs tabular-nums">
+      <dt class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+        <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
+        {{ t('traffic.upload') }}
+      </dt>
+      <dd class="font-medium text-gray-900 dark:text-white">{{ formatTrafficBytes(row.client_received_bytes) }}</dd>
+      <dt class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+        <Icon name="arrowDown" size="sm" class="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" aria-hidden="true" />
+        {{ t('traffic.download') }}
+      </dt>
+      <dd class="font-medium text-gray-900 dark:text-white">{{ formatTrafficBytes(row.client_sent_bytes) }}</dd>
+    </dl>
+    <HelpTooltip width-class="w-72">
+      <div class="space-y-2 whitespace-normal">
+        <div class="font-medium">{{ t('traffic.upstreamShort') }}</div>
+        <dl class="grid grid-cols-[auto_auto] items-center gap-x-3 gap-y-1 whitespace-nowrap tabular-nums">
+          <dt class="inline-flex items-center gap-1 text-gray-300">
+            <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+            {{ t('traffic.upstreamSent') }}
+          </dt>
+          <dd class="text-right font-medium">{{ formatTrafficBytes(row.upstream_sent_bytes) }}</dd>
+          <dt class="inline-flex items-center gap-1 text-gray-300">
+            <Icon name="arrowDown" size="sm" class="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+            {{ t('traffic.upstreamReceived') }}
+          </dt>
+          <dd class="text-right font-medium">{{ formatTrafficBytes(row.upstream_received_bytes) }}</dd>
+        </dl>
+        <p class="text-gray-300">{{ t('traffic.requestHint') }}</p>
+      </div>
+    </HelpTooltip>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { formatTrafficBytes } from '@/utils/traffic'
 import type { UsageLog } from '@/types'
 

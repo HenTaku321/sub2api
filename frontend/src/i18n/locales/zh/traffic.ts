@@ -9,10 +9,12 @@ export default {
   "started": "采集开始",
   "loading": "加载中…",
   "column": "流量",
+  "upload": "上传",
+  "download": "下载",
   "clientShort": "客户端",
   "upstreamShort": "上游",
   "staleShort": "数据可能不完整",
-  "requestHint": "收发方向以 sub2api 为准：↓ 接收，↑ 发送。统计本次请求实际传输的正文，包含重试；旧记录或无法观测的流量显示 —。",
+  "requestHint": "列表以客户端视角显示：↑ 上传至 sub2api，↓ 从 sub2api 下载。上游明细统计 sub2api 与上游实际传输的正文，包含重试，可能与客户端流量不同。旧记录或无法观测的流量显示 —。",
   "loadError": "流量加载失败",
   "accountHint": "今日 / 本月上游正文流量；↓ 从上游接收，↑ 向上游发送。包含失败请求和重试，约 15 秒批量保存。"
 }
