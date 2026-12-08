@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	hclog "github.com/hashicorp/go-hclog"
 	hcplugin "github.com/hashicorp/go-plugin"
@@ -302,7 +303,7 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	}
 	sendErr := make(chan error, 1)
 	go func() {
-		err := sendPluginRequestBody(stream, request.Body)
+		err := sendPluginRequestBody(stream, request.Body, traffic.FromContext(ctx))
 		sendErr <- err
 		if err != nil {
 			cancel()
@@ -348,7 +349,7 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 		ProtoMajor:    int(start.ProtocolMajor),
 		ProtoMinor:    int(start.ProtocolMinor),
 		Header:        headersFromPlugin(start.Headers),
-		Body:          body,
+		Body:          traffic.ReadBody(body, traffic.FromContext(ctx).Receive),
 		ContentLength: start.ContentLength,
 		Request:       request,
 	}, nil
@@ -387,7 +388,11 @@ func normalizePluginRPCError(ctx context.Context, operation string, err error, r
 	}
 }
 
-func sendPluginRequestBody(stream pluginv1.TransportPlugin_ForwardClient, body io.ReadCloser) error {
+func sendPluginRequestBody(stream pluginv1.TransportPlugin_ForwardClient, body io.ReadCloser, counters ...traffic.Counter) error {
+	var counter traffic.Counter
+	if len(counters) > 0 {
+		counter = counters[0]
+	}
 	if body != nil {
 		defer func() { _ = body.Close() }()
 		buffer := make([]byte, 32*1024)
@@ -398,6 +403,7 @@ func sendPluginRequestBody(stream pluginv1.TransportPlugin_ForwardClient, body i
 				if sendErr := stream.Send(&pluginv1.ForwardRequest{Frame: &pluginv1.ForwardRequest_BodyChunk{BodyChunk: chunk}}); sendErr != nil {
 					return sendErr
 				}
+				counter.Send(read)
 			}
 			if err == io.EOF {
 				break

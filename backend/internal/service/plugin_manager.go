@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 )
 
@@ -41,6 +42,7 @@ type pluginRoute struct {
 
 // PluginManager 管理插件安装、配置、进程生命周期和 OpenAI OAuth 能力绑定。
 type PluginManager struct {
+	traffic   *traffic.Collector
 	repo      PluginRepository
 	encryptor SecretEncryptor
 	cfg       *config.Config
@@ -965,6 +967,7 @@ func (m *PluginManager) RoundTripOpenAIOAuth(ctx context.Context, request *http.
 	if !route.runtime.beginRequest() {
 		return nil, true, errors.New("OpenAI OAuth 插件正在停止")
 	}
+	ctx = traffic.WithCounter(ctx, m.traffic.Upstream(account.ID))
 	response, err := route.runtime.roundTrip(ctx, request, proxyURL, account)
 	if err != nil {
 		route.runtime.finishRequest()

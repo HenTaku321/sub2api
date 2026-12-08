@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -51,7 +53,13 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	schedulerSnapshotSvc := service.NewSchedulerSnapshotService(nil, nil, nil, nil, cfg)
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 
+	trafficStore := &cleanupTrafficStore{}
+	trafficCollector := traffic.NewCollector(trafficStore, time.UTC)
+	trafficCollector.Start()
+	trafficCollector.Client().Send(17)
+
 	cleanup := provideCleanup(
+		trafficCollector,
 		nil, // entClient
 		nil, // redis
 		&service.OpsMetricsCollector{},
@@ -109,4 +117,21 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	require.NotPanics(t, func() {
 		cleanup()
 	})
+	require.True(t, trafficStore.stopped, "cleanup must save and stop traffic before closing storage")
+	require.Len(t, trafficStore.rows, 1)
+	require.Equal(t, int64(17), trafficStore.rows[0].ClientSent)
+}
+
+type cleanupTrafficStore struct {
+	rows    []traffic.Bucket
+	stopped bool
+}
+
+func (*cleanupTrafficStore) Initialize(context.Context, string) (traffic.Metadata, error) {
+	return traffic.Metadata{}, nil
+}
+func (s *cleanupTrafficStore) Save(_ context.Context, _ string, rows []traffic.Bucket, stopped bool) error {
+	s.rows = rows
+	s.stopped = stopped
+	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	coderws "github.com/coder/websocket"
 )
 
@@ -18,7 +19,7 @@ type openAIWSClientReadResult struct {
 // their close frame, then closes the transport and joins that reader.
 func ReadOpenAIWSClientMessage(
 	controlCtx context.Context,
-	conn *coderws.Conn,
+	conn traffic.WSConn,
 	timeout time.Duration,
 	timeoutStatus coderws.StatusCode,
 	timeoutReason string,
@@ -39,7 +40,7 @@ func ReadOpenAIWSClientMessage(
 // timeoutActive is nil, a positive timeout starts immediately.
 func readOpenAIWSClientMessageWithTimeoutStart(
 	controlCtx context.Context,
-	conn *coderws.Conn,
+	conn traffic.WSConn,
 	timeout time.Duration,
 	timeoutStatus coderws.StatusCode,
 	timeoutReason string,

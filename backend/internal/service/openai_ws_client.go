@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
 
 const openAIWSMessageReadLimitBytes int64 = 16 * 1024 * 1024
@@ -150,7 +150,7 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		}
 		var body []byte
 		if resp != nil && resp.Body != nil {
-			body, _ = io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+			body, _ = io.ReadAll(io.LimitReader(traffic.ReadBody(resp.Body, traffic.FromContext(ctx).Receive), 8<<10))
 			_ = resp.Body.Close()
 		}
 		return nil, status, respHeaders, &openAIWSHandshakeError{Body: body, Err: err}
@@ -162,7 +162,7 @@ func (d *coderOpenAIWSClientDialer) Dial(
 	if resp != nil {
 		respHeaders = cloneHeader(resp.Header)
 	}
-	wrapped.conn = conn
+	wrapped.conn = traffic.WrapWebSocket(conn, traffic.FromContext(ctx))
 	return wrapped, 0, respHeaders, nil
 }
 
@@ -289,7 +289,7 @@ func (d *coderOpenAIWSClientDialer) SnapshotTransportMetrics() OpenAIWSTransport
 }
 
 type coderOpenAIWSClientConn struct {
-	conn          *coderws.Conn
+	conn          traffic.WSConn
 	upstreamPings atomic.Int64
 }
 
@@ -309,7 +309,7 @@ func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return wsjson.Write(ctx, c.conn, value)
+	return traffic.WriteJSON(ctx, c.conn, value)
 }
 
 func (c *coderOpenAIWSClientConn) ReadMessage(ctx context.Context) ([]byte, error) {

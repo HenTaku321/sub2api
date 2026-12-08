@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	coderws "github.com/coder/websocket"
@@ -264,7 +265,7 @@ func googleSecurityAuditError(c *gin.Context, decision *securityaudit.Decision) 
 	}})
 }
 
-func writeSecurityAuditWSError(ctx context.Context, conn *coderws.Conn, decision *securityaudit.Decision) {
+func writeSecurityAuditWSError(ctx context.Context, conn traffic.WSConn, decision *securityaudit.Decision) {
 	if conn == nil || decision == nil {
 		return
 	}

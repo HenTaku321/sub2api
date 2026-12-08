@@ -12,6 +12,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
@@ -183,6 +185,7 @@ func ProvideOpenAITokenProvider(
 func ProvidePluginManager(repo PluginRepository, encryptor SecretEncryptor, cfg *config.Config, hostInfo PluginHostInfo, kvStore PluginKVStore, gateway *OpenAIGatewayService) *PluginManager {
 	manager := NewPluginManager(repo, encryptor, cfg, hostInfo, kvStore)
 	manager.SetAccountDirectory(gateway)
+	manager.traffic = gateway.trafficCollector()
 	return manager
 }
 
@@ -865,6 +868,8 @@ func ProvideAPIKeyService(
 
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
+	ProvideTrafficCollector,
+	NewTrafficService,
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,
@@ -1103,4 +1108,23 @@ func ProvideClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeT
 	s := NewClaudeResetCreditService(accounts, tokens, proxies, settings)
 	s.ConfigureRedemption(idem, locks)
 	return s
+}
+
+func ProvideTrafficCollector(repo TrafficRepository) (*traffic.Collector, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	meta, err := repo.Initialize(ctx, timezone.Location().String())
+	if err != nil {
+		return nil, err
+	}
+	loc, err := time.LoadLocation(meta.Timezone)
+	if err != nil {
+		return nil, err
+	}
+	collector := traffic.NewCollector(repo, loc)
+	if err := collector.Flush(ctx, false); err != nil {
+		return nil, err
+	}
+	collector.Start()
+	return collector, nil
 }

@@ -163,6 +163,7 @@ export default {
 
   // Navigation
   nav: {
+    traffic: "Traffic statistics",
     dashboard: 'Dashboard',
     announcements: 'Announcements',
     apiKeys: 'API Keys',

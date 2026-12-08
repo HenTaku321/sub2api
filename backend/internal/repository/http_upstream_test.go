@@ -2,6 +2,7 @@ package repository
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -251,6 +253,8 @@ func TestHTTPUpstreamDoFallsBackToOfficialGrokAPIOnCLIAccessDenied(t *testing.T)
 	upstream := NewHTTPUpstream(nil)
 	svc, ok := upstream.(*httpUpstreamService)
 	require.True(t, ok)
+	store := &trafficTransportStore{}
+	svc.traffic = traffic.NewCollector(store, time.UTC)
 
 	const accountID int64 = 4421
 	isolation := svc.getIsolationMode()
@@ -316,6 +320,11 @@ func TestHTTPUpstreamDoFallsBackToOfficialGrokAPIOnCLIAccessDenied(t *testing.T)
 	require.Empty(t, fallbackHeaders.Get("x-grok-client-mode"))
 	require.Empty(t, fallbackHeaders.Get("x-authenticateresponse"))
 	require.Empty(t, fallbackHeaders.Get("User-Agent"))
+	require.NoError(t, svc.traffic.Flush(context.Background(), false))
+	require.Len(t, store.rows, 1)
+	require.Equal(t, accountID, store.rows[0].AccountID)
+	require.Equal(t, int64(2*len(payload)), store.rows[0].UpstreamSent, "both attempts consumed traffic")
+	require.Equal(t, int64(len(`{"error":"Access denied"}`)+len(responseBody)), store.rows[0].UpstreamReceived, "discarded error response must count once")
 }
 
 func TestGrokAccessDeniedFallbackRecognizesChatEndpointPermissionDenied(t *testing.T) {

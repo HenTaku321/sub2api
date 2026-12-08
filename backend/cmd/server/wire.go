@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/server"
@@ -82,6 +83,7 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 }
 
 func provideCleanup(
+	trafficCollector *traffic.Collector,
 	entClient *ent.Client,
 	rdb *redis.Client,
 	opsMetricsCollector *service.OpsMetricsCollector,
@@ -421,6 +423,13 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"TrafficCollector", func() error {
+				// Producers may consume the shared cleanup timeout. Give the final
+				// traffic snapshot its own bounded window before closing the DB.
+				flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer flushCancel()
+				return trafficCollector.Stop(flushCtx)
+			}},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil

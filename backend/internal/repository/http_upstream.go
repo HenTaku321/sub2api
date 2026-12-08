@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/mod/semver"
@@ -161,6 +162,7 @@ type openAIHTTP2FallbackState struct {
 // 7. 代理变更时清空旧连接池，避免复用错误代理
 // 8. 账号并发数与连接池上限对应（账号隔离策略下）
 type httpUpstreamService struct {
+	traffic *traffic.Collector
 	cfg     *config.Config                  // 全局配置
 	mu      sync.RWMutex                    // 保护 clients map 的读写锁
 	clients map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
@@ -216,7 +218,9 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	}
 
 	// 执行请求（按配置对上游 JSON 请求体做 gzip 压缩）
+	req = req.WithContext(traffic.WithCounter(req.Context(), s.traffic.Upstream(accountID)))
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client = s.httpClientWithTraffic(client)
 	client = s.httpClientWithGzip(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
@@ -278,7 +282,9 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		return nil, err
 	}
 
+	req = req.WithContext(traffic.WithCounter(req.Context(), s.traffic.Upstream(accountID)))
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client = s.httpClientWithTraffic(client)
 	client = s.httpClientWithGzip(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
@@ -317,7 +323,9 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		cancel()
 		return resp, err
 	}
-	decompressResponseBody(resp)
+	if !traffic.IsCountedBody(resp.Body) {
+		decompressResponseBody(resp)
+	}
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	return resp, nil
 }
@@ -1626,4 +1634,23 @@ func (d *decompressedBody) Close() error {
 		_ = rc.Close()
 	}
 	return d.closer.Close()
+}
+
+func ProvideHTTPUpstream(cfg *config.Config, collector *traffic.Collector) service.HTTPUpstream {
+	upstream := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	upstream.traffic = collector
+	return upstream
+}
+func (s *httpUpstreamService) TrafficCollector() *traffic.Collector { return s.traffic }
+func (s *httpUpstreamService) httpClientWithTraffic(client *http.Client) *http.Client {
+	if s.traffic == nil {
+		return client
+	}
+	clone := *client
+	base := clone.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone.Transport = traffic.Transport{Base: base, DecodeResponse: decompressResponseBody}
+	return &clone
 }

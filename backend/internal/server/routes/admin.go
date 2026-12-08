@@ -38,6 +38,10 @@ func RegisterAdminRoutes(
 
 		// 仪表盘
 		registerDashboardRoutes(admin, h)
+		traffic := admin.Group("/traffic")
+		traffic.GET("/summary", h.Admin.Traffic.Summary)
+		traffic.GET("/trend", h.Admin.Traffic.Trend)
+		traffic.GET("/accounts", h.Admin.Traffic.Accounts)
 
 		// 用户管理
 		registerUserManagementRoutes(admin, h)

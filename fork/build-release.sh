@@ -27,3 +27,8 @@ cat > "$release_dir/notes.md" <<EOF
 - 源码合并、请求头回归测试和完整前后端构建通过后才发布。
 - 不会自动部署到服务器。
 EOF
+
+if [[ -f "fork/releases/v${VERSION}.md" ]]; then
+  printf '\n' >> "$release_dir/notes.md"
+  cat "fork/releases/v${VERSION}.md" >> "$release_dir/notes.md"
+fi
