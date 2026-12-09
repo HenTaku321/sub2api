@@ -157,7 +157,7 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 	if s.rateLimitService != nil {
 		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, typesafe.JevLatestModel)
 	}
-	if !shouldDisable && !s.shouldFailoverUpstreamError(resp.StatusCode) {
+	if !shouldDisable && !s.shouldFailoverUpstreamError(resp.StatusCode) && !account.ShouldRetryOnSameAccount(resp.StatusCode) {
 		appendOpsUpstreamError(c, event)
 		return &SystemOneUpstreamError{StatusCode: resp.StatusCode}
 	}
@@ -168,7 +168,7 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 		StatusCode:             resp.StatusCode,
 		ResponseBody:           respBody,
 		ResponseHeaders:        resp.Header.Clone(),
-		RetryableOnSameAccount: !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+		RetryableOnSameAccount: !shouldDisable && account.ShouldRetryOnSameAccount(resp.StatusCode),
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		failoverErr.Stage = GatewayFailureStageAccountAuth

@@ -1089,6 +1089,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			} else {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					account.ApplySameAccountRetryPolicy(failoverErr)
 					if failoverClientGone(c) {
 						reqLog.Info("openai.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),
@@ -1132,10 +1133,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-c.Request.Context().Done():
+							if failoverErr.AccountRetryConfigured {
+								service.SetAccountRetryTarget(c.Request.Context(), account.ID)
+							}
+							if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 								return
-							case <-time.After(retryDelay):
+							}
+							if c.Writer.Written() {
+								streamStarted = true
 							}
 							continue
 						}
@@ -1738,6 +1743,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			} else {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					account.ApplySameAccountRetryPolicy(failoverErr)
 					if failoverClientGone(c) {
 						reqLog.Info("openai_messages.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),
@@ -1777,10 +1783,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai_messages.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-c.Request.Context().Done():
+							if failoverErr.AccountRetryConfigured {
+								service.SetAccountRetryTarget(c.Request.Context(), account.ID)
+							}
+							if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 								return
-							case <-time.After(retryDelay):
+							}
+							if c.Writer.Written() {
+								streamStarted = true
 							}
 							continue
 						}
@@ -3264,12 +3274,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
+	ctx = service.WithAccountRetryState(ctx)
 	wsAttemptMessage := append([]byte(nil), firstMessage...)
 	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
 		if account == nil || !wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 			return false
 		}
 		sameAccountRetryCount[account.ID]++
+		if failoverErr.AccountRetryConfigured {
+			// A configured delay can last hours. Re-enter selection afterwards
+			// to refresh credentials and eligibility without holding this slot.
+			releaseAccountSlot()
+			service.SetAccountRetryTarget(ctx, account.ID)
+		}
 		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		reqLog.Warn("openai.websocket.same_account_retry",
 			zap.Int64("account_id", account.ID),
@@ -3515,6 +3532,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				account.ApplySameAccountRetryPolicy(failoverErr)
 				if handleWSFailover(account, failoverErr) {
 					continue
 				}
@@ -3824,6 +3842,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				account.ApplySameAccountRetryPolicy(failoverErr)
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
@@ -3867,6 +3886,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if !ensureUserSlotHeld() {
 						return
+					}
+					if failoverErr.AccountRetryConfigured {
+						break
 					}
 					if currentAccountRelease == nil {
 						accountRelease, acquired, acquireErr := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)

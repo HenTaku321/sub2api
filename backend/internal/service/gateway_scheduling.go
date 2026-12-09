@@ -148,6 +148,37 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		}
 	}
 
+	// Consume a request-local retry target without changing shared affinity.
+	// Reuse the ordinary selector with other eligible accounts excluded, so
+	// group/model/privacy/quota/profit checks and slot acquisition still apply.
+	if retryID := takeAccountRetryTarget(ctx); retryID > 0 {
+		candidates, _, listErr := s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+		if listErr != nil {
+			return nil, listErr
+		}
+		retryExcluded := make(map[int64]struct{}, len(excludedIDs)+len(candidates))
+		for id := range excludedIDs {
+			retryExcluded[id] = struct{}{}
+		}
+		for _, candidate := range candidates {
+			if candidate.ID != retryID {
+				retryExcluded[candidate.ID] = struct{}{}
+			}
+		}
+		selection, retryErr := s.SelectAccountWithLoadAwareness(ctx, groupID, sessionHash, requestedModel, retryExcluded, metadataUserID, sub2apiUserID)
+		if retryErr == nil && selection != nil && selection.Account != nil {
+			if selection.Account.ID == retryID {
+				return selection, nil
+			}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
 	// 渠道限制预检查必须在解析出目标平台/账号池与上游模型后执行。
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {

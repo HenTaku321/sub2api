@@ -417,6 +417,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			} else {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					account.ApplySameAccountRetryPolicy(failoverErr)
 					if failoverClientGone(c) {
 						reqLog.Info("openai_chat_completions.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),
@@ -451,10 +452,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-c.Request.Context().Done():
+							if failoverErr.AccountRetryConfigured {
+								service.SetAccountRetryTarget(c.Request.Context(), account.ID)
+							}
+							if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 								return
-							case <-time.After(retryDelay):
+							}
+							if c.Writer.Written() {
+								streamStarted = true
 							}
 							continue
 						}

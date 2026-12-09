@@ -312,6 +312,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				}
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					account.ApplySameAccountRetryPolicy(failoverErr)
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
 					if service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						reqLog.Warn("openai.images.upstream_failover_skipped_after_flush",
@@ -342,10 +343,11 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai.images.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-requestCtx.Done():
+							if failoverErr.AccountRetryConfigured {
+								service.SetAccountRetryTarget(requestCtx, account.ID)
+							}
+							if !waitForAccountRetry(requestCtx, c, retryDelay) {
 								return
-							case <-time.After(retryDelay):
 							}
 							continue
 						}

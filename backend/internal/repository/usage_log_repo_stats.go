@@ -761,6 +761,8 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	if filters.UpstreamModelMismatch != nil {
 		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
 	}
+	// The rate card shares non-date filters, but always uses the last five minutes.
+	recentConditions := append([]string(nil), conditions...)
 	if filters.StartTime != nil {
 		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
 		args = append(args, *filters.StartTime)
@@ -770,8 +772,14 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		args = append(args, *filters.EndTime)
 	}
 
+	recentConditions = append(recentConditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
+	args = append(args, time.Now().Add(-5*time.Minute))
 	query := fmt.Sprintf(`
-		WITH scoped AS (
+		WITH recent AS (
+			SELECT COUNT(*) / 5 AS rpm, COALESCE(SUM(input_tokens + output_tokens), 0)::bigint / 5 AS tpm
+			FROM usage_logs
+			%s
+		), scoped AS (
 			SELECT
 				COALESCE(NULLIF(TRIM(inbound_endpoint), ''), 'unknown') AS inbound_endpoint,
 				COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown') AS upstream_endpoint,
@@ -782,6 +790,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 				total_cost,
 				actual_cost,
 				COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) AS account_cost,
+				client_received_bytes,
+				client_sent_bytes,
+				upstream_received_bytes,
+				upstream_sent_bytes,
 				duration_ms
 			FROM usage_logs
 			%s
@@ -799,7 +811,13 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			COALESCE(SUM(total_cost), 0) AS cost,
 			COALESCE(SUM(actual_cost), 0) AS actual_cost,
 			COALESCE(SUM(account_cost), 0) AS account_cost,
-			COALESCE(AVG(duration_ms), 0) AS avg_duration_ms
+			COALESCE(AVG(duration_ms), 0) AS avg_duration_ms,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_received_bytes) END AS client_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_sent_bytes) END AS client_sent_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_received_bytes) END AS upstream_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_sent_bytes) END AS upstream_sent_bytes,
+			(SELECT rpm FROM recent),
+			(SELECT tpm FROM recent)
 		FROM scoped
 		GROUP BY GROUPING SETS (
 			(),
@@ -807,7 +825,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			(upstream_endpoint),
 			(inbound_endpoint, upstream_endpoint)
 		)
-	`, buildWhere(conditions))
+	`, buildWhere(recentConditions), buildWhere(conditions))
 
 	stats := &UsageStats{}
 	var totalAccountCost float64
@@ -818,6 +836,8 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
+		var traffic usagestats.UsageTraffic
+		var rpm, tpm int64
 		var (
 			inboundGrouped, upstreamGrouped                                      int
 			inboundEndpoint, upstreamEndpoint                                    sql.NullString
@@ -838,6 +858,11 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			&actualCost,
 			&accountCost,
 			&averageDurationMs,
+			&traffic.ClientReceivedBytes,
+			&traffic.ClientSentBytes,
+			&traffic.UpstreamReceivedBytes,
+			&traffic.UpstreamSentBytes,
+			&rpm, &tpm,
 		); err != nil {
 			return nil, err
 		}
@@ -846,6 +871,8 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 		switch {
 		case inboundGrouped == 1 && upstreamGrouped == 1:
+			stats.UsageTraffic = traffic
+			stats.Rpm, stats.Tpm = rpm, tpm
 			stats.TotalRequests = requests
 			stats.TotalInputTokens = inputTokens
 			stats.TotalOutputTokens = outputTokens

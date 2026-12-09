@@ -1961,37 +1961,6 @@
               {{ t('admin.accounts.poolModeInfo') }}
             </p>
           </div>
-          <div v-if="poolModeEnabled" class="mt-3">
-            <label class="input-label">{{ t('admin.accounts.poolModeRetryCount') }}</label>
-            <input
-              v-model.number="poolModeRetryCount"
-              type="number"
-              min="0"
-              :max="MAX_POOL_MODE_RETRY_COUNT"
-              step="1"
-              class="input"
-            />
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{
-                t('admin.accounts.poolModeRetryCountHint', {
-                  default: DEFAULT_POOL_MODE_RETRY_COUNT,
-                  max: MAX_POOL_MODE_RETRY_COUNT
-                })
-              }}
-            </p>
-          </div>
-          <div v-if="poolModeEnabled" class="mt-3">
-            <label class="input-label">{{ t('admin.accounts.poolModeRetryStatusCodes') }}</label>
-            <input
-              v-model="poolModeRetryStatusCodesInput"
-              type="text"
-              class="input"
-              :placeholder="DEFAULT_POOL_MODE_RETRY_STATUS_CODES.join(', ')"
-            />
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.poolModeRetryStatusCodesHint', { default: DEFAULT_POOL_MODE_RETRY_STATUS_CODES.join(', ') }) }}
-            </p>
-          </div>
         </div>
 
         <!-- Gemini 显式缓存上游开关：仅自定义地址的 Gemini API Key 账号 -->
@@ -2408,37 +2377,6 @@
             <p class="text-xs text-blue-700 dark:text-blue-400">
               <Icon name="exclamationCircle" size="sm" class="mr-1 inline" :stroke-width="2" />
               {{ t('admin.accounts.poolModeInfo') }}
-            </p>
-          </div>
-          <div v-if="poolModeEnabled" class="mt-3">
-            <label class="input-label">{{ t('admin.accounts.poolModeRetryCount') }}</label>
-            <input
-              v-model.number="poolModeRetryCount"
-              type="number"
-              min="0"
-              :max="MAX_POOL_MODE_RETRY_COUNT"
-              step="1"
-              class="input"
-            />
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{
-                t('admin.accounts.poolModeRetryCountHint', {
-                  default: DEFAULT_POOL_MODE_RETRY_COUNT,
-                  max: MAX_POOL_MODE_RETRY_COUNT
-                })
-              }}
-            </p>
-          </div>
-          <div v-if="poolModeEnabled" class="mt-3">
-            <label class="input-label">{{ t('admin.accounts.poolModeRetryStatusCodes') }}</label>
-            <input
-              v-model="poolModeRetryStatusCodesInput"
-              type="text"
-              class="input"
-              :placeholder="DEFAULT_POOL_MODE_RETRY_STATUS_CODES.join(', ')"
-            />
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.poolModeRetryStatusCodesHint', { default: DEFAULT_POOL_MODE_RETRY_STATUS_CODES.join(', ') }) }}
             </p>
           </div>
         </div>
@@ -3950,6 +3888,7 @@
         />
       </div>
 
+      <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
     </form>
 
     <!-- Step 2: OAuth Authorization -->
@@ -4304,6 +4243,8 @@
 </template>
 
 <script setup lang="ts">
+import AccountRetrySettings from './AccountRetrySettings.vue'
+import { accountRetryValidationError, applyAccountRetrySettings, loadAccountRetrySettings } from '@/utils/accountRetry'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -4902,31 +4843,16 @@ const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
 const upstreamModelsPreviewed = ref(false)
-const DEFAULT_POOL_MODE_RETRY_COUNT = 3
-const MAX_POOL_MODE_RETRY_COUNT = 10
-const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
 const poolModeEnabled = ref(false)
+const accountRetrySettings = ref(loadAccountRetrySettings())
+const withAccountRetryCredentials = (credentials: Record<string, unknown>) => {
+  const error = accountRetryValidationError(accountRetrySettings.value, poolModeEnabled.value)
+  if (error) throw new Error(t(`admin.accounts.accountRetry.${error}`))
+  return applyAccountRetrySettings(credentials, accountRetrySettings.value, poolModeEnabled.value)
+}
 const explicitCacheUpstreamEnabled = ref(false)
 const explicitCacheUpstreamMaxTTL = ref<string | number>('')
-const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
-const poolModeRetryStatusCodesInput = ref('')
 
-function parsePoolModeRetryStatusCodes(input: string): number[] {
-  if (!input || !input.trim()) return []
-  const seen = new Set<number>()
-  const out: number[] = []
-  for (const token of input.split(/[,\s]+/)) {
-    const trimmed = token.trim()
-    if (!trimmed) continue
-    const n = Number(trimmed)
-    if (!Number.isFinite(n) || !Number.isInteger(n)) continue
-    if (n < 100 || n > 599) continue
-    if (seen.has(n)) continue
-    seen.add(n)
-    out.push(n)
-  }
-  return out.sort((a, b) => a - b)
-}
 const customErrorCodesEnabled = ref(false)
 const selectedErrorCodes = ref<number[]>([])
 const customErrorCodeInput = ref<number | null>(null)
@@ -5942,8 +5868,7 @@ const resetForm = () => {
     antigravityModelMappings.value = [...mappings]
   })
   poolModeEnabled.value = false
-  poolModeRetryCount.value = DEFAULT_POOL_MODE_RETRY_COUNT
-  poolModeRetryStatusCodesInput.value = ''
+  accountRetrySettings.value = loadAccountRetrySettings()
   explicitCacheUpstreamEnabled.value = false
   explicitCacheUpstreamMaxTTL.value = ''
   customErrorCodesEnabled.value = false
@@ -6181,19 +6106,6 @@ const handleMixedChannelCancel = () => {
   clearMixedChannelDialog()
 }
 
-const normalizePoolModeRetryCount = (value: number) => {
-  if (!Number.isFinite(value)) {
-    return DEFAULT_POOL_MODE_RETRY_COUNT
-  }
-  const normalized = Math.trunc(value)
-  if (normalized < 0) {
-    return 0
-  }
-  if (normalized > MAX_POOL_MODE_RETRY_COUNT) {
-    return MAX_POOL_MODE_RETRY_COUNT
-  }
-  return normalized
-}
 
 const applyVertexServiceAccountJson = (value: string) => {
   const raw = value.trim()
@@ -6242,6 +6154,11 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  const retryError = accountRetryValidationError(accountRetrySettings.value, poolModeEnabled.value)
+  if (retryError) {
+    appStore.showError(t(`admin.accounts.accountRetry.${retryError}`))
+    return
+  }
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {
@@ -6307,11 +6224,6 @@ const handleSubmit = async () => {
     // Pool mode
     if (poolModeEnabled.value) {
       credentials.pool_mode = true
-      credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
-      const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
-      if (parsedRetryStatusCodes.length > 0) {
-        credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
-      }
     }
 
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
@@ -6499,11 +6411,6 @@ const handleSubmit = async () => {
   // Add pool mode if enabled
   if (poolModeEnabled.value) {
     credentials.pool_mode = true
-    credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
-    const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
-    if (parsedRetryStatusCodes.length > 0) {
-      credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
-    }
   }
 
   applyExplicitCacheUpstreamCredentials(
@@ -6535,7 +6442,7 @@ const handleSubmit = async () => {
     return
   }
 
-  form.credentials = credentials
+  form.credentials = withAccountRetryCredentials(credentials)
   const extra = buildAnthropicExtra(buildOpenAIExtra())
 
   await doCreateAccount({
@@ -6663,7 +6570,7 @@ const createAccountAndFinish = async (
     notes: form.notes,
     platform,
     type,
-    credentials,
+    credentials: withAccountRetryCredentials(credentials),
     extra: finalExtra,
     proxy_id: form.proxy_id,
     concurrency: form.concurrency,
@@ -6731,7 +6638,7 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
           notes: form.notes,
           platform: 'grok',
           type: 'oauth',
-          credentials,
+          credentials: withAccountRetryCredentials(credentials),
           extra: withUpstreamRequestIdHeader(extra),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,
@@ -6801,7 +6708,7 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       notes: form.notes || undefined,
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
-      credentials,
+      credentials: withAccountRetryCredentials(credentials),
       concurrency: form.concurrency,
       load_factor: form.load_factor ?? undefined,
       priority: form.priority,
@@ -6908,7 +6815,7 @@ const handleGrokAuthorizePassword = async (emailPasswordInput: string) => {
           notes: form.notes,
           platform: 'grok',
           type: 'oauth',
-          credentials,
+          credentials: withAccountRetryCredentials(credentials),
           extra: withUpstreamRequestIdHeader(extra),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,
@@ -7007,7 +6914,7 @@ const handleOpenAIExchange = async (authCode: string) => {
         notes: form.notes,
         platform: 'openai',
         type: 'oauth',
-        credentials,
+        credentials: withAccountRetryCredentials(credentials),
         extra: withUpstreamRequestIdHeader(extra),
         proxy_id: form.proxy_id,
         concurrency: form.concurrency,
@@ -7052,7 +6959,7 @@ const buildOpenAICodexImportCredentialExtras = (): Record<string, unknown> | nul
   if (!applyTempUnschedConfig(credentials)) {
     return null
   }
-  return credentials
+  return withAccountRetryCredentials(credentials)
 }
 
 const formatCodexImportMessages = (messages?: CodexSessionImportMessage[]) => {
@@ -7288,7 +7195,7 @@ const handleOpenAIBatchRT = async (refreshTokenInput: string, clientId?: string)
             notes: form.notes,
             platform: 'openai',
             type: 'oauth',
-            credentials,
+            credentials: withAccountRetryCredentials(credentials),
             extra: withUpstreamRequestIdHeader(extra),
             proxy_id: form.proxy_id,
             concurrency: form.concurrency,
@@ -7386,7 +7293,7 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
           notes: form.notes,
           platform: 'antigravity',
           type: 'oauth',
-          credentials,
+          credentials: withAccountRetryCredentials(credentials),
           extra: withUpstreamRequestIdHeader(buildAntigravityExtra()),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,
@@ -7767,7 +7674,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           notes: form.notes,
           platform: form.platform,
           type: addMethod.value, // Use addMethod as type: 'oauth' or 'setup-token'
-          credentials,
+          credentials: withAccountRetryCredentials(credentials),
           extra: withUpstreamRequestIdHeader(extra),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,

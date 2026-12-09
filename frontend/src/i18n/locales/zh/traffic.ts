@@ -1,4 +1,10 @@
 export default {
+  "todayTraffic": "今日流量",
+  "statsHint": "客户端视角：↑ 上传至 sub2api，↓ 从 sub2api 下载。仅汇总范围内已有流量测量的使用记录，上游明细包含重试；未采集的历史流量无法补算。",
+  "dashboardHint": "今日客户端与上游正文流量，包含失败请求和重试，约 15 秒批量保存。日期按服务器统计时区计算。",
+  "recentRate": "最近 5 分钟平均",
+  "rateHint": "最近 5 分钟请求数与输入、输出 Token 数除以 5，TPM 不含缓存 Token。使用记录中的账号、用户、模型等筛选同样生效，日期筛选不影响此实时窗口。",
+
   "today": "今日",
   "month": "本月",
   "clientReceived": "客户端 → sub2api",

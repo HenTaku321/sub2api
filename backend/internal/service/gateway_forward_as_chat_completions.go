@@ -183,7 +183,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		if s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if shouldDisable || (s.shouldFailoverUpstreamError(resp.StatusCode) || account.ShouldRetryOnSameAccount(resp.StatusCode)) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -198,8 +198,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			})
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
+				ResponseHeaders:        resp.Header.Clone(),
 				ResponseBody:           respBody,
-				RetryableOnSameAccount: !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+				RetryableOnSameAccount: !shouldDisable && account.ShouldRetryOnSameAccount(resp.StatusCode),
 			}
 		}
 
@@ -633,6 +634,13 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 // writeGatewayCCError writes an error in OpenAI Chat Completions format for
 // the Anthropic-upstream CC forwarding path.
 func writeGatewayCCError(c *gin.Context, statusCode int, errType, message string) {
+	if StopOpenAICompactSSEKeepaliveCommitted(c) {
+		MarkResponseCommitted(c)
+		MarkOpsStreamError(c, errType, message, statusCode)
+		c.SSEvent("", gin.H{"error": gin.H{"type": errType, "message": message}})
+		c.Writer.Flush()
+		return
+	}
 	MarkResponseCommitted(c)
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{

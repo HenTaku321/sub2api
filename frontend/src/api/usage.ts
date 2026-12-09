@@ -6,6 +6,7 @@
 import { apiClient } from './client'
 import type {
   UsageLog,
+  UsageTraffic,
   UsageQueryParams,
   UsageStatsResponse,
   PaginatedResponse,
@@ -31,6 +32,7 @@ export interface PlatformDashboardStats {
 }
 
 export interface UserDashboardStats {
+  today_traffic?: UsageTraffic
   total_api_keys: number
   active_api_keys: number
   total_requests: number

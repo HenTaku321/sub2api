@@ -358,3 +358,11 @@ func (w *openAICompactKeepaliveWriter) Written() bool {
 	defer w.k.mu.Unlock()
 	return w.ResponseWriter.Written()
 }
+
+// StartAccountRetrySSEKeepalive is used only while a streaming handler waits
+// between attempts. Stop the previous wrapper before installing a new one so
+// only one goroutine owns the writer; heartbeat bytes share the replay accounting.
+func StartAccountRetrySSEKeepalive(c *gin.Context, interval time.Duration) func() {
+	StopOpenAICompactSSEKeepaliveCommitted(c)
+	return startOpenAISSEKeepalive(c, interval)
+}

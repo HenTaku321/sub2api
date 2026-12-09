@@ -670,6 +670,14 @@ urlFallbackLoop:
 					break urlFallbackLoop
 				}
 
+				// Explicit account policies have one handler-owned retry budget.
+				// Return the first response; normal error/health handling below
+				// the loop still runs, without stacking the legacy quick retries.
+				if p.account.HasSameAccountRetryPolicy() {
+					resp.Body = io.NopCloser(bytes.NewReader(respBody))
+					break urlFallbackLoop
+				}
+
 				// 429/503 限流处理：区分 URL 级别限流、智能重试和账户配额限流
 				if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 					// 尝试智能重试处理（OAuth 账号专用）

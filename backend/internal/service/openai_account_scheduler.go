@@ -77,6 +77,7 @@ type OpenAIAccountScheduleRequest struct {
 	StickyPreviousAccountID int64
 	StickyWeighted          bool
 	SubscriptionPriority    bool
+	RetryAccountID          int64
 	PreserveStickyBinding   bool
 	// DisableStickyEscape keeps task-owner lookups on their account even when
 	// generic sticky health or concurrency heuristics would prefer another.
@@ -520,11 +521,14 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	req OpenAIAccountScheduleRequest,
 ) (*AccountSelectionResult, bool, error) {
 	sessionHash := strings.TrimSpace(req.SessionHash)
-	if sessionHash == "" || s == nil || s.service == nil || s.service.cache == nil {
+	if s == nil || s.service == nil || ((sessionHash == "" || s.service.cache == nil) && req.RetryAccountID == 0) {
 		return nil, false, nil
 	}
 
 	accountID := req.StickyAccountID
+	if req.RetryAccountID > 0 {
+		accountID = req.RetryAccountID
+	}
 	clearBinding := func() {
 		if !req.PreserveStickyBinding {
 			_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, sessionHash)
@@ -2408,6 +2412,28 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	decision := OpenAIAccountScheduleDecision{}
+	// Strict continuation ownership is resolved by the existing previous-response
+	// layer below; a retry target must not bypass that layer's affinity checks.
+	if retryID := takeAccountRetryTarget(ctx); retryID > 0 && (strings.TrimSpace(previousResponseID) == "" || previousResponseCanMove) {
+		retryScheduler := &defaultOpenAIAccountScheduler{service: s, stats: newOpenAIAccountRuntimeStats()}
+		selection, _, err := retryScheduler.selectBySessionHash(ctx, OpenAIAccountScheduleRequest{
+			GroupID: groupID, Platform: platform, SessionHash: sessionHash,
+			RetryAccountID: retryID, StickyAccountID: retryID, PreserveStickyBinding: true, DisableStickyEscape: true,
+			RequestedModel: requestedModel, RequiredTransport: requiredTransport,
+			RequiredCapability: requiredCapability, RequiredImageCapability: requiredImageCapability,
+			RequireCompact: requireCompact, ExcludedIDs: excludedIDs,
+			RequirePrivacySet: s.openAIGroupRequiresPrivacySet(ctx, groupID),
+		})
+		if err != nil {
+			return nil, decision, err
+		}
+		if selection != nil && selection.Account != nil {
+			decision.Layer = "same_account_retry"
+			decision.SelectedAccountID = selection.Account.ID
+			decision.SelectedAccountType = selection.Account.Type
+			return selection, decision, nil
+		}
+	}
 	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
 	if strings.TrimSpace(previousResponseID) == "" {

@@ -338,6 +338,26 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('loads and updates OAuth retries independently of pool mode', async () => {
+    const account = { ...buildAccount(), type: 'oauth', credentials: {
+      access_token: 'synthetic-token', same_account_retry_enabled: true, pool_mode_retry_count: 2,
+      pool_mode_retry_status_codes: [429, 503], same_account_retry_interval_seconds: 600
+    } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const settings = wrapper.getComponent({ name: 'AccountRetrySettings' })
+    expect(settings.props('modelValue')).toMatchObject({ enabled: true, count: 2, intervalSeconds: 600 })
+    settings.vm.$emit('update:modelValue', { ...settings.props('modelValue'), intervalSeconds: 3723 })
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][1].credentials).toMatchObject({
+      same_account_retry_enabled: true, pool_mode_retry_count: 2, same_account_retry_interval_seconds: 3723
+    })
+    expect(updateAccountMock.mock.calls[0][1].credentials.pool_mode).not.toBe(true)
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'

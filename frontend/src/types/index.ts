@@ -2068,7 +2068,12 @@ export interface DashboardStats {
   tpm: number // 近5分钟平均每分钟Token数
 }
 
-export interface UsageStatsResponse {
+export type UsageTraffic = Pick<UsageLog,
+  'client_received_bytes' | 'client_sent_bytes' | 'upstream_received_bytes' | 'upstream_sent_bytes'>
+
+export interface UsageStatsResponse extends UsageTraffic {
+  rpm?: number
+  tpm?: number
   period?: string
   total_requests: number
   total_input_tokens: number

@@ -443,6 +443,9 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 	if c == nil {
 		return
 	}
+	if c.Request != nil {
+		c.Request = c.Request.WithContext(service.WithAccountRetryState(c.Request.Context()))
+	}
 	model = strings.TrimSpace(model)
 	c.Set(opsModelKey, model)
 	c.Set(opsStreamKey, stream)

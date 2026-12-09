@@ -223,6 +223,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return
 		}
 
+		account.ApplySameAccountRetryPolicy(failoverErr)
 		if failoverErr.Reason != service.OpenAIAlphaSearchRejectedReason {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
 		}
@@ -251,10 +252,14 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 					zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 				}, failoverErr)
 				reqLog.Warn("openai_alpha_search.same_account_retry", retryFields...)
-				select {
-				case <-c.Request.Context().Done():
+				if failoverErr.AccountRetryConfigured {
+					service.SetAccountRetryTarget(c.Request.Context(), account.ID)
+				}
+				if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 					return
-				case <-time.After(retryDelay):
+				}
+				if c.Writer.Written() {
+					streamStarted = true
 				}
 				continue
 			}

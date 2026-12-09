@@ -187,7 +187,7 @@ func (s *GatewayService) ForwardAsResponses(
 		if s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if shouldDisable || (s.shouldFailoverUpstreamError(resp.StatusCode) || account.ShouldRetryOnSameAccount(resp.StatusCode)) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -201,8 +201,9 @@ func (s *GatewayService) ForwardAsResponses(
 			})
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
+				ResponseHeaders:        resp.Header.Clone(),
 				ResponseBody:           respBody,
-				RetryableOnSameAccount: !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+				RetryableOnSameAccount: !shouldDisable && account.ShouldRetryOnSameAccount(resp.StatusCode),
 			}
 		}
 
@@ -850,6 +851,11 @@ func appendRawJSON(existing json.RawMessage, fragment string) json.RawMessage {
 
 // writeResponsesError writes an error response in OpenAI Responses API format.
 func writeResponsesError(c *gin.Context, statusCode int, code, message string) {
+	if StopOpenAICompactSSEKeepaliveCommitted(c) {
+		MarkResponseCommitted(c)
+		writeOpenAICompactSSEFailureMessage(c, statusCode, code, message)
+		return
+	}
 	MarkResponseCommitted(c)
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{

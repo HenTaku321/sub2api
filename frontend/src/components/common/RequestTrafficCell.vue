@@ -2,7 +2,7 @@
   <div class="flex items-center gap-1.5">
     <dl class="grid grid-cols-[auto_auto] items-center gap-x-2 gap-y-1 whitespace-nowrap text-xs tabular-nums">
       <dt class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
-        <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
+        <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-orange-500 dark:text-orange-400" aria-hidden="true" />
         {{ t('traffic.upload') }}
       </dt>
       <dd class="font-medium text-gray-900 dark:text-white">{{ formatTrafficBytes(row.client_received_bytes) }}</dd>
@@ -17,7 +17,7 @@
         <div class="font-medium">{{ t('traffic.upstreamShort') }}</div>
         <dl class="grid grid-cols-[auto_auto] items-center gap-x-3 gap-y-1 whitespace-nowrap tabular-nums">
           <dt class="inline-flex items-center gap-1 text-gray-300">
-            <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+            <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-orange-400" aria-hidden="true" />
             {{ t('traffic.upstreamSent') }}
           </dt>
           <dd class="text-right font-medium">{{ formatTrafficBytes(row.upstream_sent_bytes) }}</dd>
@@ -27,7 +27,7 @@
           </dt>
           <dd class="text-right font-medium">{{ formatTrafficBytes(row.upstream_received_bytes) }}</dd>
         </dl>
-        <p class="text-gray-300">{{ t('traffic.requestHint') }}</p>
+        <p class="text-gray-300">{{ hint || t('traffic.requestHint') }}</p>
       </div>
     </HelpTooltip>
   </div>
@@ -41,6 +41,7 @@ import { formatTrafficBytes } from '@/utils/traffic'
 import type { UsageLog } from '@/types'
 
 defineProps<{
+  hint?: string
   row: Pick<UsageLog, 'client_received_bytes' | 'client_sent_bytes' | 'upstream_received_bytes' | 'upstream_sent_bytes'>
 }>()
 const { t } = useI18n()

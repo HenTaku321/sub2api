@@ -763,7 +763,7 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isOpenAIRequestBodyTooLargeError(statusCode, "", responseBody) {
 		return true
 	}
-	if account != nil && account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode) {
+	if account != nil && account.ShouldRetryOnSameAccount(statusCode) {
 		return true
 	}
 	switch statusCode {
@@ -1066,7 +1066,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		body,
 		upstreamMsg,
 		shouldDisable,
-		!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+		!shouldDisable && account.ShouldRetryOnSameAccount(resp.StatusCode),
 	)
 }
 
@@ -2018,7 +2018,7 @@ func openAIStreamFailedEventRetryableOnSameAccountWithHeaders(account *Account, 
 			return true
 		}
 	}
-	if !account.IsPoolMode() {
+	if !account.IsSameAccountRetryEnabled() {
 		return false
 	}
 	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)

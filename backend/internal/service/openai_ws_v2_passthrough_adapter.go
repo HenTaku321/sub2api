@@ -920,6 +920,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
 			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
 		}
+		if failure := s.configuredOpenAIWSFailoverError(account, statusCode, handshakeHeaders, responseBody, err.Error()); failure != nil {
+			return failure
+		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
 	defer func() {
@@ -1332,6 +1335,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
 				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
+				}
+				// Later passthrough turns have no replay payload at the handler;
+				// keep their existing close/error behavior instead of replaying turn 1.
+				if !isPreOutputRateLimit && !wroteDownstream && completedTurns.Load() == 0 && (eventType == "error" || eventType == "response.failed") {
+					if failure := s.configuredOpenAIWSFailoverError(account, openAIWSRejectedFieldRetryHTTPStatus(payload), handshakeHeaders, payload, errMsgRaw); failure != nil {
+						return failure
+					}
 				}
 				if eventType != "error" {
 					return nil

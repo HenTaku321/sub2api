@@ -222,6 +222,8 @@ type APIKeyDailyUsagePoint struct {
 
 // UserDashboardStats 用户仪表盘统计
 type UserDashboardStats struct {
+	TodayTraffic UsageTraffic `json:"today_traffic"`
+
 	// API Key 统计
 	TotalAPIKeys  int64 `json:"total_api_keys"`
 	ActiveAPIKeys int64 `json:"active_api_keys"`
@@ -290,8 +292,19 @@ type UsageLogFilters struct {
 	ExactTotal bool
 }
 
+// UsageTraffic aggregates observed request bytes. Nil means no measurement exists.
+type UsageTraffic struct {
+	ClientReceivedBytes   *int64 `json:"client_received_bytes"`
+	ClientSentBytes       *int64 `json:"client_sent_bytes"`
+	UpstreamReceivedBytes *int64 `json:"upstream_received_bytes"`
+	UpstreamSentBytes     *int64 `json:"upstream_sent_bytes"`
+}
+
 // UsageStats represents usage statistics
 type UsageStats struct {
+	UsageTraffic
+	Rpm                      int64          `json:"rpm"` // Last five minutes, independent of the selected date range.
+	Tpm                      int64          `json:"tpm"` // Input and output tokens, matching the dashboard.
 	TotalRequests            int64          `json:"total_requests"`
 	TotalInputTokens         int64          `json:"total_input_tokens"`
 	TotalOutputTokens        int64          `json:"total_output_tokens"`

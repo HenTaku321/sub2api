@@ -8,7 +8,7 @@
           {{ formatTrafficBytes(stats.today_bytes.upstream_received_bytes) }}
         </span>
         <span class="inline-flex items-center gap-1">
-          <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
+          <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-orange-500 dark:text-orange-400" aria-hidden="true" />
           {{ formatTrafficBytes(stats.today_bytes.upstream_sent_bytes) }}
         </span>
       </div>
@@ -19,7 +19,7 @@
           {{ formatTrafficBytes(stats.month_bytes.upstream_received_bytes) }}
         </span>
         <span class="inline-flex items-center gap-1">
-          <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
+          <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-orange-500 dark:text-orange-400" aria-hidden="true" />
           {{ formatTrafficBytes(stats.month_bytes.upstream_sent_bytes) }}
         </span>
       </div>

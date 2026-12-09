@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
@@ -115,4 +116,49 @@ func TestUsageTrafficPostgresRoundTrip(t *testing.T) {
 	var indexes int
 	require.NoError(t, scoped.QueryRow("SELECT count(*) FROM pg_indexes WHERE schemaname=$1", schema).Scan(&indexes))
 	require.Equal(t, 2, indexes, "traffic columns must not add indexes")
+	// Exercise usage-card aggregates with old, measured and other-user rows.
+	_, err = scoped.Exec(`UPDATE usage_logs SET created_at=NOW()-INTERVAL '2 days' WHERE request_id='historical';
+ UPDATE usage_logs SET input_tokens=100,output_tokens=50,cache_read_tokens=99999 WHERE request_id<>'historical';
+ CREATE TABLE api_keys(id BIGINT,user_id BIGINT,status TEXT,deleted_at TIMESTAMPTZ);
+ CREATE TABLE accounts(id BIGINT,platform TEXT);
+ CREATE TABLE groups(id BIGINT,platform TEXT);
+ INSERT INTO accounts VALUES(3,'openai');`)
+	require.NoError(t, err)
+	other := newLog("other-user")
+	other.UserID = 9
+	other.APIKeyID = 9
+	_, err = repo.Create(ctx, other)
+	require.NoError(t, err)
+	now := time.Now()
+	start, end := now.Add(-time.Hour), now.Add(time.Hour)
+	stats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{UserID: 1, StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	require.EqualValues(t, 6, stats.TotalRequests)
+	require.EqualValues(t, 1, stats.Rpm)
+	require.EqualValues(t, 180, stats.Tpm, "TPM must exclude cache tokens")
+	require.EqualValues(t, 0, *stats.ClientReceivedBytes)
+	require.EqualValues(t, 6*sent, *stats.ClientSentBytes)
+	require.EqualValues(t, 6*received, *stats.UpstreamReceivedBytes)
+	require.EqualValues(t, 6*sent, *stats.UpstreamSentBytes)
+	start, end = now.Add(-72*time.Hour), now.Add(-24*time.Hour)
+	historicalStats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{UserID: 1, StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, historicalStats.TotalRequests)
+	require.Nil(t, historicalStats.ClientReceivedBytes)
+	require.EqualValues(t, 1, historicalStats.Rpm, "date selection must not change the live window")
+	require.EqualValues(t, 180, historicalStats.Tpm)
+	emptyStats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{UserID: 1, Model: "no-match"})
+	require.NoError(t, err)
+	require.Zero(t, emptyStats.TotalRequests)
+	require.Zero(t, emptyStats.Rpm)
+	require.Zero(t, emptyStats.Tpm)
+	require.NotNil(t, emptyStats.ClientReceivedBytes)
+	require.Zero(t, *emptyStats.ClientReceivedBytes)
+	dashboard, err := repo.GetUserDashboardStats(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, stats.UsageTraffic, dashboard.TodayTraffic, "user dashboard excludes other users' bytes")
+	keyDashboard, err := repo.GetAPIKeyDashboardStats(ctx, 2)
+	require.NoError(t, err)
+	require.Equal(t, stats.UsageTraffic, keyDashboard.TodayTraffic)
+
 }

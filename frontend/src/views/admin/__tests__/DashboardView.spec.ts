@@ -15,6 +15,10 @@ vi.mock('vue-chartjs', () => ({
   Line: { name: 'Line', props: ['data', 'options'], template: '<div class="line-chart" />' }
 }))
 
+vi.mock('@/api/admin/traffic', () => ({
+  trafficAPI: { summary: vi.fn().mockResolvedValue(null) }
+}))
+
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     dashboard: {

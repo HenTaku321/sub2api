@@ -1,4 +1,10 @@
 export default {
+  "todayTraffic": "Today’s traffic",
+  "statsHint": "Client perspective: ↑ upload to sub2api, ↓ download from sub2api. Sums measured usage records in the selected range; upstream details include retries. Unmeasured historical traffic cannot be reconstructed.",
+  "dashboardHint": "Today’s client and upstream body bytes, including failures and retries. Saved about every 15 seconds; dates use the server statistics timezone.",
+  "recentRate": "Last 5-minute average",
+  "rateHint": "Requests and input/output tokens in the last five minutes, divided by 5. TPM excludes cache tokens. Account, user, model and other usage filters apply; the date filter does not change this live window.",
+
   "today": "Today",
   "month": "This month",
   "clientReceived": "Client → sub2api",

@@ -20,7 +20,14 @@ export interface AccountTraffic {
 export interface AccountTrafficBatch extends TrafficMetadata {
   accounts: Record<string, AccountTraffic>
 }
+export interface TrafficSummary extends TrafficMetadata {
+  today_bytes: TrafficBytes
+  month_bytes: TrafficBytes
+}
 export const trafficAPI = {
+  async summary(signal?: AbortSignal): Promise<TrafficSummary> {
+    return (await apiClient.get<TrafficSummary>('/admin/traffic/summary', { signal })).data
+  },
   async accounts(account_ids: number[], signal?: AbortSignal): Promise<AccountTrafficBatch> {
     return (await apiClient.post<AccountTrafficBatch>('/admin/accounts/traffic/batch', { account_ids }, { signal })).data
   }

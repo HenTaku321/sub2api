@@ -90,7 +90,8 @@ func wsSameAccountRetryAllowed(account *service.Account, failoverErr *service.Up
 	if account == nil || failoverErr == nil {
 		return false
 	}
-	if (failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero()) && !failoverErr.RequestScopedTransient {
+	account.ApplySameAccountRetryPolicy(failoverErr)
+	if !failoverErr.AccountRetryConfigured && (failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero()) && !failoverErr.RequestScopedTransient {
 		return false
 	}
 	return sameAccountRetryAllowed(failoverErr, retryCount, effectiveSameAccountRetryLimit(failoverErr, account))
@@ -270,6 +271,7 @@ func (s *FailoverState) HandleFailoverError(
 	platform string,
 	retryLimit int,
 	failoverErr *service.UpstreamFailoverError,
+	writers ...*gin.Context,
 ) FailoverAction {
 	// 客户端已断开：failover 只会用已取消的 context 重新选号并必然失败，
 	// 不应再被当成账号耗尽处理（误报 502）。
@@ -302,7 +304,14 @@ func (s *FailoverState) HandleFailoverError(
 			zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 		}, failoverErr)
 		logger.FromContext(ctx).Warn("gateway.failover_same_account_retry", retryFields...)
-		if !sleepWithContext(ctx, retryDelay) {
+		if failoverErr.AccountRetryConfigured {
+			service.SetAccountRetryTarget(ctx, accountID)
+		}
+		var c *gin.Context
+		if len(writers) > 0 {
+			c = writers[0]
+		}
+		if !waitForAccountRetry(ctx, c, retryDelay) {
 			return FailoverCanceled
 		}
 		return FailoverContinue
@@ -358,6 +367,7 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 
 	if s.LastFailoverErr != nil &&
 		s.LastFailoverErr.StatusCode == http.StatusServiceUnavailable &&
+		!s.LastFailoverErr.AccountRetryConfigured &&
 		s.SwitchCount <= s.MaxSwitches {
 
 		// 排除列表全由利润门否决贡献时，清空后会被原样恢复：退避重试拿不到
@@ -433,4 +443,18 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 	case <-time.After(d):
 		return true
 	}
+}
+
+// waitForAccountRetry keeps SSE transport connections alive while the upstream
+// slot is released. Comments do not reset Codex's application idle timeout;
+// clients still need a timeout covering the configured wait.
+func waitForAccountRetry(ctx context.Context, c *gin.Context, delay time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if c != nil && c.GetBool(opsStreamKey) && delay >= 10*time.Second {
+		stop := service.StartAccountRetrySSEKeepalive(c, 10*time.Second)
+		defer stop()
+	}
+	return sleepWithContext(ctx, delay)
 }

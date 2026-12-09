@@ -31,12 +31,11 @@ func gatewayStreamHasOnlyHeartbeats(c *gin.Context) bool {
 	if c == nil || c.Writer == nil {
 		return false
 	}
-	value, ok := c.Get(gatewayStreamHeartbeatBytesKey)
-	if !ok {
-		return false
-	}
+	value, _ := c.Get(gatewayStreamHeartbeatBytesKey)
 	heartbeatBytes, _ := value.(int)
-	return heartbeatBytes > 0 && c.Writer.Size() == heartbeatBytes
+	// Retry-wait SSE comments share service accounting with compact keepalives.
+	adjusted := max(0, service.OpenAICompactKeepaliveAdjustedWrittenSize(c))
+	return c.Writer.Size() > 0 && adjusted == heartbeatBytes
 }
 
 // claudeCodeValidator is a singleton validator for Claude Code client detection

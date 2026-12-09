@@ -801,8 +801,20 @@ func (s *OpenAIGatewayService) newOpenAIWSRateLimitFailoverError(account *Accoun
 		responseBody,
 		strings.TrimSpace(message),
 		false,
-		false,
+		account.HasSameAccountRetryPolicy() && account.ShouldRetryOnSameAccount(http.StatusTooManyRequests),
 	)
+}
+
+// Called only before any downstream output; callers retain the existing health
+// side effects. Terminal credential/payload failures keep their
+// constructor classification and are not promoted to same-account retries.
+func (s *OpenAIGatewayService) configuredOpenAIWSFailoverError(account *Account, statusCode int, headers http.Header, responseBody []byte, message string) *UpstreamFailoverError {
+	if !account.HasSameAccountRetryPolicy() || !account.ShouldRetryOnSameAccount(statusCode) {
+		return nil
+	}
+	failure := s.newOpenAIAccountFailoverError(account, statusCode, headers, responseBody, strings.TrimSpace(message), false, true)
+	account.ApplySameAccountRetryPolicy(failure)
+	return failure
 }
 
 func classifyOpenAIWSErrorEventFromRaw(codeRaw, errTypeRaw, msgRaw string) (string, bool) {

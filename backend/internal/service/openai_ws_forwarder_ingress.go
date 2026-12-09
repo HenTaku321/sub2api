@@ -1076,6 +1076,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(acquireErr.Error()), canonicalModel)
 				return nil, s.newOpenAIWSRateLimitFailoverError(account, dialErr.ResponseHeaders, nil, acquireErr.Error())
 			}
+			if dialErr != nil {
+				if failure := s.configuredOpenAIWSFailoverError(account, dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody, acquireErr.Error()); failure != nil {
+					return nil, failure
+				}
+			}
 			if errors.Is(acquireErr, errOpenAIWSPreferredConnUnavailable) {
 				return nil, NewOpenAIWSClientCloseError(
 					coderws.StatusPolicyViolation,
@@ -1327,6 +1332,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// immediately retry with full input on the same socket.
 				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound {
 					terminateOnRelayedError = true
+				}
+			}
+			if !wroteDownstream && (eventType == "error" || eventType == "response.failed") {
+				_, _, message := parseOpenAIWSErrorEventFields(upstreamMessage)
+				if failure := s.configuredOpenAIWSFailoverError(account, openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage), lease.HandshakeHeaders(), upstreamMessage, message); failure != nil {
+					if eventType == "response.failed" {
+						s.handleOpenAIWSTerminalTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
+					}
+					lease.MarkBroken()
+					return nil, failure
 				}
 			}
 			isTokenEvent := isOpenAIWSTokenEvent(eventType)

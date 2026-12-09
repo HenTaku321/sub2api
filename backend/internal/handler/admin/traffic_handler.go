@@ -25,3 +25,13 @@ func (h *TrafficHandler) BatchAccounts(c *gin.Context) {
 	}
 	response.Success(c, result)
 }
+
+// Summary reads daily rollups, including failures and retries, without scanning usage logs.
+func (h *TrafficHandler) Summary(c *gin.Context) {
+	result, err := h.service.Summary(c.Request.Context())
+	if err != nil {
+		response.InternalError(c, "Failed to get traffic summary")
+		return
+	}
+	response.Success(c, result)
+}

@@ -1364,10 +1364,10 @@ const (
 	maxPoolModeRetryCount     = 10
 )
 
-// GetPoolModeRetryCount 返回池模式同账号重试次数。
+// GetPoolModeRetryCount 返回账号级同账号重试次数，兼容原池模式配置字段。
 // 未配置或配置非法时回退为默认值 3；小于 0 按 0 处理；过大则截断到 10。
 func (a *Account) GetPoolModeRetryCount() int {
-	if a == nil || !a.IsPoolMode() || a.Credentials == nil {
+	if a == nil || !a.IsSameAccountRetryEnabled() || a.Credentials == nil {
 		return defaultPoolModeRetryCount
 	}
 	raw, ok := a.Credentials["pool_mode_retry_count"]

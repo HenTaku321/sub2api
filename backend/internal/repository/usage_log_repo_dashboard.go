@@ -443,7 +443,11 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 			COALESCE(SUM(cache_creation_tokens), 0) as today_cache_creation_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) as today_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as today_cost,
-			COALESCE(SUM(actual_cost), 0) as today_actual_cost
+			COALESCE(SUM(actual_cost), 0) as today_actual_cost,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_received_bytes) END AS client_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_sent_bytes) END AS client_sent_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_received_bytes) END AS upstream_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_sent_bytes) END AS upstream_sent_bytes
 		FROM usage_logs
 		WHERE user_id = $1 AND created_at >= $2
 	`
@@ -459,12 +463,16 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 		&stats.TodayCacheReadTokens,
 		&stats.TodayCost,
 		&stats.TodayActualCost,
+		&stats.TodayTraffic.ClientReceivedBytes,
+		&stats.TodayTraffic.ClientSentBytes,
+		&stats.TodayTraffic.UpstreamReceivedBytes,
+		&stats.TodayTraffic.UpstreamSentBytes,
 	); err != nil {
 		return nil, err
 	}
 	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
 
-	// 性能指标：RPM 和 TPM（最近1分钟，仅统计该用户的请求）
+	// 性能指标：RPM 和 TPM（最近5分钟平均值，仅统计该用户的请求）
 	rpm, tpm, err := r.getPerformanceStats(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -595,7 +603,11 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 			COALESCE(SUM(cache_creation_tokens), 0) as today_cache_creation_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) as today_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as today_cost,
-			COALESCE(SUM(actual_cost), 0) as today_actual_cost
+			COALESCE(SUM(actual_cost), 0) as today_actual_cost,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_received_bytes) END AS client_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_sent_bytes) END AS client_sent_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_received_bytes) END AS upstream_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_sent_bytes) END AS upstream_sent_bytes
 		FROM usage_logs
 		WHERE api_key_id = $1 AND created_at >= $2
 	`
@@ -611,6 +623,10 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 		&stats.TodayCacheReadTokens,
 		&stats.TodayCost,
 		&stats.TodayActualCost,
+		&stats.TodayTraffic.ClientReceivedBytes,
+		&stats.TodayTraffic.ClientSentBytes,
+		&stats.TodayTraffic.UpstreamReceivedBytes,
+		&stats.TodayTraffic.UpstreamSentBytes,
 	); err != nil {
 		return nil, err
 	}

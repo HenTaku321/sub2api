@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import UsageStatsCards from '../UsageStatsCards.vue'
+import type { UsageStatsResponse } from '@/types'
 
 const messages: Record<string, string> = {
   'usage.totalRequests': 'Total Requests',
@@ -82,5 +83,31 @@ describe('UsageStatsCards', () => {
     // 浮层挂到 body 且默认 display: none，固定宽度不会撑宽窄屏页面
     const tooltip = wrapper.get('[role="tooltip"]')
     expect(tooltip.isVisible()).toBe(false)
+  })
+})
+
+describe('UsageStatsCards', () => {
+  it('shows client traffic and the server-supplied recent RPM/TPM for both roles', () => {
+    const stats = { total_requests: 99999, rpm: 12, tpm: 2400, client_received_bytes: 1200, client_sent_bytes: 3400, upstream_sent_bytes: 9000, upstream_received_bytes: 8000 } as UsageStatsResponse
+    for (const showAccountCost of [true, false]) {
+      const wrapper = mount(UsageStatsCards, { props: { stats, showAccountCost } })
+      const traffic = wrapper.get('[data-testid="traffic-stats-card"]')
+      expect(traffic.text()).toContain('1.20 KB')
+      expect(traffic.text()).toContain('3.40 KB')
+      expect(traffic.text()).not.toContain('9.00 KB')
+      const performance = wrapper.get('[data-testid="performance-stats-card"]')
+      expect(performance.text()).toContain('12')
+      expect(performance.text()).toContain('2.40K')
+      expect(performance.text()).toContain('RPM')
+      expect(performance.text()).toContain('TPM')
+      expect(performance.text()).toContain('traffic.recentRate')
+      wrapper.unmount()
+    }
+  })
+  it('shows unknown traffic before the stats arrive, and accepts measured zero', async () => {
+    const wrapper = mount(UsageStatsCards, { props: { stats: null } })
+    expect(wrapper.get('[data-testid="traffic-stats-card"]').text()).toContain('—')
+    await wrapper.setProps({ stats: { client_received_bytes: 0, client_sent_bytes: 0 } as UsageStatsResponse })
+    expect(wrapper.get('[data-testid="traffic-stats-card"]').text()).toContain('0 B')
   })
 })

@@ -8,7 +8,7 @@
 
       <template v-else-if="stats">
         <!-- Row 1: Core Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           <!-- Total API Keys -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -93,10 +93,8 @@
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Row 2: Token Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <!-- Token and traffic stats -->
           <!-- Today Tokens -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -169,31 +167,14 @@
             </div>
           </div>
 
-          <!-- Performance (RPM/TPM) -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-violet-100 p-2 dark:bg-violet-900/30">
-                <Icon name="bolt" size="md" class="text-violet-600 dark:text-violet-400" :stroke-width="2" />
-              </div>
-              <div class="flex-1">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.performance') }}
-                </p>
-                <div class="flex items-baseline gap-2">
-                  <p class="text-xl font-bold text-gray-900 dark:text-white">
-                    {{ formatTokens(stats.rpm) }}
-                  </p>
-                  <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
-                </div>
-                <div class="flex items-baseline gap-2">
-                  <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">
-                    {{ formatTokens(stats.tpm) }}
-                  </p>
-                  <span class="text-xs text-gray-500 dark:text-gray-400">TPM</span>
-                </div>
-              </div>
-            </div>
-          </div>
+          <PerformanceStatsCard :rpm="stats.rpm" :tpm="stats.tpm" />
+          <TrafficStatsCard
+            :traffic="trafficSummary?.today_bytes"
+            :title="t('traffic.todayTraffic')"
+            :description="trafficSummary?.today"
+            :hint="t('traffic.dashboardHint')"
+            :stale="trafficSummary?.stale"
+          />
 
           <!-- Avg Response Time -->
           <div class="card p-4">
@@ -365,6 +346,9 @@ import type {
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
+import TrafficStatsCard from '@/components/common/TrafficStatsCard.vue'
+import PerformanceStatsCard from '@/components/common/PerformanceStatsCard.vue'
+import { trafficAPI, type TrafficSummary } from '@/api/admin/traffic'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Select from '@/components/common/Select.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
@@ -398,6 +382,17 @@ const appStore = useAppStore()
 const router = useRouter()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const stats = ref<DashboardStats | null>(null)
+const trafficSummary = ref<TrafficSummary | null>(null)
+let trafficLoadSeq = 0
+const loadTrafficSummary = async () => {
+  const seq = ++trafficLoadSeq
+  try {
+    const result = await trafficAPI.summary()
+    if (seq === trafficLoadSeq) trafficSummary.value = result
+  } catch {
+    if (seq === trafficLoadSeq) trafficSummary.value = null
+  }
+}
 const loading = ref(false)
 const chartsLoading = ref(false)
 const userTrendLoading = ref(false)
@@ -656,6 +651,7 @@ const onDateRangeChange = (range: {
 
 // Load data
 const loadDashboardSnapshot = async (includeStats: boolean) => {
+  if (includeStats) void loadTrafficSummary()
   const currentSeq = ++chartLoadSeq
   if (includeStats && !stats.value) {
     loading.value = true

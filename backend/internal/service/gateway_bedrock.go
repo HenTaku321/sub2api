@@ -288,7 +288,7 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 
 	// retry exhausted + failover
 	if s.shouldRetryUpstreamError(account, resp.StatusCode) {
-		if s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if s.shouldFailoverUpstreamError(resp.StatusCode) || account.ShouldRetryOnSameAccount(resp.StatusCode) {
 			respBody, _ := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -309,15 +309,16 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 			})
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
+				ResponseHeaders:        resp.Header.Clone(),
 				ResponseBody:           respBody,
-				RetryableOnSameAccount: account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+				RetryableOnSameAccount: account.ShouldRetryOnSameAccount(resp.StatusCode),
 			}
 		}
 		return s.handleRetryExhaustedError(ctx, resp, c, account, modelKey)
 	}
 
 	// non-retryable failover
-	if s.shouldFailoverUpstreamError(resp.StatusCode) {
+	if s.shouldFailoverUpstreamError(resp.StatusCode) || account.ShouldRetryOnSameAccount(resp.StatusCode) {
 		respBody, _ := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -335,8 +336,9 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 		})
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
+			ResponseHeaders:        resp.Header.Clone(),
 			ResponseBody:           respBody,
-			RetryableOnSameAccount: account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+			RetryableOnSameAccount: account.ShouldRetryOnSameAccount(resp.StatusCode),
 		}
 	}
 

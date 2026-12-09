@@ -417,6 +417,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				account.ApplySameAccountRetryPolicy(failoverErr)
 				if failoverClientGone(c) {
 					reqLog.Info("grok_media.failover_aborted_client_disconnected",
 						zap.Int64("account_id", account.ID),
@@ -452,10 +453,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 							zap.Duration("retry_delay", retryDelay),
 							zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 						)
-						select {
-						case <-requestCtx.Done():
+						if failoverErr.AccountRetryConfigured {
+							service.SetAccountRetryTarget(requestCtx, account.ID)
+						}
+						if !waitForAccountRetry(requestCtx, c, retryDelay) {
 							return
-						case <-time.After(retryDelay):
 						}
 						continue
 					}
