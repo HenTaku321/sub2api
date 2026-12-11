@@ -18,14 +18,18 @@ class ReleaseSyncTests(unittest.TestCase):
 
     def test_fork_release_without_upstream_change(self):
         self.assertEqual(release_tag({"tag_name": "v0.2.28"}, 0, "0.2.29"), "v0.2.29")
+        self.assertEqual(release_tag({"tag_name": "v0.2.28"}, 0, "0.2.28.1"), "v0.2.28.1")
 
     def test_upstream_merge_keeps_versions_increasing(self):
         cases = [
+            ("v0.2.29", "0.2.28.1", "v0.2.29"),
+            ("v0.2.29", "0.2.28.9", "v0.2.29"),
             ("v0.2.29", "0.2.29", "v0.2.30"),
             ("v0.2.29", "0.2.30", "v0.2.31"),
             ("v0.2.31", "0.2.29", "v0.2.31"),
             ("v0.3.0", "0.2.29", "v0.3.0"),
             ("v0.2.9", "0.2.10", "v0.2.11"),
+            ("v0.2.28", "0.2.28.1", "v0.2.28.2"),
         ]
         for upstream, current, expected in cases:
             with self.subTest(upstream=upstream, current=current):

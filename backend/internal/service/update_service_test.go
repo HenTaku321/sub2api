@@ -185,3 +185,12 @@ func TestUpdateServiceRollbackToVersionAcceptsVPrefix(t *testing.T) {
 	require.NotErrorIs(t, err, ErrRollbackVersionNotAllowed)
 	require.Contains(t, err.Error(), "no compatible release found")
 }
+
+func TestCompareVersionsSupportsFourPartForkRevision(t *testing.T) {
+	require.Equal(t, -1, compareVersions("0.2.28", "0.2.28.1"))
+	require.Equal(t, -1, compareVersions("0.2.28.1", "0.2.28.2"))
+	require.Equal(t, -1, compareVersions("0.2.28.9", "0.2.29"))
+	require.Equal(t, 0, compareVersions("v0.2.28", "0.2.28.0"))
+	require.Equal(t, 1, compareVersions("0.2.28.2", "0.2.28.1"))
+	require.Equal(t, 1, compareVersions("0.2.29", "0.2.28.9"))
+}

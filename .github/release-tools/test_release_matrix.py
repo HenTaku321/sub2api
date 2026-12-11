@@ -121,6 +121,13 @@ class ReleaseMatrixTest(unittest.TestCase):
             self.assertEqual(binary.read_bytes(), b'fixture')
             self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
 
+    def test_four_part_fork_version_is_accepted(self):
+        release.VERSION_FILE.write_text('0.2.28.1\n')
+        self.assertEqual(
+            release.archive_name('0.2.28.1', {'goos': 'linux', 'goarch': 'amd64'}),
+            'sub2api_0.2.28.1_linux_amd64.tar.gz',
+        )
+
     def test_tag_push_requires_committed_version_to_match_tag(self):
         release.VERSION_FILE.write_text('9.8.6\n')
         args = argparse.Namespace(ref='v9.8.7', dry_run=False, simple=False, allow_version_mismatch=False)

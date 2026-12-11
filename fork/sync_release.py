@@ -29,13 +29,16 @@ def release_tag(release, revision, current_version=None, upstream_changed=False)
         return f"{tag}-codexheaders.{revision}"
     if current_version is None:
         return tag
-    if not re.fullmatch(r"\d+\.\d+\.\d+", current_version):
-        raise ValueError("Fork VERSION must be MAJOR.MINOR.PATCH")
-    current = tuple(map(int, current_version.split(".")))
-    upstream = tuple(map(int, tag[1:].split(".")))
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", current_version):
+        raise ValueError("Fork VERSION must be MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH.FORK")
+    current_parts = tuple(map(int, current_version.split(".")))
+    current = current_parts if len(current_parts) == 4 else (*current_parts, 0)
+    upstream = (*map(int, tag[1:].split(".")), 0)
     if upstream_changed and current >= upstream:
         # A fork-only release may already use the next upstream version number.
         # Publish its new upstream merge under a fresh, increasing fork version.
+        if len(current_parts) == 4:
+            return f"v{current[0]}.{current[1]}.{current[2]}.{current[3] + 1}"
         return f"v{current[0]}.{current[1]}.{current[2] + 1}"
     return tag if upstream > current else f"v{current_version}"
 
