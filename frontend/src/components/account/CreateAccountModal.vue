@@ -4424,7 +4424,7 @@ const oauthStepTitle = computed(() => {
 // Platform-specific hints for API Key type
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
-const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
+const withUpstreamRequestIdHeader = (extra?: Record<string, unknown>): Record<string, unknown> | undefined => {
   const merged: Record<string, unknown> = { ...(extra || {}) }
   applyModelsDevForceMatchToExtra(merged)
   const name = upstreamRequestIdHeader.value.trim()
@@ -6569,7 +6569,7 @@ const createAccountAndFinish = async (
     return
   }
   // Inject quota limits for apikey/bedrock/service_account accounts
-  const finalExtra = withUpstreamRequestIdHeader(extra)
+  let finalExtra = withUpstreamRequestIdHeader(extra)
   if (supportsAccountQuota(type)) {
     const quotaExtra: Record<string, unknown> = { ...(finalExtra || {}) }
     if (editQuotaLimit.value != null && editQuotaLimit.value > 0) {
