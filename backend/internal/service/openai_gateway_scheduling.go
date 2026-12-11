@@ -1101,6 +1101,10 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
+	if !s.isAccountSchedulableForRPM(ctx, account, true) {
+		// RPM 限制是分钟级瞬态状态，保留粘性绑定等待恢复
+		return nil
+	}
 
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
@@ -1119,6 +1123,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 // exclusion diagnostics for the evaluated snapshot.
 func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
+	ctx = s.withRPMPrefetch(ctx, accounts)
 	compactBlocked := false
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
@@ -1151,6 +1156,10 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 		}
 		if vetoed, reason := openAIProfitControlVetoReason(ctx, fresh); vetoed {
 			filterStats.exclude(reason)
+			continue
+		}
+		if !s.isAccountSchedulableForRPM(ctx, fresh, false) {
+			filterStats.exclude("rpm_limited")
 			continue
 		}
 		compactTier := 0
@@ -1287,6 +1296,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	if len(accounts) == 0 {
 		return nil, noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}.summary(""))
 	}
+	ctx = s.withRPMPrefetch(ctx, accounts)
 
 	isExcluded := func(accountID int64) bool {
 		if excludedIDs == nil {
@@ -1326,6 +1336,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 					} else if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
+					} else if !s.isAccountSchedulableForRPM(ctx, account, true) {
+						// RPM 限制是分钟级瞬态状态，保留粘性绑定并允许本次请求临时溢出
+						stickySpillover = true
 					} else {
 						result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 						if err == nil && result != nil && result.Acquired {
@@ -1398,6 +1411,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel, requireCompact) {
 			filterStats.exclude("channel_upstream_restricted")
+			continue
+		}
+		if !s.isAccountSchedulableForRPM(ctx, acc, false) {
+			filterStats.exclude("rpm_limited")
 			continue
 		}
 		baseCandidateCount++
@@ -1889,6 +1906,69 @@ func markStickySessionHit(selection *AccountSelectionResult, hit bool) *AccountS
 		selection.stickySessionHit = true
 	}
 	return selection
+}
+
+// SetRPMCache injects the shared account-level RPM cache.
+func (s *OpenAIGatewayService) SetRPMCache(rpmCache RPMCache) {
+	if s == nil {
+		return
+	}
+	s.rpmCache = rpmCache
+}
+
+func (s *OpenAIGatewayService) withRPMPrefetch(ctx context.Context, accounts []Account) context.Context {
+	if s == nil || s.rpmCache == nil {
+		return ctx
+	}
+	var ids []int64
+	for i := range accounts {
+		if accounts[i].GetBaseRPM() > 0 {
+			ids = append(ids, accounts[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return ctx
+	}
+	counts, err := s.rpmCache.GetRPMBatch(ctx, ids)
+	if err != nil {
+		return ctx // fail-open
+	}
+	return context.WithValue(ctx, rpmPrefetchContextKey, counts)
+}
+
+func (s *OpenAIGatewayService) isAccountSchedulableForRPM(ctx context.Context, account *Account, isSticky bool) bool {
+	if s == nil || account == nil {
+		return true
+	}
+	if account.GetBaseRPM() <= 0 {
+		return true
+	}
+	var currentRPM int
+	if count, ok := rpmFromPrefetchContext(ctx, account.ID); ok {
+		currentRPM = count
+	} else if s.rpmCache != nil {
+		if count, err := s.rpmCache.GetRPM(ctx, account.ID); err == nil {
+			currentRPM = count
+		}
+	}
+	switch account.CheckRPMSchedulability(currentRPM) {
+	case WindowCostSchedulable:
+		return true
+	case WindowCostStickyOnly:
+		return isSticky
+	case WindowCostNotSchedulable:
+		return false
+	}
+	return true
+}
+
+// IncrementAccountRPM increments the per-minute RPM counter for an account.
+func (s *OpenAIGatewayService) IncrementAccountRPM(ctx context.Context, accountID int64) error {
+	if s == nil || s.rpmCache == nil {
+		return nil
+	}
+	_, err := s.rpmCache.IncrementRPM(ctx, accountID)
+	return err
 }
 
 func (s *OpenAIGatewayService) schedulingConfig() config.GatewaySchedulingConfig {

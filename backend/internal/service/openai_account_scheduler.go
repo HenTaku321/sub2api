@@ -595,6 +595,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
+	if !s.service.isAccountSchedulableForRPM(ctx, account, true) {
+		// RPM 限制是分钟级瞬态状态，保留粘性绑定，允许请求回落到其他候选账号
+		return nil, false, nil
+	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
 	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
 		slog.Info("sticky_escape_triggered",
@@ -1339,6 +1343,9 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			isGrokModelQuotaBlocked(account.ID, upstreamModel, now) {
 			continue
 		}
+		if !s.service.isAccountSchedulableForRPM(ctx, account, true) {
+			continue
+		}
 		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 		if acquireErr != nil {
 			return nil, acquireErr
@@ -1476,6 +1483,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		accounts = modelFiltered
 	}
 
+	ctx = s.service.withRPMPrefetch(ctx, accounts)
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	filtered := make([]*Account, 0, len(accounts))
 	loadReq := make([]AccountWithConcurrency, 0, len(accounts))
@@ -1513,6 +1521,10 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		}
 		if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 			filterStats.exclude("transport_incompatible")
+			continue
+		}
+		if !s.service.isAccountSchedulableForRPM(ctx, account, false) {
+			filterStats.exclude("rpm_limited")
 			continue
 		}
 		filtered = append(filtered, account)
@@ -2669,6 +2681,11 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	if success {
 		s.openaiOAuth429RetryStartedAt.Delete(accountID)
 		s.clearOpenAIAccountModelTransientState(accountID, normalizeOpenAIAccountModelTransientModel(model))
+		if account.GetBaseRPM() > 0 && s != nil && s.rpmCache != nil {
+			if err := s.IncrementAccountRPM(context.Background(), accountID); err != nil {
+				slog.Warn("openai.rpm_increment_failed", "account_id", accountID, "error", err)
+			}
+		}
 	}
 	scheduler := s.getOpenAIAccountScheduler(context.Background())
 	if scheduler == nil {

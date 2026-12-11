@@ -243,7 +243,6 @@
           </div>
 
           <TrafficStatsCard
-            class="flex flex-col justify-center"
             :traffic="trafficSummary?.total_bytes"
             :title="t('traffic.totalTraffic')"
             :hint="t('traffic.dashboardHint')"
