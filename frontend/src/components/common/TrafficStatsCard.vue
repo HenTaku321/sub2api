@@ -5,7 +5,7 @@
     </div>
     <div class="min-w-0 flex-1">
       <p class="mb-1 text-xs font-medium text-gray-500 dark:text-gray-400">{{ title || t('traffic.column') }}</p>
-      <RequestTrafficCell :row="traffic || {}" :hint="hint || t('traffic.statsHint')" />
+      <RequestTrafficCell :row="traffic || {}" :hint="hint || t('traffic.statsHint')" size="lg" />
       <p v-if="description" class="mt-1 text-xs text-gray-400">{{ description }}</p>
     </div>
   </div>

@@ -806,6 +806,9 @@ export default {
         passthroughModelFilter: '透传时按账号模型筛选',
         passthroughModelFilterDesc:
           '使用账号模型白名单与映射的来源模型名筛选候选账号，映射目标不会改写透传请求的模型名。列表为空时允许所有模型。默认关闭。',
+        responsesFillMissingId: '补全缺失的 response.id',
+        responsesFillMissingIdDesc:
+          '当上游 Responses 流式事件（如 response.completed）缺少 response.id 时自动补全，优先复用同流已有 ID，否则生成 resp_ 兜底，避免 Codex 等严格客户端解析报错（默认关闭）',
         flattenNamespaces: '摊平 Codex namespace 工具（兼容）',
         flattenNamespacesDesc:
           '默认关闭：/responses 上的 namespace 工具声明原样转发，这正是 ChatGPT Codex 后端期望的形态。仅当该 OAuth 账号指向不认识 namespace 的兼容上游时才开启——摊平会把工具改名为 namespace__tool，使按 functions.<命名空间>.<工具> 寻址的模型（如 gpt-5.6 多智能体）无法调用。压缩（compact）请求不受该开关影响，始终摊平。',

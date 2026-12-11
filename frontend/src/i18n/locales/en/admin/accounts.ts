@@ -676,6 +676,9 @@ export default {
         passthroughModelFilter: 'Filter passthrough accounts by model',
         passthroughModelFilterDesc:
           'Use the account model whitelist and mapping source names to select this account. Mapping targets do not rename passthrough requests. An empty list allows all models. Disabled by default.',
+        responsesFillMissingId: 'Backfill missing response.id',
+        responsesFillMissingIdDesc:
+          'Automatically inject a response.id when upstream Responses SSE events (such as response.completed) omit it, reusing the stream ID or generating a fallback resp_* ID to prevent strict client parse errors (disabled by default).',
         flattenNamespaces: 'Flatten Codex namespace tools (compatibility)',
         flattenNamespacesDesc:
           'Disabled by default: Codex namespace tool declarations are forwarded as-is on /responses, which is what the ChatGPT Codex backend expects. Enable only when this OAuth account is routed to a relay that rejects namespace tools — flattening renames them to namespace__tool, which breaks models that address collaboration tools as functions.<namespace>.<tool>. Compaction requests always flatten regardless of this switch.',

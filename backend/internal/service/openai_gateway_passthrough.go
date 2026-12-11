@@ -2258,6 +2258,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	// Passthrough leaves upstream events untouched; the tracker only learns the
 	// upstream created_at so a synthesized response.failed matches the stream.
 	var createdAtTracker responsesCreatedAtStamper
+	responseIDStamper := newResponsesIDStamper(account)
 	upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 	// pendingLines 在首个可见输出前保留前导事件，确保无输出失败仍可安全 failover。
 	pendingLines := make([]string, 0, 8)
@@ -2417,6 +2418,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
 			createdAtTracker.Observe(dataBytes, eventType)
+			if stampedData, stamped := responseIDStamper.Stamp(dataBytes, eventType); stamped {
+				dataBytes = stampedData
+				trimmedData = strings.TrimSpace(string(stampedData))
+				line = "data: " + string(stampedData)
+			}
 			if codexFailureTerminal && sawBareError && !sawResponseFailed && eventType != "response.failed" {
 				suppressCurrentEvent = true
 			}

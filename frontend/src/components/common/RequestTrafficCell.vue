@@ -1,16 +1,55 @@
 <template>
   <div class="flex items-center gap-1.5">
-    <dl class="grid grid-cols-[auto_auto] items-center gap-x-2 gap-y-1 whitespace-nowrap text-xs tabular-nums">
-      <dt class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
-        <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-orange-500 dark:text-orange-400" aria-hidden="true" />
+    <dl
+      :class="[
+        'grid grid-cols-[auto_auto] items-center whitespace-nowrap tabular-nums',
+        size === 'lg' ? 'gap-x-2.5 gap-y-1' : 'gap-x-2 gap-y-1 text-xs'
+      ]"
+    >
+      <dt
+        :class="[
+          'inline-flex items-center gap-1 text-gray-500 dark:text-gray-400',
+          size === 'lg' ? 'text-sm' : ''
+        ]"
+      >
+        <Icon
+          name="arrowUp"
+          size="sm"
+          :class="[size === 'lg' ? 'h-4 w-4' : 'h-3.5 w-3.5', 'text-orange-500 dark:text-orange-400']"
+          aria-hidden="true"
+        />
         {{ t('traffic.upload') }}
       </dt>
-      <dd class="font-medium text-gray-900 dark:text-white">{{ formatTrafficBytes(row.client_received_bytes) }}</dd>
-      <dt class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
-        <Icon name="arrowDown" size="sm" class="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" aria-hidden="true" />
+      <dd
+        :class="[
+          'text-gray-900 dark:text-white',
+          size === 'lg' ? 'text-base font-bold' : 'font-medium'
+        ]"
+      >
+        {{ formatTrafficBytes(row.client_received_bytes) }}
+      </dd>
+      <dt
+        :class="[
+          'inline-flex items-center gap-1 text-gray-500 dark:text-gray-400',
+          size === 'lg' ? 'text-sm' : ''
+        ]"
+      >
+        <Icon
+          name="arrowDown"
+          size="sm"
+          :class="[size === 'lg' ? 'h-4 w-4' : 'h-3.5 w-3.5', 'text-blue-500 dark:text-blue-400']"
+          aria-hidden="true"
+        />
         {{ t('traffic.download') }}
       </dt>
-      <dd class="font-medium text-gray-900 dark:text-white">{{ formatTrafficBytes(row.client_sent_bytes) }}</dd>
+      <dd
+        :class="[
+          'text-gray-900 dark:text-white',
+          size === 'lg' ? 'text-base font-bold' : 'font-medium'
+        ]"
+      >
+        {{ formatTrafficBytes(row.client_sent_bytes) }}
+      </dd>
     </dl>
     <HelpTooltip width-class="w-72">
       <div class="space-y-2 whitespace-normal">
@@ -42,6 +81,7 @@ import type { UsageLog } from '@/types'
 
 defineProps<{
   hint?: string
+  size?: 'sm' | 'lg'
   row: Pick<UsageLog, 'client_received_bytes' | 'client_sent_bytes' | 'upstream_received_bytes' | 'upstream_sent_bytes'>
 }>()
 const { t } = useI18n()
