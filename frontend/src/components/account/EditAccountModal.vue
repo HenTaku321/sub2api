@@ -2242,76 +2242,83 @@
         <OpenAIImageSizeTiersField v-model="openAIImageSizeTiers" />
       </div>
 
-      <section class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
-        <div class="flex items-start justify-between gap-4">
-          <div class="min-w-0">
-            <label class="input-label mb-0">{{ t('admin.accounts.modelsDevForceMatch') }}</label>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.modelsDevForceMatchHint') }}</p>
-          </div>
-          <input
-            v-model="modelsDevForceMatchAll"
-            type="checkbox"
-            class="mt-1 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
-            data-testid="models-dev-force-match-all"
-          />
-        </div>
-        <div class="space-y-2">
-          <label class="input-label">{{ t('admin.accounts.modelsDevForceMatchModels') }}</label>
-          <div
-            v-if="modelsDevForceMatchCandidates.length > 0"
-            class="rounded-lg border border-gray-200 bg-gray-50 p-2.5 dark:border-dark-600 dark:bg-dark-800/60"
-            data-testid="models-dev-force-match-candidates"
-          >
-            <div class="mb-2 flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-gray-600 dark:text-gray-300">
-                {{ t('admin.accounts.modelsDevForceMatchQuickPick') }}
-              </span>
+      <section class="border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
+        <div class="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-800/50">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  class="text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
-                  data-testid="models-dev-force-match-select-all"
-                  @click="selectAllModelsDevForceMatchCandidates"
-                >
-                  {{ t('admin.accounts.modelsDevForceMatchSelectAll') }}
-                </button>
-                <button
+                <label class="input-label mb-0">{{ t('admin.accounts.modelsDevForceMatch') }}</label>
+                <span
                   v-if="modelsDevForceMatchSelectedSet.size > 0"
-                  type="button"
-                  class="text-xs font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                  data-testid="models-dev-force-match-clear"
-                  @click="clearModelsDevForceMatchModels"
+                  class="rounded-full bg-primary-100 px-2 py-0.5 text-[11px] font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
                 >
-                  {{ t('admin.accounts.modelsDevForceMatchClear') }}
-                </button>
+                  {{ modelsDevForceMatchSelectedSet.size }}
+                </span>
               </div>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.modelsDevForceMatchHint') }}
+              </p>
             </div>
-            <div class="flex flex-wrap gap-1.5">
+            <div
+              v-if="modelsDevForceMatchCandidates.length > 0 || modelsDevForceMatchSelectedSet.size > 0"
+              class="flex shrink-0 items-center gap-2 pt-0.5"
+            >
               <button
-                v-for="modelId in modelsDevForceMatchCandidates"
-                :key="modelId"
+                v-if="modelsDevForceMatchCandidates.length > 0"
                 type="button"
-                class="rounded-md border px-2 py-1 font-mono text-xs transition-colors"
-                :class="
-                  modelsDevForceMatchSelectedSet.has(modelId)
-                    ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-900/30 dark:text-primary-300'
-                    : 'border-gray-300 bg-white text-gray-700 hover:border-primary-400 hover:text-primary-600 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-300 dark:hover:border-primary-400'
-                "
-                :data-testid="`models-dev-force-match-candidate-${modelId}`"
-                @click="toggleModelsDevForceMatchModel(modelId)"
+                class="text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                data-testid="models-dev-force-match-select-all"
+                @click="selectAllModelsDevForceMatchCandidates"
               >
-                {{ modelId }}
+                {{ t('admin.accounts.modelsDevForceMatchSelectAll') }}
+              </button>
+              <button
+                v-if="modelsDevForceMatchSelectedSet.size > 0"
+                type="button"
+                class="text-xs font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                data-testid="models-dev-force-match-clear"
+                @click="clearModelsDevForceMatchModels"
+              >
+                {{ t('admin.accounts.modelsDevForceMatchClear') }}
               </button>
             </div>
           </div>
+
+          <div
+            v-if="modelsDevForceMatchCandidates.length > 0"
+            class="mt-3 flex flex-wrap gap-1.5"
+            data-testid="models-dev-force-match-candidates"
+          >
+            <button
+              v-for="modelId in modelsDevForceMatchCandidates"
+              :key="modelId"
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs transition-all"
+              :class="
+                modelsDevForceMatchSelectedSet.has(modelId)
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 shadow-sm dark:border-primary-400 dark:bg-primary-900/35 dark:text-primary-200'
+                  : 'border-gray-200 bg-white text-gray-600 hover:border-primary-300 hover:text-primary-600 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-300 dark:hover:border-primary-400'
+              "
+              :data-testid="`models-dev-force-match-candidate-${modelId}`"
+              @click="toggleModelsDevForceMatchModel(modelId)"
+            >
+              <Icon
+                v-if="modelsDevForceMatchSelectedSet.has(modelId)"
+                name="check"
+                size="xs"
+                :stroke-width="2.5"
+              />
+              <span>{{ modelId }}</span>
+            </button>
+          </div>
+
           <textarea
             v-model="modelsDevForceMatchModelsText"
             rows="2"
-            class="input font-mono text-sm"
+            class="input mt-2.5 bg-white font-mono text-xs dark:bg-dark-800"
             :placeholder="t('admin.accounts.modelsDevForceMatchModelsPlaceholder')"
             data-testid="models-dev-force-match-models"
           />
-          <p class="input-hint">{{ t('admin.accounts.modelsDevForceMatchModelsHint') }}</p>
         </div>
       </section>
 
@@ -4250,7 +4257,6 @@ const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
-const modelsDevForceMatchAll = ref(false)
 const modelsDevForceMatchModelsText = ref('')
 const parseModelsDevForceMatchIDs = (raw: string): string[] =>
   Array.from(
@@ -4788,7 +4794,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
-	modelsDevForceMatchAll.value = extra?.models_dev_force_match === true
 	modelsDevForceMatchModelsText.value = Array.isArray(extra?.models_dev_force_models)
 	  ? extra.models_dev_force_models.filter((value): value is string => typeof value === 'string').join('\n')
 	  : ''
@@ -6608,8 +6613,7 @@ const handleSubmit = async () => {
       .split(/[\s,;]+/)
       .map((modelID) => modelID.trim())
       .filter(Boolean)))
-    if (modelsDevForceMatchAll.value) modelsDevExtra.models_dev_force_match = true
-    else delete modelsDevExtra.models_dev_force_match
+    delete modelsDevExtra.models_dev_force_match
     if (modelsDevForceMatchIDs.length > 0) modelsDevExtra.models_dev_force_models = modelsDevForceMatchIDs
     else delete modelsDevExtra.models_dev_force_models
     updatePayload.extra = modelsDevExtra

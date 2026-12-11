@@ -358,26 +358,25 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
-  it('loads and saves models.dev force-match settings', async () => {
+  it('loads and saves models.dev force-match models and clears legacy account-wide flag', async () => {
     const account = buildAccount()
     account.extra = {
       models_dev_force_models: ['gemini-4-neon'],
-      models_dev_force_match: false,
+      models_dev_force_match: true,
     }
     updateAccountMock.mockReset().mockResolvedValue(account)
     const wrapper = mountModal(account)
 
-    expect(wrapper.get<HTMLInputElement>('[data-testid="models-dev-force-match-all"]').element.checked).toBe(false)
+    expect(wrapper.find('[data-testid="models-dev-force-match-all"]').exists()).toBe(false)
     expect(wrapper.get<HTMLTextAreaElement>('[data-testid="models-dev-force-match-models"]').element.value).toBe('gemini-4-neon')
-    await wrapper.get('[data-testid="models-dev-force-match-all"]').setValue(true)
     await wrapper.get('[data-testid="models-dev-force-match-models"]').setValue('gemini-4-neon\nclaude-4-sonnet')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
 
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).toMatchObject({
-      models_dev_force_match: true,
       models_dev_force_models: ['gemini-4-neon', 'claude-4-sonnet'],
     })
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('models_dev_force_match')
     wrapper.unmount()
   })
 

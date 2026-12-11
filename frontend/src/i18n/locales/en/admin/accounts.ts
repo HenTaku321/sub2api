@@ -888,11 +888,8 @@ export default {
       syncUpstreamModelsMetadataPartial:
         'Some model capabilities were updated; remaining models are still incomplete.',
       modelsDevForceMatch: 'Force models.dev capabilities',
-      modelsDevForceMatchHint: 'Skip upstream provider matching and override synced capability metadata from models.dev by model ID, including reasoning levels and input/output modalities. Sync model capabilities after saving; this does not enable image-generation routing or alter request forwarding.',
-      modelsDevForceMatchModels: 'Model IDs',
-      modelsDevForceMatchModelsPlaceholder: 'One per line, e.g. gemini-4-neon',
-      modelsDevForceMatchModelsHint: 'Match mapped upstream model IDs. Separate entries with new lines, commas, or semicolons. Leave empty with the switch above off to keep the default behavior.',
-      modelsDevForceMatchQuickPick: 'Select from Model Restrictions (Optional)',
+      modelsDevForceMatchHint: 'Sync reasoning levels and modalities from models.dev by upstream model ID. Sync models after saving.',
+      modelsDevForceMatchModelsPlaceholder: 'Enter upstream model IDs (one per line, e.g. gemini-4-neon). Leave empty to disable.',
       modelsDevForceMatchSelectAll: 'Select all',
       modelsDevForceMatchClear: 'Clear',
       clearAllModels: 'Clear all models',

@@ -8,7 +8,7 @@
 
       <template v-else-if="stats">
         <!-- Row 1: Core Stats -->
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <!-- Total API Keys -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -94,7 +94,10 @@
             </div>
           </div>
 
-          <!-- Token and traffic stats -->
+        </div>
+
+        <!-- Row 2: Token & Performance Stats -->
+        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <!-- Today Tokens -->
           <div class="card p-4">
             <div class="flex items-center gap-3">
@@ -168,11 +171,6 @@
           </div>
 
           <PerformanceStatsCard :rpm="stats.rpm" :tpm="stats.tpm" />
-          <TrafficStatsCard
-            :traffic="trafficSummary?.total_bytes"
-            :title="t('traffic.totalTraffic')"
-            :hint="t('traffic.dashboardHint')"
-          />
 
           <!-- Avg Response Time -->
           <div class="card p-4">
@@ -195,14 +193,15 @@
           </div>
         </div>
 
-        <!-- Quick Actions -->
-        <div class="card p-4">
-          <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
-              {{ t('admin.dashboard.quickActions') }}
-            </h2>
-          </div>
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <!-- Quick Actions & Cumulative Traffic -->
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-4">
+          <div class="card p-4 lg:col-span-3">
+            <div class="mb-3 flex items-center justify-between">
+              <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.dashboard.quickActions') }}
+              </h2>
+            </div>
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
             <button
               v-if="canUseBatchImage"
               type="button"
@@ -240,7 +239,15 @@
               </span>
               <Icon name="chevronRight" size="sm" class="text-gray-400 group-hover:text-emerald-500" />
             </button>
+            </div>
           </div>
+
+          <TrafficStatsCard
+            class="flex flex-col justify-center"
+            :traffic="trafficSummary?.total_bytes"
+            :title="t('traffic.totalTraffic')"
+            :hint="t('traffic.dashboardHint')"
+          />
         </div>
 
         <!-- Charts Section -->
