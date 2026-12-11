@@ -6,7 +6,6 @@ import type { UsageStatsResponse } from '@/types'
 
 const messages: Record<string, string> = {
   'usage.totalRequests': 'Total Requests',
-  'usage.inSelectedRange': 'in selected range',
   'usage.totalTokens': 'Total Tokens',
   'usage.in': 'In',
   'usage.out': 'Out',
@@ -45,6 +44,24 @@ const stats = {
 }
 
 describe('UsageStatsCards', () => {
+  it('updates traffic with selected-range statistics without a range caption for both roles', async () => {
+    for (const showAccountCost of [true, false]) {
+      const wrapper = mount(UsageStatsCards, { props: {
+        stats: { ...stats, client_received_bytes: 1000, client_sent_bytes: 2000 }, showAccountCost
+      } })
+      const card = () => wrapper.get('[data-testid="traffic-stats-card"]')
+      expect(wrapper.text()).not.toContain('in selected range')
+      expect(wrapper.text()).not.toContain('usage.inSelectedRange')
+      expect(card().text()).toContain('1.00 KB')
+      await wrapper.setProps({ stats: { ...stats, client_received_bytes: 3000, client_sent_bytes: 4000 } })
+      expect(card().text()).toContain('3.00 KB')
+      expect(card().text()).toContain('4.00 KB')
+      expect(card().text()).not.toContain('1.00 KB')
+      expect(card().text()).not.toContain('traffic.totalTraffic')
+      wrapper.unmount()
+    }
+  })
+
   it('shows cache token breakdown values', () => {
     const wrapper = mount(UsageStatsCards, {
       props: {

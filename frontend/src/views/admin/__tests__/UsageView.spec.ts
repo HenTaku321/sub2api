@@ -3,6 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 
 const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
@@ -212,6 +214,19 @@ describe('admin UsageView route filters', () => {
     expect(getById).toHaveBeenCalledWith(42, true)
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ user_id: 42 }), expect.anything())
     expect(wrapper.find('[data-test="user-filter-label"]').text()).toBe('route-user@test.com')
+  })
+
+  it('reloads traffic statistics for the selected dates', async () => {
+    getStats.mockResolvedValueOnce({ client_received_bytes: 1000, client_sent_bytes: 2000 })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    expect(wrapper.findComponent(UsageStatsCards).props('stats').client_sent_bytes).toBe(2000)
+    getStats.mockResolvedValueOnce({ client_received_bytes: 3000, client_sent_bytes: 4000 })
+    wrapper.findComponent(DateRangePicker).vm.$emit('change', { startDate: '2026-01-01', endDate: '2026-01-02', preset: null })
+    await flushPromises()
+    expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining({ start_date: '2026-01-01', end_date: '2026-01-02' }))
+    expect(wrapper.findComponent(UsageStatsCards).props('stats').client_sent_bytes).toBe(4000)
+    wrapper.unmount()
   })
 
   it('does not apply a stale routed user label after user_id changes', async () => {

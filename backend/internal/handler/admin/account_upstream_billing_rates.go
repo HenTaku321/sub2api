@@ -26,7 +26,8 @@ type upstreamBillingRatesResponse struct {
 
 // GetUpstreamBillingRates returns persisted upstream billing snapshots for the
 // current account-list page. It never probes an upstream and never loads
-// today-stats, usage, concurrency, or credentials for the response.
+// today-stats or usage for the response. Capacity sorting uses the same
+// concurrency snapshot path as the regular list.
 //
 // GET /api/v1/admin/accounts/upstream-billing-rates
 func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
@@ -61,7 +62,7 @@ func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
 		}
 	}
 
-	accounts, total, err := h.adminService.ListAccounts(
+	accounts, total, _, err := h.listAccountsWithSort(
 		c.Request.Context(), page, pageSize, platform, accountType, status,
 		search, groupID, privacyMode, sortBy, sortOrder,
 	)

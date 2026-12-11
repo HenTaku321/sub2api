@@ -575,6 +575,8 @@
           </div>
         </div>
 
+        <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
+
         <!-- Gemini 显式缓存上游开关：仅自定义地址的 Gemini API Key 账号 -->
         <div
           v-if="account.platform === 'gemini' && !isOfficialGeminiBaseUrl(editBaseUrl)"
@@ -1514,7 +1516,15 @@
             </p>
           </div>
         </div>
+
+        <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
       </div>
+
+      <AccountRetrySettings
+        v-if="account.type !== 'apikey' && account.type !== 'bedrock'"
+        v-model="accountRetrySettings"
+        :pool-mode="poolModeEnabled"
+      />
 
       <div
         v-if="account.platform === 'antigravity' && account.type === 'oauth'"
@@ -2231,6 +2241,32 @@
       >
         <OpenAIImageSizeTiersField v-model="openAIImageSizeTiers" />
       </div>
+
+      <section class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">{{ t('admin.accounts.modelsDevForceMatch') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.modelsDevForceMatchHint') }}</p>
+          </div>
+          <input
+            v-model="modelsDevForceMatchAll"
+            type="checkbox"
+            class="mt-1 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+            data-testid="models-dev-force-match-all"
+          />
+        </div>
+        <div>
+          <label class="input-label">{{ t('admin.accounts.modelsDevForceMatchModels') }}</label>
+          <textarea
+            v-model="modelsDevForceMatchModelsText"
+            rows="2"
+            class="input font-mono text-sm"
+            :placeholder="t('admin.accounts.modelsDevForceMatchModelsPlaceholder')"
+            data-testid="models-dev-force-match-models"
+          />
+          <p class="input-hint">{{ t('admin.accounts.modelsDevForceMatchModelsHint') }}</p>
+        </div>
+      </section>
 
       <div
         v-if="account?.type === 'apikey'"
@@ -3332,8 +3368,6 @@
         :mixed-scheduling="mixedScheduling"
         data-tour="account-form-groups"
       />
-
-      <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
     </form>
 
     <template #footer>
@@ -4169,6 +4203,8 @@ const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
+const modelsDevForceMatchAll = ref(false)
+const modelsDevForceMatchModelsText = ref('')
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -4655,6 +4691,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
+	modelsDevForceMatchAll.value = extra?.models_dev_force_match === true
+	modelsDevForceMatchModelsText.value = Array.isArray(extra?.models_dev_force_models)
+	  ? extra.models_dev_force_models.filter((value): value is string => typeof value === 'string').join('\n')
+	  : ''
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
 	autoPause7dThreshold.value = typeof extra?.auto_pause_7d_threshold === 'number' ? extra.auto_pause_7d_threshold * 100 : null
 	autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
@@ -6464,6 +6504,18 @@ const handleSubmit = async () => {
       }
       updatePayload.extra = newExtra
     }
+
+    const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+    const modelsDevExtra: Record<string, unknown> = { ...currentExtra }
+    const modelsDevForceMatchIDs = Array.from(new Set(modelsDevForceMatchModelsText.value
+      .split(/[\s,;]+/)
+      .map((modelID) => modelID.trim())
+      .filter(Boolean)))
+    if (modelsDevForceMatchAll.value) modelsDevExtra.models_dev_force_match = true
+    else delete modelsDevExtra.models_dev_force_match
+    if (modelsDevForceMatchIDs.length > 0) modelsDevExtra.models_dev_force_models = modelsDevForceMatchIDs
+    else delete modelsDevExtra.models_dev_force_models
+    updatePayload.extra = modelsDevExtra
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
       await submitUpdateAccount(accountID, updatePayload)

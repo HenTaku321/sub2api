@@ -296,6 +296,12 @@
               </div>
             </div>
           </template>
+          <template #header-capacity="{ column }">
+            <span :title="t('admin.accounts.capacitySortHint')">{{ column.label }}</span>
+          </template>
+          <template #header-traffic="{ column }">
+            <span :title="t('traffic.accountSortHint')">{{ column.label }}</span>
+          </template>
           <template #cell-capacity="{ row }">
             <AccountCapacityCell :account="row" />
           </template>
@@ -314,7 +320,6 @@
               :stats="accountTraffic?.accounts[String(row.id)]"
               :loading="accountTrafficLoading"
               :error="accountTrafficError"
-              :stale="accountTraffic?.stale"
               :started-at="accountTraffic?.started_at"
               :timezone="accountTraffic?.timezone"
             />
@@ -749,6 +754,8 @@ const ACCOUNT_SORTABLE_KEYS = new Set([
   'name',
   'status',
   'schedulable',
+  'capacity',
+  'traffic',
   'priority',
   'rate_multiplier',
   'upstream_billing_rate',
@@ -1934,11 +1941,11 @@ const allColumns = computed(() => {
     { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
     { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
     { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false },
-    { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
+    { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: true },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
     { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false },
-    { key: 'traffic', label: t('traffic.column'), sortable: false }
+    { key: 'traffic', label: t('traffic.column'), sortable: true }
   ]
   if (!authStore.isSimpleMode) {
     c.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })

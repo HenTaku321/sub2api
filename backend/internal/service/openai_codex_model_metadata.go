@@ -426,6 +426,23 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 		result.inputModalitiesConflict = true
 	}
 
+	outputModalitiesKnown := true
+	outputModalities := normalizeCodexInputModalities(candidates[0].OutputModalities)
+	if len(outputModalities) == 0 {
+		outputModalitiesKnown = false
+	}
+	for _, candidate := range candidates[1:] {
+		candidateModalities := normalizeCodexInputModalities(candidate.OutputModalities)
+		if len(candidateModalities) == 0 {
+			outputModalitiesKnown = false
+			break
+		}
+		outputModalities = intersectOrderedStrings(outputModalities, candidateModalities)
+	}
+	if outputModalitiesKnown && len(outputModalities) > 0 {
+		result.OutputModalities = outputModalities
+	}
+
 	contextKnown := true
 	for i, candidate := range candidates {
 		if candidate.ContextWindow <= 0 {
@@ -504,6 +521,9 @@ func applyUpstreamModelMetadataToCodexDescriptor(
 		descriptor.InputModalities = []string{"text"}
 	} else if modalities := normalizeCodexInputModalities(metadata.InputModalities); len(modalities) > 0 {
 		descriptor.InputModalities = modalities
+	}
+	if modalities := normalizeCodexInputModalities(metadata.OutputModalities); len(modalities) > 0 {
+		descriptor.OutputModalities = modalities
 	}
 	if metadata.ContextWindow > 0 {
 		descriptor.ContextWindow = metadata.ContextWindow

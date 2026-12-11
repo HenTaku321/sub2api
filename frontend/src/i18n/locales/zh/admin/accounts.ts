@@ -1,5 +1,6 @@
 export default {
     accounts: {
+      capacitySortHint: '按当前活跃并发数排序（容量数字左侧的数值），不按最大容量或占用比例。',
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',
       createAccount: '添加账号',
@@ -1002,6 +1003,11 @@ export default {
       syncUpstreamModelsError: '同步上游模型失败：{message}',
       syncUpstreamModelsMetadataIncomplete: '模型 ID 已同步，但未能更新任何能力元数据。',
       syncUpstreamModelsMetadataPartial: '已更新部分模型的能力元数据；其余模型能力仍不完整。',
+      modelsDevForceMatch: '强制使用 models.dev 能力',
+      modelsDevForceMatchHint: '跳过上游供应商匹配，按模型 ID 从 models.dev 读取并覆盖同步到的能力元数据，包括思考等级、输入/输出模态。保存后请同步模型能力使配置生效；这不会开启图片生成路由或修改请求转发。',
+      modelsDevForceMatchModels: '指定模型 ID',
+      modelsDevForceMatchModelsPlaceholder: '每行一个，例如 gemini-4-neon',
+      modelsDevForceMatchModelsHint: '按映射后的上游模型 ID 匹配，支持换行、逗号或分号分隔；留空且未勾选上方开关时保持默认行为。',
       clearAllModels: '清除所有模型',
       customModelName: '自定义模型名称',
       enterCustomModelName: '输入自定义模型名称',
@@ -1022,6 +1028,7 @@ export default {
         minutes: "分钟",
         seconds: "秒",
         intervalHint: "每次重试前的等待时间，最长 24 小时。全部为 0 时沿用现有默认间隔；上游要求更长等待时以其为准。",
+        codexTimeoutHint: "使用 Codex 时，请在 ~/.codex/config.toml 的 model_providers 下当前启用的提供商配置段设置 stream_idle_timeout_ms（单位：毫秒，默认 300000，即 5 分钟）。超时应大于多次重试的累计等待时间，并预留上游响应时间；例如 1800000 表示 30 分钟。反向代理也需允许足够长的超时，避免客户端在重试完成前断开。",
         longWaitHint: "长等待需要客户端和反向代理允许足够长的超时。Codex 的 stream_idle_timeout_ms 应大于总等待时间并留出响应时间；用户取消后停止等待。",
         invalidCodes: "请输入 400–599 的 HTTP 状态码，并使用逗号分隔。",
         invalidCount: "重试次数必须是 0–10 的整数。",

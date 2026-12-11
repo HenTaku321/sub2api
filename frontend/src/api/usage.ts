@@ -32,6 +32,7 @@ export interface PlatformDashboardStats {
 }
 
 export interface UserDashboardStats {
+  total_traffic?: UsageTraffic
   today_traffic?: UsageTraffic
   total_api_keys: number
   active_api_keys: number

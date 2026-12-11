@@ -161,4 +161,60 @@ func TestUsageTrafficPostgresRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, stats.UsageTraffic, keyDashboard.TodayTraffic)
 
+	// Older measured rows contribute to all-time dashboards, but usage cards
+	// must still use their requested period and retain user/API-key isolation.
+	older := newLog("earlier-period")
+	older.CreatedAt = now.Add(-48 * time.Hour)
+	older.ClientReceivedBytes, older.ClientSentBytes = &sent, &received
+	older.UpstreamReceivedBytes, older.UpstreamSentBytes = &sent, &received
+	_, err = repo.Create(ctx, older)
+	require.NoError(t, err)
+	otherKey := newLog("same-user-other-key")
+	otherKey.APIKeyID = 5
+	otherKey.CreatedAt = older.CreatedAt
+	_, err = repo.Create(ctx, otherKey)
+	require.NoError(t, err)
+	allStats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{UserID: 1})
+	require.NoError(t, err)
+	dashboard, err = repo.GetUserDashboardStats(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, allStats.UsageTraffic, dashboard.TotalTraffic)
+	require.EqualValues(t, sent, *dashboard.TotalTraffic.ClientReceivedBytes)
+	require.EqualValues(t, 7*sent+received, *dashboard.TotalTraffic.ClientSentBytes)
+	require.EqualValues(t, 7*received+sent, *dashboard.TotalTraffic.UpstreamReceivedBytes)
+	require.EqualValues(t, 7*sent+received, *dashboard.TotalTraffic.UpstreamSentBytes)
+	require.Equal(t, stats.UsageTraffic, dashboard.TodayTraffic)
+	keyDashboard, err = repo.GetAPIKeyDashboardStats(ctx, 2)
+	require.NoError(t, err)
+	require.EqualValues(t, 6*sent+received, *keyDashboard.TotalTraffic.ClientSentBytes, "key totals exclude the same user's other keys")
+	require.Equal(t, stats.UsageTraffic, keyDashboard.TodayTraffic)
+
+	historicalStats, err = repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{UserID: 1, StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	require.EqualValues(t, 3, historicalStats.TotalRequests)
+	require.EqualValues(t, sent, *historicalStats.ClientReceivedBytes)
+	require.EqualValues(t, received+sent, *historicalStats.ClientSentBytes)
+	require.EqualValues(t, sent+received, *historicalStats.UpstreamReceivedBytes)
+	require.EqualValues(t, received+sent, *historicalStats.UpstreamSentBytes)
+	start, end = now.Add(-time.Hour), now.Add(time.Hour)
+	recentStats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{UserID: 1, StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	require.Equal(t, stats.UsageTraffic, recentStats.UsageTraffic, "changing the range excludes earlier traffic")
+	adminStats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	require.EqualValues(t, 7*sent, *adminStats.ClientSentBytes, "admin range includes users in the period, not older traffic")
+
+	emptyDashboard, err := repo.GetUserDashboardStats(ctx, 999)
+	require.NoError(t, err)
+	require.NotNil(t, emptyDashboard.TotalTraffic.ClientSentBytes)
+	require.Zero(t, *emptyDashboard.TotalTraffic.ClientSentBytes)
+	unmeasured := newLog("unmeasured-user")
+	unmeasured.UserID, unmeasured.APIKeyID = 77, 77
+	unmeasured.ClientReceivedBytes, unmeasured.ClientSentBytes = nil, nil
+	unmeasured.UpstreamReceivedBytes, unmeasured.UpstreamSentBytes = nil, nil
+	_, err = repo.Create(ctx, unmeasured)
+	require.NoError(t, err)
+	unmeasuredDashboard, err := repo.GetUserDashboardStats(ctx, 77)
+	require.NoError(t, err)
+	require.Equal(t, usagestats.UsageTraffic{}, unmeasuredDashboard.TotalTraffic, "unmeasured history must stay unknown")
 }

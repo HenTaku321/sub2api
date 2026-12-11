@@ -8,6 +8,32 @@ import (
 	"time"
 )
 
+func TestTrafficMetadataCollectionDelayed(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		missing bool
+		want    bool
+	}{
+		{name: "no snapshots", missing: true, want: true},
+		{name: "fresh despite historical warning"},
+		{name: "heartbeat boundary", age: HeartbeatTimeout},
+		{name: "heartbeat expired", age: HeartbeatTimeout + time.Nanosecond, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := now.Add(-tc.age)
+			meta := Metadata{UpdatedAt: &updated, Stale: true}
+			if tc.missing {
+				meta.UpdatedAt = nil
+			}
+			if got := meta.CollectionDelayed(now); got != tc.want {
+				t.Fatalf("CollectionDelayed = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 type memoryStore struct {
 	rows            map[string]map[bucketKey]Bytes
 	failAfterCommit bool

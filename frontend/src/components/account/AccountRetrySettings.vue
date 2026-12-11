@@ -1,9 +1,20 @@
 <template>
   <section class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
-    <label class="flex items-center gap-2">
-      <input type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600" :checked="enabled" @change="update('enabled', ($event.target as HTMLInputElement).checked)" />
-      <span class="input-label mb-0">{{ t('admin.accounts.accountRetry.title') }}</span>
-    </label>
+    <div class="flex items-center gap-2">
+      <label class="flex items-center gap-2">
+        <input type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600" :checked="enabled" @change="update('enabled', ($event.target as HTMLInputElement).checked)" />
+        <span class="input-label mb-0">{{ t('admin.accounts.accountRetry.title') }}</span>
+      </label>
+      <HelpTooltip :content="t('admin.accounts.accountRetry.codexTimeoutHint')" width-class="w-80">
+        <template #trigger>
+          <span
+            class="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-200 text-xs text-gray-500 hover:bg-gray-300 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500"
+          >
+            ?
+          </span>
+        </template>
+      </HelpTooltip>
+    </div>
     <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.accountRetry.hint') }}</p>
     <template v-if="enabled">
       <label class="block">
@@ -35,6 +46,7 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { accountRetryValidationError, DEFAULT_ACCOUNT_RETRY_CODES, MAX_ACCOUNT_RETRY_COUNT, splitRetryInterval, type AccountRetrySettings } from '@/utils/accountRetry'
 
 const props = defineProps<{ modelValue: AccountRetrySettings; poolMode: boolean }>()

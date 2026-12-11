@@ -4,11 +4,13 @@ import { createPinia, setActivePinia } from 'pinia'
 
 import type { DashboardStats } from '@/types'
 import DashboardView from '../DashboardView.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, getTrafficSummary } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
-  getUserSpendingRanking: vi.fn()
+  getUserSpendingRanking: vi.fn(),
+  getTrafficSummary: vi.fn()
 }))
 
 vi.mock('vue-chartjs', () => ({
@@ -16,7 +18,7 @@ vi.mock('vue-chartjs', () => ({
 }))
 
 vi.mock('@/api/admin/traffic', () => ({
-  trafficAPI: { summary: vi.fn().mockResolvedValue(null) }
+  trafficAPI: { summary: getTrafficSummary }
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -101,6 +103,7 @@ describe('admin DashboardView', () => {
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
+    getTrafficSummary.mockReset().mockResolvedValue(null)
 
     getSnapshotV2.mockResolvedValue({
       stats: createDashboardStats(),
@@ -121,6 +124,39 @@ describe('admin DashboardView', () => {
       start_date: '',
       end_date: ''
     })
+  })
+
+  it('shows all-time traffic independently of the chart date range', async () => {
+    getTrafficSummary.mockResolvedValue({
+      today_bytes: { client_received_bytes: 1000, client_sent_bytes: 2000 },
+      total_bytes: { client_received_bytes: 10000, client_sent_bytes: 20000 },
+      today: '2026-12-09', stale: true
+    })
+    const wrapper = mount(DashboardView, {
+      global: { stubs: {
+        AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true,
+        Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true,
+        TokenUsageTrend: true, Line: true
+      } }
+    })
+    await flushPromises()
+    const card = () => wrapper.get('[data-testid="traffic-stats-card"]')
+    expect(card().text()).toContain('traffic.totalTraffic')
+    expect(card().text()).toContain('10.00 KB')
+    expect(card().text()).toContain('20.00 KB')
+    expect(card().text()).not.toContain('traffic.staleShort')
+    expect(card().text()).not.toContain('traffic.todayTraffic')
+    expect(card().text()).not.toContain('2026-12-09')
+    const picker = wrapper.findComponent(DateRangePicker)
+    picker.vm.$emit('update:startDate', '2026-01-01')
+    picker.vm.$emit('update:endDate', '2026-01-02')
+    picker.vm.$emit('change', { startDate: '2026-01-01', endDate: '2026-01-02', preset: null })
+    await flushPromises()
+    expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({ start_date: '2026-01-01', end_date: '2026-01-02', include_stats: false }))
+    expect(getTrafficSummary).toHaveBeenCalledTimes(1)
+    expect(card().text()).toContain('10.00 KB')
+    expect(card().text()).toContain('20.00 KB')
+    wrapper.unmount()
   })
 
   it('switches metrics and ignores a stale tokens response', async () => {

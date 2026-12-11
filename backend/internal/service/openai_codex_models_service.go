@@ -417,6 +417,7 @@ type configuredCodexModelDescriptor struct {
 	EffectiveContextWindowPercent     int64                           `json:"effective_context_window_percent"`
 	ExperimentalSupportedTools        []string                        `json:"experimental_supported_tools"`
 	InputModalities                   []string                        `json:"input_modalities"`
+	OutputModalities                  []string                        `json:"output_modalities,omitempty"`
 	SupportsSearchTool                bool                            `json:"supports_search_tool"`
 	UseResponsesLite                  bool                            `json:"use_responses_lite"`
 	NodeREPLAutoReviewRequired        bool                            `json:"node_repl_auto_review_required"`
@@ -1208,7 +1209,7 @@ func groupCodexModelSupportsImageInput(
 		}
 	}
 	switch platform {
-	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
+	case PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 	default:
 		return false
 	}
@@ -1371,7 +1372,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		return false
 	}
 	switch account.Platform {
-	case PlatformOpenAI, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
+	case PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode, PlatformOllamaCloud:
 		if accountDeclaresImageInputModel(account, upstreamModel) {
 			return true
 		}
@@ -2342,9 +2343,23 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 			synced, _ := account.GetUpstreamModelMetadata(capabilityModel)
 			modalities = synced.InputModalities
 		}
+		var outputModalities []string
+		_ = json.Unmarshal(entry["output_modalities"], &outputModalities)
+		if len(outputModalities) == 0 {
+			var declared modelsDevModalities
+			_ = json.Unmarshal(entry["modalities"], &declared)
+			outputModalities = declared.Output
+		}
+		if len(outputModalities) == 0 && account != nil {
+			synced, _ := account.GetUpstreamModelMetadata(capabilityModel)
+			outputModalities = synced.OutputModalities
+		}
 		modelMetadata[id] = codexModelMetadataOverride{
-			UpstreamModelMetadata: UpstreamModelMetadata{CodexToolCapabilities: capabilities},
-			audioInput:            accountCodexModelSupportsAudioInput(account, capabilityModel, normalizeCodexInputModalities(modalities)),
+			UpstreamModelMetadata: UpstreamModelMetadata{
+				CodexToolCapabilities: capabilities,
+				OutputModalities:      normalizeCodexInputModalities(outputModalities),
+			},
+			audioInput: accountCodexModelSupportsAudioInput(account, capabilityModel, normalizeCodexInputModalities(modalities)),
 		}
 	}
 	if len(modelIDs) == 0 {
@@ -2352,7 +2367,7 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	}
 	imageInputModels := make(map[string]bool, len(modelIDs))
 	for _, modelID := range modelIDs {
-		if accountCodexModelSupportsImageInput(account, modelID) {
+		if accountCodexModelSupportsImageInput(account, metadataModels[modelID]) {
 			imageInputModels[modelID] = true
 		}
 	}
@@ -2470,6 +2485,9 @@ func applySyncedAPIKeyCodexModelMetadata(body []byte, account *Account, overwrit
 		}
 		if len(normalizeCodexInputModalities(metadata.InputModalities)) > 0 {
 			fields = append(fields, "input_modalities")
+		}
+		if len(normalizeCodexInputModalities(metadata.OutputModalities)) > 0 {
+			fields = append(fields, "output_modalities")
 		}
 		if metadata.ContextWindow > 0 {
 			fields = append(fields, "context_window", "max_context_window")

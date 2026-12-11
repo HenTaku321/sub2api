@@ -1,7 +1,10 @@
 export default {
+  "accountSortHint": "Sort by this month’s total upstream upload and download bytes.",
   "todayTraffic": "Today’s traffic",
+  "totalTraffic": "Total traffic",
   "statsHint": "Client perspective: ↑ upload to sub2api, ↓ download from sub2api. Sums measured usage records in the selected range; upstream details include retries. Unmeasured historical traffic cannot be reconstructed.",
-  "dashboardHint": "Today’s client and upstream body bytes, including failures and retries. Saved about every 15 seconds; dates use the server statistics timezone.",
+  "dashboardHint": "Cumulative client and upstream body bytes since collection began, including failures and retries. Saved about every 15 seconds, independent of chart date filters. Unmeasured historical traffic cannot be reconstructed.",
+  "userDashboardHint": "Measured traffic across all of your retained usage records, independent of chart date filters. Client perspective: ↑ upload, ↓ download; upstream details include retries. Unmeasured or deleted records are excluded.",
   "recentRate": "Last 5-minute average",
   "rateHint": "Requests and input/output tokens in the last five minutes, divided by 5. TPM excludes cache tokens. Account, user, model and other usage filters apply; the date filter does not change this live window.",
 
@@ -19,7 +22,6 @@ export default {
   "download": "Download",
   "clientShort": "Client",
   "upstreamShort": "Upstream",
-  "staleShort": "May be incomplete",
   "requestHint": "The list uses the client perspective: ↑ upload to sub2api, ↓ download from sub2api. Upstream details count payload bytes exchanged with sub2api, including retries, and may differ from client traffic. Historical or unobserved measurements show —.",
   "loadError": "Traffic unavailable",
   "accountHint": "Today / this month upstream payload: ↓ received, ↑ sent. Includes failures and retries; saved in batches about every 15 seconds."

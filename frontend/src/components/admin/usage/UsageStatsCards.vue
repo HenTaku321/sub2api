@@ -7,7 +7,6 @@
       <div>
         <p class="text-xs font-medium text-gray-500">{{ t('usage.totalRequests') }}</p>
         <p class="text-xl font-bold">{{ stats?.total_requests?.toLocaleString() || '0' }}</p>
-        <p class="text-xs text-gray-400">{{ t('usage.inSelectedRange') }}</p>
       </div>
     </div>
     <div class="card p-4 flex items-center gap-3">
@@ -83,7 +82,7 @@
       </div>
       <div><p class="text-xs font-medium text-gray-500">{{ t('usage.avgDuration') }}</p><p class="text-xl font-bold">{{ formatDuration(stats?.average_duration_ms || 0) }}</p></div>
     </div>
-    <TrafficStatsCard :traffic="stats" :description="t('usage.inSelectedRange')" />
+    <TrafficStatsCard :traffic="stats" />
     <PerformanceStatsCard :rpm="stats?.rpm" :tpm="stats?.tpm" />
   </div>
 </template>

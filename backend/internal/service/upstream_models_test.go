@@ -61,6 +61,182 @@ func TestFetchModelsDevMetadataAnthropicOAuthAndSetupToken(t *testing.T) {
 	}
 }
 
+func TestFetchModelsDevMetadataForceMatchesSameNameAcrossProviders(t *testing.T) {
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Body: io.NopCloser(strings.NewReader(`{
+			"google":{"id":"google","models":{"gemini-4-neon":{"id":"gemini-4-neon","name":"Google Gemini 4 Neon","reasoning":true,"reasoning_options":[{"type":"effort","values":["low","medium","high","xhigh"]}],"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1048576,"output":65536}}}},
+			"aihubmix":{"id":"aihubmix","models":{"gemini-4-neon":{"id":"gemini-4-neon","name":"Aihubmix Gemini 4 Neon","reasoning":false,"modalities":{"input":["text"],"output":["text","image"]},"limit":{"context":128000,"output":8192}}}}
+		}`)),
+	}}
+	svc := &AccountTestService{httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+	account := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "key",
+			"base_url": "https://custom.example/v1",
+		},
+		Extra: map[string]any{ModelsDevForceMatchExtraKey: true},
+	}
+
+	metadata, err := svc.fetchModelsDevMetadata(context.Background(), account, []string{"gemini-4-neon"})
+	require.NoError(t, err)
+	require.Equal(t, "Google Gemini 4 Neon", metadata["gemini-4-neon"].DisplayName)
+	require.NotNil(t, metadata["gemini-4-neon"].Reasoning)
+	require.True(t, *metadata["gemini-4-neon"].Reasoning)
+	require.Equal(t, []string{"low", "medium", "high", "xhigh"}, metadata["gemini-4-neon"].SupportedReasoningLevels)
+	require.Equal(t, []string{"text", "image"}, metadata["gemini-4-neon"].InputModalities)
+	require.Equal(t, []string{"text"}, metadata["gemini-4-neon"].OutputModalities)
+	require.Equal(t, modelsDevRegistryURL, upstream.lastReq.URL.String())
+}
+
+func TestSyncUpstreamModelCatalogForceModelsDevOverridesDirectMetadataForSelectedModel(t *testing.T) {
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"public-neon"}]}`)),
+		},
+		{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{
+				"google":{"id":"google","models":{"gemini-4-neon":{"id":"gemini-4-neon","name":"Gemini 4 Neon","reasoning":true,"reasoning_options":[{"type":"effort","values":["low","medium","high","xhigh"]}],"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1048576,"output":65536}}}}
+			}`)),
+		},
+	}}
+	repo := &upstreamModelMetadataRepoStub{}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+	account := &Account{
+		ID: 108, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key": "key", "base_url": "https://custom.example/v1",
+			"model_mapping": map[string]any{"public-neon": "gemini-4-neon"},
+		},
+		Extra: map[string]any{ModelsDevForceModelsExtraKey: []any{"gemini-4-neon"}},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		"gemini-4-neon": {
+			ID: "gemini-4-neon", Reasoning: boolPtr(false),
+			InputModalities: []string{"text"}, ContextWindow: 128_000,
+		},
+	}})
+
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{"public-neon"}, catalog.Models)
+	metadata := catalog.Metadata["gemini-4-neon"]
+	require.True(t, *metadata.Reasoning)
+	require.Equal(t, []string{"low", "medium", "high", "xhigh"}, metadata.SupportedReasoningLevels)
+	require.Equal(t, []string{"text", "image"}, metadata.InputModalities)
+	require.Equal(t, []string{"text"}, metadata.OutputModalities)
+	require.Equal(t, int64(1_048_576), metadata.ContextWindow)
+	require.Equal(t, "models.dev", account.GetUpstreamModelMetadataSnapshot().Source)
+}
+
+func TestSyncUpstreamModelCatalogPersistsPartialForcedModelsDevMetadata(t *testing.T) {
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gemini-image-custom"}]}`)),
+		},
+		{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{
+				"google":{"id":"google","models":{"gemini-image-custom":{"id":"gemini-image-custom","modalities":{"output":["image"]}}}}
+			}`)),
+		},
+	}}
+	repo := &upstreamModelMetadataRepoStub{}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+	account := &Account{
+		ID: 109, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "key", "base_url": "https://custom.example/v1"},
+		Extra:       map[string]any{ModelsDevForceModelsExtraKey: []any{"gemini-image-custom"}},
+	}
+
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{"image"}, catalog.Metadata["gemini-image-custom"].OutputModalities)
+	require.Contains(t, catalog.Warnings, UpstreamModelSyncWarning{
+		Code:    UpstreamModelMetadataPartialCode,
+		Message: "Some model capabilities were saved; remaining models are still incomplete.",
+	})
+	snapshot := account.GetUpstreamModelMetadataSnapshot()
+	require.NotNil(t, snapshot)
+	require.Equal(t, []string{"image"}, snapshot.Models["gemini-image-custom"].OutputModalities)
+}
+
+func TestSyncUpstreamModelCatalogForceMatchesDedicatedImageModel(t *testing.T) {
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gemini-3-pro-image"}]}`)),
+		},
+		{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{
+				"google":{"id":"google","models":{"gemini-3-pro-image":{"id":"gemini-3-pro-image","modalities":{"input":["text","image"],"output":["image"]}}}}
+			}`)),
+		},
+	}}
+	repo := &upstreamModelMetadataRepoStub{}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+	account := &Account{
+		ID: 110, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "key", "base_url": "https://custom.example/v1"},
+		Extra:       map[string]any{ModelsDevForceModelsExtraKey: []any{"gemini-3-pro-image"}},
+	}
+
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{"image"}, catalog.Metadata["gemini-3-pro-image"].OutputModalities)
+	require.Equal(t, []string{"text", "image"}, catalog.Metadata["gemini-3-pro-image"].InputModalities)
+	snapshot := account.GetUpstreamModelMetadataSnapshot()
+	require.NotNil(t, snapshot)
+	require.Equal(t, []string{"image"}, snapshot.Models["gemini-3-pro-image"].OutputModalities)
+	require.Empty(t, catalog.Warnings)
+}
+
+func TestSyncUpstreamModelCatalogWarnsAndDropsStaleForcedMetadataWhenModelIsMissing(t *testing.T) {
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gemini-4-neon","reasoning":false,"input_modalities":["text"],"context_window":128000}]}`)),
+		},
+		{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{
+				"google":{"id":"google","models":{"other-model":{"id":"other-model","reasoning":false,"modalities":{"input":["text"]},"limit":{"context":128000}}}}
+			}`)),
+		},
+	}}
+	repo := &upstreamModelMetadataRepoStub{}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+	account := &Account{
+		ID: 112, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "key", "base_url": "https://custom.example/v1"},
+		Extra:       map[string]any{ModelsDevForceModelsExtraKey: []any{"gemini-4-neon"}},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		"gemini-4-neon": {ID: "gemini-4-neon", Reasoning: boolPtr(false), InputModalities: []string{"text"}, ContextWindow: 128_000},
+	}})
+
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+	require.NoError(t, err)
+	require.NotContains(t, catalog.Metadata, "gemini-4-neon")
+	require.Contains(t, catalog.Warnings, UpstreamModelSyncWarning{
+		Code:    UpstreamModelMetadataIncompleteCode,
+		Message: "One or more forced models.dev model matches were unavailable.",
+	})
+	require.Len(t, catalog.Warnings, 1)
+	require.NotNil(t, repo.updates)
+	encoded, err := json.Marshal(repo.updates[UpstreamModelMetadataExtraKey])
+	require.NoError(t, err)
+	var snapshot UpstreamModelMetadataSnapshot
+	require.NoError(t, json.Unmarshal(encoded, &snapshot))
+	require.NotContains(t, snapshot.Models, "gemini-4-neon")
+}
+
 type upstreamModelMetadataRepoStub struct {
 	AccountRepository
 	accountID int64

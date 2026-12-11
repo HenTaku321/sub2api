@@ -24,8 +24,8 @@ func (r *trafficRepository) Metadata(ctx context.Context) (traffic.Metadata, err
 	var m traffic.Metadata
 	err := r.db.QueryRowContext(ctx, `SELECT started_at, timezone,
  (SELECT MAX(updated_at) FROM traffic_instances),
- EXISTS(SELECT 1 FROM traffic_instances WHERE NOT stopped AND updated_at < NOW()-INTERVAL '45 seconds')
- FROM traffic_metadata WHERE id=1`).Scan(&m.StartedAt, &m.Timezone, &m.UpdatedAt, &m.Stale)
+ EXISTS(SELECT 1 FROM traffic_instances WHERE NOT stopped AND updated_at < NOW()-$1::bigint*INTERVAL '1 second')
+ FROM traffic_metadata WHERE id=1`, int64(traffic.HeartbeatTimeout/time.Second)).Scan(&m.StartedAt, &m.Timezone, &m.UpdatedAt, &m.Stale)
 	if err != nil {
 		return m, err
 	}
@@ -34,7 +34,7 @@ func (r *trafficRepository) Metadata(ctx context.Context) (traffic.Metadata, err
 		return m, err
 	}
 	m.Today = time.Now().In(loc).Format(time.DateOnly)
-	if m.UpdatedAt == nil || time.Since(*m.UpdatedAt) > 45*time.Second {
+	if m.CollectionDelayed(time.Now()) {
 		m.Stale = true
 	}
 	return m, nil
@@ -70,6 +70,27 @@ func (r *trafficRepository) Save(ctx context.Context, instance string, rows []tr
 }
 
 const trafficSums = `COALESCE(SUM(client_received_bytes),0),COALESCE(SUM(client_sent_bytes),0),COALESCE(SUM(upstream_received_bytes),0),COALESCE(SUM(upstream_sent_bytes),0)`
+
+// Totals scans daily rollups once for the dashboard's all-time counters and
+// the existing today/month fields. It never reads individual usage logs.
+func (r *trafficRepository) Totals(ctx context.Context, today string) (service.TrafficTotals, error) {
+	var totals service.TrafficTotals
+	err := r.db.QueryRowContext(ctx, `SELECT `+trafficSums+`,
+ COALESCE(SUM(client_received_bytes) FILTER (WHERE bucket_date=$1::date),0),
+ COALESCE(SUM(client_sent_bytes) FILTER (WHERE bucket_date=$1::date),0),
+ COALESCE(SUM(upstream_received_bytes) FILTER (WHERE bucket_date=$1::date),0),
+ COALESCE(SUM(upstream_sent_bytes) FILTER (WHERE bucket_date=$1::date),0),
+ COALESCE(SUM(client_received_bytes) FILTER (WHERE bucket_date>=$2::date),0),
+ COALESCE(SUM(client_sent_bytes) FILTER (WHERE bucket_date>=$2::date),0),
+ COALESCE(SUM(upstream_received_bytes) FILTER (WHERE bucket_date>=$2::date),0),
+ COALESCE(SUM(upstream_sent_bytes) FILTER (WHERE bucket_date>=$2::date),0)
+ FROM traffic_daily WHERE bucket_date<=$1::date`, today, today[:7]+"-01").Scan(
+		&totals.TotalBytes.ClientReceived, &totals.TotalBytes.ClientSent, &totals.TotalBytes.UpstreamReceived, &totals.TotalBytes.UpstreamSent,
+		&totals.TodayBytes.ClientReceived, &totals.TodayBytes.ClientSent, &totals.TodayBytes.UpstreamReceived, &totals.TodayBytes.UpstreamSent,
+		&totals.MonthBytes.ClientReceived, &totals.MonthBytes.ClientSent, &totals.MonthBytes.UpstreamReceived, &totals.MonthBytes.UpstreamSent,
+	)
+	return totals, err
+}
 
 func (r *trafficRepository) Sum(ctx context.Context, start, end string) (traffic.Bytes, error) {
 	var b traffic.Bytes
@@ -129,11 +150,17 @@ func (r *trafficRepository) BatchAccounts(ctx context.Context, ids []int64, toda
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id,
- COALESCE(SUM(upstream_received_bytes) FILTER (WHERE bucket_date=$2::date),0),
- COALESCE(SUM(upstream_sent_bytes) FILTER (WHERE bucket_date=$2::date),0),
- COALESCE(SUM(upstream_received_bytes),0),COALESCE(SUM(upstream_sent_bytes),0)
- FROM traffic_daily WHERE account_id=ANY($1) AND bucket_date BETWEEN $3::date AND $2::date GROUP BY account_id`, pq.Array(ids), today, today[:7]+"-01")
+	// Scope historical failures to instances with persisted traffic for this
+	// account in the displayed month. Joining the instance primary key keeps
+	// byte totals unchanged and does not add queries or scan usage_logs.
+	rows, err := r.db.QueryContext(ctx, `SELECT t.account_id,
+ COALESCE(SUM(t.upstream_received_bytes) FILTER (WHERE t.bucket_date=$2::date),0),
+ COALESCE(SUM(t.upstream_sent_bytes) FILTER (WHERE t.bucket_date=$2::date),0),
+ COALESCE(SUM(t.upstream_received_bytes),0),COALESCE(SUM(t.upstream_sent_bytes),0),
+ BOOL_OR(i.instance_id IS NULL OR (NOT i.stopped AND i.updated_at < NOW()-$4::bigint*INTERVAL '1 second'))
+ FROM traffic_daily t LEFT JOIN traffic_instances i ON i.instance_id=t.instance_id
+ WHERE t.account_id=ANY($1) AND t.bucket_date BETWEEN $3::date AND $2::date
+ GROUP BY t.account_id`, pq.Array(ids), today, today[:7]+"-01", int64(traffic.HeartbeatTimeout/time.Second))
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +168,7 @@ func (r *trafficRepository) BatchAccounts(ctx context.Context, ids []int64, toda
 	for rows.Next() {
 		var id int64
 		var value service.TrafficAccountWindow
-		if err := rows.Scan(&id, &value.TodayBytes.UpstreamReceived, &value.TodayBytes.UpstreamSent, &value.MonthBytes.UpstreamReceived, &value.MonthBytes.UpstreamSent); err != nil {
+		if err := rows.Scan(&id, &value.TodayBytes.UpstreamReceived, &value.TodayBytes.UpstreamSent, &value.MonthBytes.UpstreamReceived, &value.MonthBytes.UpstreamSent, &value.Stale); err != nil {
 			return nil, err
 		}
 		out[id] = value

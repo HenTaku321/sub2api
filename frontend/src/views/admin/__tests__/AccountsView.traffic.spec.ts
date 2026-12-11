@@ -54,7 +54,7 @@ const DataTableStub = {
         {{ column.sortable ? 'sortable' : 'fixed' }}
       </span>
       <template v-if="columns.some(column => column.key === 'traffic')">
-        <div v-for="row in data" :key="row.id"><slot name="cell-traffic" :row="row" /></div>
+        <div v-for="row in data" :key="row.id" :data-account-id="row.id"><slot name="cell-traffic" :row="row" /></div>
       </template>
       <button data-test="sort-priority" @click="$emit('sort', 'priority', 'desc')" />
     </div>
@@ -121,7 +121,7 @@ const rows = [7, 8].map(id => ({
   credentials: {}, extra: {}, account_groups: []
 }))
 const firstBatch = {
-  ...metadata, accounts: { '7': { today_bytes: bytes, month_bytes: bytes } }
+  ...metadata, accounts: { '7': { today_bytes: bytes, month_bytes: bytes, stale: false } }
 }
 let wrapper: ReturnType<typeof mountView>
 
@@ -140,7 +140,7 @@ describe('account traffic column', () => {
   it('fetches visible accounts in one batch and displays both periods', async () => {
     wrapper = mountView()
     await flushPromises()
-    expect(wrapper.get('[data-column="traffic"]').text()).toBe('fixed')
+    expect(wrapper.get('[data-column="traffic"]').text()).toBe('sortable')
     expect(batchTraffic).toHaveBeenCalledTimes(1)
     expect(batchTraffic).toHaveBeenCalledWith([7, 8], expect.any(AbortSignal))
     expect(wrapper.text()).toContain('1.23 KB')
@@ -155,6 +155,24 @@ describe('account traffic column', () => {
     await flushPromises()
     expect(wrapper.find('[data-column="traffic"]').exists()).toBe(false)
     expect(batchTraffic).not.toHaveBeenCalled()
+  })
+
+  it('shows recorded traffic without completeness notices even when marked stale', async () => {
+    const zero = { ...bytes, upstream_received_bytes: 0, upstream_sent_bytes: 0 }
+    batchTraffic.mockResolvedValueOnce({
+      ...metadata,
+      stale: true,
+      accounts: {
+        '7': { today_bytes: bytes, month_bytes: bytes, stale: true },
+        '8': { today_bytes: zero, month_bytes: zero, stale: false }
+      }
+    })
+    wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-account-id="7"]').text()).toContain('1.23 KB')
+    expect(wrapper.get('[data-account-id="7"]').text()).toContain('5.68 KB')
+    expect(wrapper.get('[data-account-id="8"]').text()).toContain('0 B')
+    expect(wrapper.text()).not.toContain('traffic.staleShort')
   })
 
   it('shows failures instead of invented zero traffic', async () => {
@@ -182,7 +200,7 @@ describe('account traffic column', () => {
     const firstSignal = batchTraffic.mock.calls[0][1] as AbortSignal
     listAccounts.mockResolvedValueOnce({ items: [{ ...rows[0], id: 9 }], total: 4, pages: 2, page: 2, page_size: 20 })
     const nextBytes = { ...bytes, upstream_received_bytes: 9876 }
-    batchTraffic.mockResolvedValueOnce({ ...metadata, accounts: { '9': { today_bytes: nextBytes, month_bytes: nextBytes } } })
+    batchTraffic.mockResolvedValueOnce({ ...metadata, accounts: { '9': { today_bytes: nextBytes, month_bytes: nextBytes, stale: false } } })
     await wrapper.get('[data-test="next-page"]').trigger('click')
     await flushPromises()
     expect(batchTraffic).toHaveBeenLastCalledWith([9], expect.any(AbortSignal))
@@ -204,12 +222,59 @@ describe('account traffic column', () => {
       etag: 'updated', notModified: false,
       data: { items: [{ ...rows[0], id: 9 }], total: 1, pages: 1 }
     })
-    batchTraffic.mockResolvedValueOnce({ ...metadata, accounts: { '9': { today_bytes: nextBytes, month_bytes: nextBytes } } })
+    batchTraffic.mockResolvedValueOnce({ ...metadata, accounts: { '9': { today_bytes: nextBytes, month_bytes: nextBytes, stale: false } } })
     await vi.advanceTimersByTimeAsync(6000)
     await flushPromises()
     expect(batchTraffic).toHaveBeenCalledTimes(2)
     expect(batchTraffic).toHaveBeenLastCalledWith([9], expect.any(AbortSignal))
     expect((batchTraffic.mock.calls[1][1] as AbortSignal).aborted).toBe(false)
     expect(wrapper.text()).toContain('4.57 KB')
+  })
+})
+
+
+describe('account traffic and active capacity sorting', () => {
+  it.each(['traffic', 'capacity'])('sorts %s on the server, resets the page, and keeps filters', async (key) => {
+    localStorage.setItem('account-filter-values', JSON.stringify({ platform: 'openai', status: 'active', search: 'saved-search' }))
+    wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get(`[data-column="${key}"]`).text()).toBe('sortable')
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listAccounts.mock.lastCall?.[0]).toBe(2)
+
+    for (const order of ['desc', 'asc']) {
+      wrapper.findComponent(DataTableStub).vm.$emit('sort', key, order)
+      await flushPromises()
+      expect(listAccounts).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({
+        platform: 'openai', status: 'active', search: 'saved-search', sort_by: key, sort_order: order
+      }), expect.anything())
+    }
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listAccounts).toHaveBeenLastCalledWith(2, 20, expect.objectContaining({ sort_by: key, sort_order: 'asc' }), expect.anything())
+  })
+
+  it.each(['traffic', 'capacity'])('restores the saved %s sort after reopening the page', async (key) => {
+    localStorage.setItem('account-table-sort', JSON.stringify({ key, order: 'desc' }))
+    wrapper = mountView()
+    await flushPromises()
+    expect(listAccounts).toHaveBeenCalledWith(1, 20, expect.objectContaining({ sort_by: key, sort_order: 'desc' }), expect.anything())
+  })
+
+  it.each(['traffic', 'capacity'])('keeps %s ordering during automatic refresh', async (key) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] })
+    localStorage.setItem('account-table-sort', JSON.stringify({ key, order: 'desc' }))
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    wrapper = mountView()
+    await flushPromises()
+    listWithEtag.mockResolvedValueOnce({
+      etag: 'reordered', notModified: false,
+      data: { items: [rows[1], rows[0]], total: 4, pages: 2 }
+    })
+    await vi.advanceTimersByTimeAsync(6000)
+    await flushPromises()
+    expect(listWithEtag).toHaveBeenCalledWith(1, 20, expect.objectContaining({ sort_by: key, sort_order: 'desc' }), expect.anything())
+    expect(wrapper.findAll('[data-account-id]').map(row => row.attributes('data-account-id'))).toEqual(['8', '7'])
   })
 })

@@ -82,6 +82,27 @@ function cardPlatforms(w: VueWrapper): string[] {
 }
 
 describe('UserDashboardStats 按平台拆分', () => {
+  it('显示本人累计流量而不是今日流量', () => {
+    const w = mountStats(makeStats({
+      today_traffic: { client_received_bytes: 1000, client_sent_bytes: 2000 },
+      total_traffic: { client_received_bytes: 10000, client_sent_bytes: 20000 }
+    }))
+    const card = w.get('[data-testid="traffic-stats-card"]')
+    expect(card.text()).toContain('traffic.totalTraffic')
+    expect(card.text()).toContain('10.00 KB')
+    expect(card.text()).toContain('20.00 KB')
+    expect(card.text()).not.toContain('traffic.todayTraffic')
+    w.unmount()
+  })
+
+  it('累计未测量时显示未知，空范围保留零值', async () => {
+    const w = mountStats(makeStats({ total_traffic: { client_received_bytes: null, client_sent_bytes: null } }))
+    expect(w.get('[data-testid="traffic-stats-card"]').text()).toContain('—')
+    await w.setProps({ stats: makeStats({ total_traffic: { client_received_bytes: 0, client_sent_bytes: 0 } }) })
+    expect(w.get('[data-testid="traffic-stats-card"]').text()).toContain('0 B')
+    w.unmount()
+  })
+
   it('只有用量的平台才产生卡片；三档全空的限额记录不产生卡片', () => {
     const w = mountStats(
       makeStats({ total_actual_cost: 0.03, today_actual_cost: 0.03, by_platform: [usage('grok', 0.03)] }),

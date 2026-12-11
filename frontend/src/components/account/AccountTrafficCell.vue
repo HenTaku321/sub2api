@@ -25,8 +25,8 @@
       </div>
     </template>
     <span v-else class="text-gray-400">{{ loading ? t('traffic.loading') : '—' }}</span>
-    <div v-if="error || stale" class="mt-1 text-amber-600 dark:text-amber-400">
-      {{ t(error ? 'traffic.loadError' : 'traffic.staleShort') }}
+    <div v-if="error" class="mt-1 text-amber-600 dark:text-amber-400">
+      {{ t('traffic.loadError') }}
     </div>
   </div>
 </template>
@@ -42,7 +42,6 @@ const props = defineProps<{
   stats?: AccountTraffic
   loading?: boolean
   error?: boolean
-  stale?: boolean
   startedAt?: string
   timezone?: string
 }>()

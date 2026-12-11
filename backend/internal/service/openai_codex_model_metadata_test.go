@@ -167,6 +167,37 @@ func TestCodexCatalogGeminiCapabilitiesExcludeNonMixedAntigravityAccounts(t *tes
 	}
 }
 
+func TestCodexCatalogUsesModelsDevOutputAndInputModalities(t *testing.T) {
+	reasoning := true
+	account := Account{
+		ID: 301, Platform: PlatformGemini, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"base_url":      "https://custom-gemini.example/v1",
+			"model_mapping": map[string]any{"public-neon": "gemini-4-neon"},
+		},
+		Extra: map[string]any{ModelsDevForceModelsExtraKey: []any{"gemini-4-neon"}},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: "models.dev",
+		Models: map[string]UpstreamModelMetadata{"gemini-4-neon": {
+			ID: "gemini-4-neon", Reasoning: &reasoning,
+			DefaultReasoningLevel: "medium", SupportedReasoningLevels: []string{"low", "medium", "high", "xhigh"},
+			InputModalities: []string{"text", "image"}, OutputModalities: []string{"text", "image"},
+			ContextWindow: 1_048_576, MaxOutputTokens: 65_536,
+		}},
+	})
+
+	body, err := buildCodexModelsManifestForAccounts(PlatformGemini, []string{"public-neon"}, []Account{account}, nil, nil, true)
+	require.NoError(t, err)
+	model := decodeCodexManifestModels(t, body)[0]
+	require.Equal(t, "public-neon", model["slug"])
+	require.True(t, groupCodexModelSupportsImageInput(PlatformGemini, "public-neon", []Account{account}, nil, true))
+	require.Equal(t, "medium", model["default_reasoning_level"])
+	require.Equal(t, []string{"low", "medium", "high", "xhigh"}, effortsFromManifestModel(t, model))
+	require.Equal(t, []any{"text", "image"}, model["input_modalities"])
+	require.Equal(t, []any{"text", "image"}, model["output_modalities"])
+}
+
 func TestAstraUltraCatalogPreservesWorkflowMetadata(t *testing.T) {
 	// Ultra is a Codex workflow. Its inference effort must survive catalog sync,
 	// aliases and group generation instead of silently falling back to max.

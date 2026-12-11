@@ -18,6 +18,7 @@ type TrafficRepository interface {
 	traffic.Store
 	Metadata(context.Context) (traffic.Metadata, error)
 	BatchAccounts(context.Context, []int64, string) (map[int64]TrafficAccountWindow, error)
+	Totals(context.Context, string) (TrafficTotals, error)
 	Sum(context.Context, string, string) (traffic.Bytes, error)
 	Daily(context.Context, string, string) (map[string]traffic.Bytes, error)
 	Accounts(context.Context, string, string, string, int, int) ([]TrafficAccount, int, error)
@@ -29,6 +30,10 @@ func NewTrafficService(repo TrafficRepository) *TrafficService { return &Traffic
 
 type TrafficSummary struct {
 	traffic.Metadata
+	TrafficTotals
+}
+type TrafficTotals struct {
+	TotalBytes traffic.Bytes `json:"total_bytes"`
 	TodayBytes traffic.Bytes `json:"today_bytes"`
 	MonthBytes traffic.Bytes `json:"month_bytes"`
 }
@@ -55,13 +60,11 @@ func (s *TrafficService) Summary(ctx context.Context) (*TrafficSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &TrafficSummary{Metadata: meta}
-	result.TodayBytes, err = s.repo.Sum(ctx, meta.Today, meta.Today)
+	totals, err := s.repo.Totals(ctx, meta.Today)
 	if err != nil {
 		return nil, err
 	}
-	result.MonthBytes, err = s.repo.Sum(ctx, meta.Today[:7]+"-01", meta.Today)
-	return result, err
+	return &TrafficSummary{Metadata: meta, TrafficTotals: totals}, nil
 }
 
 func TrafficDateRange(meta traffic.Metadata, start, end string) (time.Time, time.Time, error) {
@@ -135,6 +138,7 @@ func (s *OpenAIGatewayService) upstreamTrafficContext(ctx context.Context, accou
 type TrafficAccountWindow struct {
 	TodayBytes traffic.Bytes `json:"today_bytes"`
 	MonthBytes traffic.Bytes `json:"month_bytes"`
+	Stale      bool          `json:"stale"`
 }
 type TrafficAccountBatch struct {
 	traffic.Metadata
@@ -149,6 +153,14 @@ func (s *TrafficService) BatchAccounts(ctx context.Context, ids []int64) (*Traff
 	accounts, err := s.repo.BatchAccounts(ctx, ids, meta.Today)
 	if err != nil {
 		return nil, err
+	}
+	// A historical global warning does not implicate every account. However,
+	// when no collector has flushed recently, even a measured zero is uncertain.
+	if meta.CollectionDelayed(time.Now()) {
+		for id, window := range accounts {
+			window.Stale = true
+			accounts[id] = window
+		}
 	}
 	return &TrafficAccountBatch{Metadata: meta, Accounts: accounts}, nil
 }

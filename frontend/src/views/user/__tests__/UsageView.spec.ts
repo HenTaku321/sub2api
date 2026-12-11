@@ -288,6 +288,20 @@ describe('user UsageView', () => {
     expect(getAvailable).toHaveBeenCalled()
   })
 
+  it('reloads traffic statistics for the selected dates', async () => {
+    getStats.mockResolvedValueOnce({ client_received_bytes: 1000, client_sent_bytes: 2000 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const cards = () => wrapper.findComponent({ name: 'UsageStatsCards' })
+    expect(cards().props('stats').client_sent_bytes).toBe(2000)
+    getStats.mockResolvedValueOnce({ client_received_bytes: 3000, client_sent_bytes: 4000 })
+    wrapper.findComponent(DateRangePicker).vm.$emit('change', { startDate: '2026-01-01', endDate: '2026-01-02', preset: null })
+    await flushPromises()
+    expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining({ start_date: '2026-01-01', end_date: '2026-01-02' }))
+    expect(cards().props('stats').client_sent_bytes).toBe(4000)
+    wrapper.unmount()
+  })
+
   it('includes API keys after the first page in both record filters and queries by the selected key', async () => {
     const firstPageKeys = Array.from({ length: 100 }, (_, index) => ({
       id: index + 1,

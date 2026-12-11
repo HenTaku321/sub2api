@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/traffic"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -47,6 +48,9 @@ func TestTrafficPostgresSnapshotsAndHistory(t *testing.T) {
 	again, err := repo.Initialize(ctx, "UTC")
 	require.NoError(t, err)
 	require.Equal(t, meta.Timezone, again.Timezone)
+	emptySummary, err := service.NewTrafficService(repo).Summary(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.TrafficTotals{}, emptySummary.TrafficTotals)
 	first, second := uuid.NewString(), uuid.NewString()
 	rows := []traffic.Bucket{
 		{Date: meta.Today, AccountID: 0, Bytes: traffic.Bytes{ClientReceived: 100, ClientSent: 200}},
@@ -108,6 +112,26 @@ func TestTrafficPostgresSnapshotsAndHistory(t *testing.T) {
 	require.Equal(t, sum, after)
 	require.WithinDuration(t, time.Now(), *healthy.UpdatedAt, 10*time.Second)
 
+	// Dashboard totals include prior months, while the old today/month fields
+	// retain their range and future buckets do not count as observed traffic yet.
+	monthStart, err := time.Parse(time.DateOnly, meta.Today[:7]+"-01")
+	require.NoError(t, err)
+	day, err := time.Parse(time.DateOnly, meta.Today)
+	require.NoError(t, err)
+	previousMonth := monthStart.AddDate(0, 0, -1).Format(time.DateOnly)
+	require.NoError(t, repo.Save(ctx, uuid.NewString(), []traffic.Bucket{
+		{Date: previousMonth, AccountID: 0, Bytes: traffic.Bytes{ClientReceived: 1000, ClientSent: 2000}},
+		{Date: previousMonth, AccountID: 7, Bytes: traffic.Bytes{UpstreamReceived: 3000, UpstreamSent: 4000}},
+		{Date: day.AddDate(0, 0, 1).Format(time.DateOnly), AccountID: 0, Bytes: traffic.Bytes{ClientReceived: 99999}},
+	}, false))
+	summary, err := service.NewTrafficService(repo).Summary(ctx)
+	require.NoError(t, err)
+	require.Equal(t, traffic.Bytes{ClientReceived: 1100, ClientSent: 2200, UpstreamReceived: 3090, UpstreamSent: 4100}, summary.TotalBytes)
+	require.Equal(t, sum, summary.TodayBytes)
+	require.Equal(t, sum, summary.MonthBytes)
+	require.Equal(t, meta.Today, summary.Today)
+	require.Equal(t, meta.Timezone, summary.Timezone)
+
 	// Calendar windows include the month so far, excluding the previous month
 	// and future days, even when older data remains in the same account bucket.
 	require.NoError(t, repo.Save(ctx, uuid.NewString(), []traffic.Bucket{
@@ -120,4 +144,101 @@ func TestTrafficPostgresSnapshotsAndHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, traffic.Bytes{UpstreamReceived: 30, UpstreamSent: 40}, batch[42].TodayBytes)
 	require.Equal(t, traffic.Bytes{UpstreamReceived: 40, UpstreamSent: 60}, batch[42].MonthBytes)
+}
+
+func TestTrafficPostgresAccountWarningsAreScoped(t *testing.T) {
+	dsn := os.Getenv("TRAFFIC_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set TRAFFIC_TEST_DSN to an isolated PostgreSQL database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	schema := "traffic_stale_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = db.Exec(`CREATE SCHEMA ` + schema)
+	require.NoError(t, err)
+	defer db.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
+	scoped, err := sql.Open("postgres", dsn+" search_path="+schema)
+	require.NoError(t, err)
+	defer scoped.Close()
+	migration, err := migrations.FS.ReadFile("253_traffic_statistics.sql")
+	require.NoError(t, err)
+	_, err = scoped.Exec(string(migration))
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	repo := NewTrafficRepository(scoped)
+	svc := service.NewTrafficService(repo)
+	meta, err := repo.Initialize(ctx, "America/New_York")
+	require.NoError(t, err)
+	day, err := time.Parse(time.DateOnly, meta.Today)
+	require.NoError(t, err)
+	monthStart, err := time.Parse(time.DateOnly, meta.Today[:7]+"-01")
+	require.NoError(t, err)
+	previousMonth := monthStart.AddDate(0, 0, -1).Format(time.DateOnly)
+	future := day.AddDate(0, 0, 1).Format(time.DateOnly)
+	failed, stopped, healthy := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	require.NoError(t, repo.Save(ctx, failed, []traffic.Bucket{
+		{Date: meta.Today, AccountID: 7, Bytes: traffic.Bytes{UpstreamReceived: 10}},
+		{Date: previousMonth, AccountID: 8, Bytes: traffic.Bytes{UpstreamReceived: 1000}},
+		{Date: future, AccountID: 9, Bytes: traffic.Bytes{UpstreamReceived: 1000}},
+	}, false))
+	require.NoError(t, repo.Save(ctx, stopped, []traffic.Bucket{
+		{Date: meta.Today, AccountID: 10, Bytes: traffic.Bytes{UpstreamReceived: 30}},
+	}, true))
+	_, err = scoped.Exec(`UPDATE traffic_instances SET updated_at=NOW()-INTERVAL '10 minutes' WHERE instance_id IN ($1,$2)`, failed, stopped)
+	require.NoError(t, err)
+	require.NoError(t, repo.Save(ctx, healthy, []traffic.Bucket{
+		{Date: meta.Today, AccountID: 7, Bytes: traffic.Bytes{UpstreamReceived: 5}},
+		{Date: meta.Today, AccountID: 8, Bytes: traffic.Bytes{UpstreamReceived: 13}},
+		{Date: meta.Today, AccountID: 11, Bytes: traffic.Bytes{UpstreamReceived: 40}},
+	}, false))
+
+	ids := []int64{7, 8, 9, 10, 11, 12}
+	batch, err := svc.BatchAccounts(ctx, ids)
+	require.NoError(t, err)
+	require.True(t, batch.Stale, "global history remains visible")
+	require.Len(t, batch.Accounts, len(ids))
+	require.True(t, batch.Accounts[7].Stale, "fresh traffic must not erase the same account's unresolved month history")
+	require.EqualValues(t, 15, batch.Accounts[7].MonthBytes.UpstreamReceived, "the instance join must not multiply counters")
+	for _, id := range ids[1:] {
+		require.False(t, batch.Accounts[id].Stale, "unrelated account %d must not inherit historical warnings", id)
+	}
+	require.EqualValues(t, 13, batch.Accounts[8].MonthBytes.UpstreamReceived)
+	require.EqualValues(t, 30, batch.Accounts[10].TodayBytes.UpstreamReceived)
+	require.Equal(t, traffic.Bytes{}, batch.Accounts[12].TodayBytes, "new account starts at measured zero")
+
+	// The new account stays healthy after receiving its first real traffic.
+	require.NoError(t, repo.Save(ctx, healthy, []traffic.Bucket{
+		{Date: meta.Today, AccountID: 12, Bytes: traffic.Bytes{UpstreamReceived: 3}},
+	}, false))
+	batch, err = svc.BatchAccounts(ctx, []int64{12})
+	require.NoError(t, err)
+	require.True(t, batch.Stale)
+	require.False(t, batch.Accounts[12].Stale)
+	require.EqualValues(t, 3, batch.Accounts[12].TodayBytes.UpstreamReceived)
+
+	// Genuine collection delays still warn, including accounts with no rows.
+	_, err = scoped.Exec(`UPDATE traffic_instances SET updated_at=NOW()-INTERVAL '10 minutes'`)
+	require.NoError(t, err)
+	batch, err = svc.BatchAccounts(ctx, []int64{7, 12, 13})
+	require.NoError(t, err)
+	for _, id := range []int64{7, 12, 13} {
+		require.True(t, batch.Accounts[id].Stale)
+	}
+
+	// Once collection recovers, only unresolved account history remains.
+	require.NoError(t, repo.Save(ctx, healthy, nil, false))
+	batch, err = svc.BatchAccounts(ctx, []int64{7, 12, 13})
+	require.NoError(t, err)
+	require.True(t, batch.Accounts[7].Stale)
+	require.False(t, batch.Accounts[12].Stale)
+	require.False(t, batch.Accounts[13].Stale)
+	require.NoError(t, repo.Save(ctx, failed, nil, true))
+	batch, err = svc.BatchAccounts(ctx, ids)
+	require.NoError(t, err)
+	require.False(t, batch.Stale)
+	for _, value := range batch.Accounts {
+		require.False(t, value.Stale)
+	}
 }

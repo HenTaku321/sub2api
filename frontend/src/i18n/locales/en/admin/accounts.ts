@@ -1,5 +1,6 @@
 export default {
     accounts: {
+      capacitySortHint: 'Sort by current active concurrency (the left-hand capacity value), not the limit or utilization percentage.',
       title: 'Account Management',
       description: 'Manage AI platform accounts and credentials',
       createAccount: 'Create Account',
@@ -886,6 +887,11 @@ export default {
         'Model IDs were synced, but no capability metadata could be updated.',
       syncUpstreamModelsMetadataPartial:
         'Some model capabilities were updated; remaining models are still incomplete.',
+      modelsDevForceMatch: 'Force models.dev capabilities',
+      modelsDevForceMatchHint: 'Skip upstream provider matching and override synced capability metadata from models.dev by model ID, including reasoning levels and input/output modalities. Sync model capabilities after saving; this does not enable image-generation routing or alter request forwarding.',
+      modelsDevForceMatchModels: 'Model IDs',
+      modelsDevForceMatchModelsPlaceholder: 'One per line, e.g. gemini-4-neon',
+      modelsDevForceMatchModelsHint: 'Match mapped upstream model IDs. Separate entries with new lines, commas, or semicolons. Leave empty with the switch above off to keep the default behavior.',
       clearAllModels: 'Clear all models',
       customModelName: 'Custom model name',
       enterCustomModelName: 'Enter custom model name',
@@ -906,6 +912,7 @@ export default {
         minutes: "Minutes",
         seconds: "Seconds",
         intervalHint: "Wait before each retry, up to 24 hours. All zeros keep the existing default delay. A longer upstream Retry-After takes precedence.",
+        codexTimeoutHint: "When using Codex, set stream_idle_timeout_ms in the active provider section under model_providers in ~/.codex/config.toml. The value is in milliseconds and defaults to 300000 (5 minutes). Allow more than the cumulative wait across all retries plus upstream response time; for example, 1800000 means 30 minutes. Also allow sufficient reverse-proxy timeouts so the client does not disconnect before retries finish.",
         longWaitHint: "Long waits require sufficient client and proxy timeouts. For Codex, set stream_idle_timeout_ms above the total wait plus response time. Canceling the request stops the wait.",
         invalidCodes: "Enter comma-separated HTTP status codes between 400 and 599.",
         invalidCount: "Retry count must be an integer from 0 to 10.",

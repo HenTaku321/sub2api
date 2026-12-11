@@ -10,7 +10,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const FlushInterval = 15 * time.Second
+const (
+	FlushInterval    = 15 * time.Second
+	HeartbeatTimeout = 3 * FlushInterval
+)
 
 type Bytes struct {
 	ClientReceived   int64 `json:"client_received_bytes"`
@@ -31,6 +34,11 @@ type Metadata struct {
 	Timezone  string     `json:"timezone"`
 	Stale     bool       `json:"stale"`
 	Today     string     `json:"today"`
+}
+
+// CollectionDelayed excludes historical instance failures from current freshness.
+func (m Metadata) CollectionDelayed(now time.Time) bool {
+	return m.UpdatedAt == nil || now.Sub(*m.UpdatedAt) > HeartbeatTimeout
 }
 
 type Store interface {

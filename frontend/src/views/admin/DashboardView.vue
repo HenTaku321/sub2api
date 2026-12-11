@@ -169,11 +169,9 @@
 
           <PerformanceStatsCard :rpm="stats.rpm" :tpm="stats.tpm" />
           <TrafficStatsCard
-            :traffic="trafficSummary?.today_bytes"
-            :title="t('traffic.todayTraffic')"
-            :description="trafficSummary?.today"
+            :traffic="trafficSummary?.total_bytes"
+            :title="t('traffic.totalTraffic')"
             :hint="t('traffic.dashboardHint')"
-            :stale="trafficSummary?.stale"
           />
 
           <!-- Avg Response Time -->

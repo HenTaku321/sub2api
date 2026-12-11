@@ -222,6 +222,7 @@ type APIKeyDailyUsagePoint struct {
 
 // UserDashboardStats 用户仪表盘统计
 type UserDashboardStats struct {
+	TotalTraffic UsageTraffic `json:"total_traffic"`
 	TodayTraffic UsageTraffic `json:"today_traffic"`
 
 	// API Key 统计

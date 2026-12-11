@@ -412,7 +412,11 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 			COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as total_cost,
 			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
-			COALESCE(AVG(duration_ms), 0) as avg_duration_ms
+			COALESCE(AVG(duration_ms), 0) as avg_duration_ms,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_received_bytes) END AS client_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_sent_bytes) END AS client_sent_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_received_bytes) END AS upstream_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_sent_bytes) END AS upstream_sent_bytes
 		FROM usage_logs
 		WHERE user_id = $1
 	`
@@ -429,6 +433,10 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 		&stats.TotalCost,
 		&stats.TotalActualCost,
 		&stats.AverageDurationMs,
+		&stats.TotalTraffic.ClientReceivedBytes,
+		&stats.TotalTraffic.ClientSentBytes,
+		&stats.TotalTraffic.UpstreamReceivedBytes,
+		&stats.TotalTraffic.UpstreamSentBytes,
 	); err != nil {
 		return nil, err
 	}
@@ -572,7 +580,11 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 			COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as total_cost,
 			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
-			COALESCE(AVG(duration_ms), 0) as avg_duration_ms
+			COALESCE(AVG(duration_ms), 0) as avg_duration_ms,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_received_bytes) END AS client_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(client_sent_bytes) END AS client_sent_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_received_bytes) END AS upstream_received_bytes,
+			CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(upstream_sent_bytes) END AS upstream_sent_bytes
 		FROM usage_logs
 		WHERE api_key_id = $1
 	`
@@ -589,6 +601,10 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 		&stats.TotalCost,
 		&stats.TotalActualCost,
 		&stats.AverageDurationMs,
+		&stats.TotalTraffic.ClientReceivedBytes,
+		&stats.TotalTraffic.ClientSentBytes,
+		&stats.TotalTraffic.UpstreamReceivedBytes,
+		&stats.TotalTraffic.UpstreamSentBytes,
 	); err != nil {
 		return nil, err
 	}

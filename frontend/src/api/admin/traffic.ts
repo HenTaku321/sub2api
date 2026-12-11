@@ -16,11 +16,13 @@ export interface TrafficMetadata {
 export interface AccountTraffic {
   today_bytes: TrafficBytes
   month_bytes: TrafficBytes
+  stale: boolean
 }
 export interface AccountTrafficBatch extends TrafficMetadata {
   accounts: Record<string, AccountTraffic>
 }
 export interface TrafficSummary extends TrafficMetadata {
+  total_bytes: TrafficBytes
   today_bytes: TrafficBytes
   month_bytes: TrafficBytes
 }

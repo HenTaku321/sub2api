@@ -26,6 +26,8 @@ const (
 	UpstreamModelMetadataExtraKey             = "upstream_model_metadata"
 	UpstreamModelMetadataIncompleteCode       = "upstream_model_metadata_incomplete"
 	UpstreamModelMetadataPartialCode          = "upstream_model_metadata_partial"
+	ModelsDevForceMatchExtraKey               = "models_dev_force_match"
+	ModelsDevForceModelsExtraKey              = "models_dev_force_models"
 
 	vertexPublisherModelsPageSize    = 300
 	vertexPublisherModelsMaxPages    = 20
@@ -40,6 +42,7 @@ type UpstreamModelMetadata struct {
 	DefaultReasoningLevel    string                     `json:"default_reasoning_level,omitempty"`
 	SupportedReasoningLevels []string                   `json:"supported_reasoning_levels,omitempty"`
 	InputModalities          []string                   `json:"input_modalities,omitempty"`
+	OutputModalities         []string                   `json:"output_modalities,omitempty"`
 	ContextWindow            int64                      `json:"context_window,omitempty"`
 	MaxContextWindow         int64                      `json:"max_context_window,omitempty"`
 	MaxOutputTokens          int64                      `json:"max_output_tokens,omitempty"`
@@ -141,6 +144,48 @@ func (a *Account) GetUpstreamModelMetadata(modelID string) (UpstreamModelMetadat
 	}
 	metadata, ok := snapshot.Models[strings.TrimSpace(modelID)]
 	return metadata, ok
+}
+
+func (a *Account) modelsDevForceMatchEnabled() bool {
+	if a == nil || a.Extra == nil {
+		return false
+	}
+	enabled, _ := a.Extra[ModelsDevForceMatchExtraKey].(bool)
+	return enabled
+}
+
+func (a *Account) modelsDevForceMatchModelIDs() []string {
+	if a == nil || a.Extra == nil {
+		return nil
+	}
+	var values []string
+	switch raw := a.Extra[ModelsDevForceModelsExtraKey].(type) {
+	case []string:
+		values = raw
+	case []any:
+		for _, value := range raw {
+			if modelID, ok := value.(string); ok {
+				values = append(values, modelID)
+			}
+		}
+	}
+	return dedupeAndSortModelIDs(values)
+}
+
+func (a *Account) modelsDevForceMatches(modelID string) bool {
+	if a.modelsDevForceMatchEnabled() {
+		return true
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return false
+	}
+	for _, configured := range a.modelsDevForceMatchModelIDs() {
+		if strings.EqualFold(configured, modelID) {
+			return true
+		}
+	}
+	return false
 }
 
 // UpstreamModelSyncErrorKind classifies model sync failures for safe HTTP mapping.
@@ -282,18 +327,48 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	// Capability enrichment also covers concrete model_mapping targets. Admins may
 	// whitelist models that the live /models list omitted; those still need registry
 	// metadata so Codex catalogs can advertise reasoning and modalities.
-	enrichIDs := dedupeAndSortModelIDs(append(append([]string{}, models...), configuredUpstreamModelsForCapabilitySync(account)...))
+	enrichIDs := dedupeAndSortModelIDs(append(append(append([]string{}, models...), configuredUpstreamModelsForCapabilitySync(account)...), account.modelsDevForceMatchModelIDs()...))
 	// Dedicated image/video generators are not Codex agent catalog entries and often
 	// omit context windows in public registries. Keep them out of completeness checks
 	// so they do not mask successful agent-model capability sync.
 	capabilityIDs := capabilitySyncModelIDs(enrichIDs)
 
 	source := "upstream"
-	if upstreamCatalogNeedsRegistry(capabilityIDs, catalog.Metadata) {
+	forceModelsDev := make(map[string]struct{})
+	forcedModelsDevFound := make(map[string]struct{})
+	forceRegistryFetch := false
+	modelsDevFetchSucceeded := false
+	if account != nil {
+		forceRegistryFetch = account.modelsDevForceMatchEnabled()
+		for _, modelID := range enrichIDs {
+			if account.modelsDevForceMatches(modelID) {
+				forceModelsDev[strings.ToLower(modelID)] = struct{}{}
+			}
+		}
+	}
+	if upstreamCatalogNeedsRegistry(capabilityIDs, catalog.Metadata) || forceRegistryFetch || len(forceModelsDev) > 0 {
 		if registryMetadata, registryErr := s.fetchModelsDevMetadata(ctx, account, enrichIDs); registryErr == nil {
+			modelsDevFetchSucceeded = true
+			for _, modelID := range enrichIDs {
+				if !account.modelsDevForceMatches(modelID) {
+					continue
+				}
+				if _, found := registryMetadata[modelID]; !found {
+					delete(catalog.Metadata, modelID)
+				}
+			}
 			for modelID, fallback := range registryMetadata {
 				current := catalog.Metadata[modelID]
+				_, forced := forceModelsDev[strings.ToLower(modelID)]
+				forced = forced || forceRegistryFetch
+				if forced {
+					forcedModelsDevFound[strings.ToLower(modelID)] = struct{}{}
+				}
 				merged, changed := mergeUpstreamModelMetadata(current, fallback)
+				if forced {
+					merged = fallback
+					changed = true
+				}
 				catalog.Metadata[modelID] = merged
 				if changed {
 					source = "models.dev"
@@ -309,8 +384,42 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	}
 
 	completeMetadata := completeUpstreamModelMetadataSubset(capabilityIDs, catalog.Metadata)
+	for modelID, metadata := range catalog.Metadata {
+		key := strings.ToLower(modelID)
+		if _, requested := forceModelsDev[key]; !requested && !forceRegistryFetch {
+			continue
+		}
+		if _, found := forcedModelsDevFound[key]; !found || !upstreamModelMetadataIsUseful(metadata) {
+			continue
+		}
+		if strings.TrimSpace(metadata.ID) == "" {
+			metadata.ID = modelID
+		}
+		if completeMetadata == nil {
+			completeMetadata = make(map[string]UpstreamModelMetadata)
+		}
+		completeMetadata[modelID] = metadata
+	}
+	forcedMetadataRemoved := false
+	if modelsDevFetchSucceeded && account != nil {
+		if previous := account.GetUpstreamModelMetadataSnapshot(); previous != nil {
+			for modelID := range previous.Models {
+				if !account.modelsDevForceMatches(modelID) {
+					continue
+				}
+				if _, found := forcedModelsDevFound[strings.ToLower(modelID)]; found {
+					continue
+				}
+				if completeMetadata == nil {
+					completeMetadata = make(map[string]UpstreamModelMetadata)
+				}
+				delete(completeMetadata, modelID)
+				forcedMetadataRemoved = true
+			}
+		}
+	}
 	persistedCapabilities := false
-	if len(completeMetadata) > 0 && account != nil && account.ID > 0 && s.accountRepo != nil {
+	if (len(completeMetadata) > 0 || forcedMetadataRemoved) && account != nil && account.ID > 0 && s.accountRepo != nil {
 		// Retain known metadata only for models still listed or explicitly mapped.
 		if previous := account.GetUpstreamModelMetadataSnapshot(); previous != nil {
 			retainedModels := capabilityIDs
@@ -331,7 +440,7 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 					}
 					applyCodexToolCapabilities(entry.CodexToolCapabilities, old.CodexToolCapabilities, false)
 					completeMetadata[modelID] = entry
-				} else {
+				} else if !modelsDevFetchSucceeded || !account.modelsDevForceMatches(modelID) {
 					completeMetadata[modelID] = old
 				}
 			}
@@ -345,19 +454,33 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 			return nil, newUpstreamModelSyncInternalError("Failed to save upstream model metadata", err)
 		}
 		account.SetUpstreamModelMetadataSnapshot(snapshot)
-		persistedCapabilities = true
+		persistedCapabilities = len(snapshot.Models) > 0
 	}
 
-	if upstreamCatalogNeedsRegistry(capabilityIDs, catalog.Metadata) {
-		if persistedCapabilities {
+	missingForcedModels := false
+	if len(forceModelsDev) > 0 || forceRegistryFetch {
+		for modelID := range forceModelsDev {
+			if _, found := forcedModelsDevFound[modelID]; !found {
+				missingForcedModels = true
+				break
+			}
+		}
+	}
+
+	if missingForcedModels || upstreamCatalogNeedsRegistry(capabilityIDs, catalog.Metadata) {
+		if persistedCapabilities && !missingForcedModels {
 			catalog.Warnings = append(catalog.Warnings, UpstreamModelSyncWarning{
 				Code:    UpstreamModelMetadataPartialCode,
 				Message: "Some model capabilities were saved; remaining models are still incomplete.",
 			})
 		} else {
+			message := "Model IDs were synced, but capability metadata is incomplete."
+			if missingForcedModels {
+				message = "One or more forced models.dev model matches were unavailable."
+			}
 			catalog.Warnings = append(catalog.Warnings, UpstreamModelSyncWarning{
 				Code:    UpstreamModelMetadataIncompleteCode,
-				Message: "Model IDs were synced, but capability metadata is incomplete.",
+				Message: message,
 			})
 		}
 	}
@@ -439,6 +562,7 @@ func upstreamModelMetadataIsUseful(metadata UpstreamModelMetadata) bool {
 		metadata.Reasoning != nil ||
 		len(metadata.SupportedReasoningLevels) > 0 ||
 		len(metadata.InputModalities) > 0 ||
+		len(metadata.OutputModalities) > 0 ||
 		len(metadata.CodexToolCapabilities) > 0 ||
 		metadata.ContextWindow > 0 ||
 		metadata.MaxContextWindow > 0 ||
@@ -523,6 +647,10 @@ func mergeUpstreamModelMetadata(primary, fallback UpstreamModelMetadata) (Upstre
 		merged.InputModalities = append([]string(nil), fallback.InputModalities...)
 		changed = true
 	}
+	if len(merged.OutputModalities) == 0 && len(fallback.OutputModalities) > 0 {
+		merged.OutputModalities = append([]string(nil), fallback.OutputModalities...)
+		changed = true
+	}
 	if merged.ContextWindow <= 0 && fallback.ContextWindow > 0 {
 		merged.ContextWindow = fallback.ContextWindow
 		// Keep the registry's context limits together. A direct upstream default
@@ -551,23 +679,19 @@ func (s *AccountTestService) fetchModelsDevMetadata(
 	if err != nil {
 		return nil, err
 	}
-	provider, ok := matchModelsDevProvider(registry, upstreamModelRegistryBaseURL(account))
-	if !ok {
+	provider, providerMatched := matchModelsDevProvider(registry, upstreamModelRegistryBaseURL(account))
+	if !providerMatched && !account.modelsDevForceMatchEnabled() && len(account.modelsDevForceMatchModelIDs()) == 0 {
 		return nil, fmt.Errorf("no model metadata provider matches account base URL")
 	}
 
 	metadata := make(map[string]UpstreamModelMetadata)
 	for _, modelID := range modelIDs {
 		modelID = strings.TrimSpace(modelID)
-		model, found := provider.Models[modelID]
-		if !found {
-			for candidateID, candidate := range provider.Models {
-				if strings.EqualFold(strings.TrimSpace(candidateID), modelID) || strings.EqualFold(strings.TrimSpace(candidate.ID), modelID) {
-					model = candidate
-					found = true
-					break
-				}
-			}
+		model, found := modelsDevModelForProvider(provider, modelID)
+		if account.modelsDevForceMatches(modelID) {
+			model, found = forcedModelsDevModel(registry, account, modelID)
+		} else if !found && providerMatched {
+			model, found = modelsDevModelForProvider(provider, modelID)
 		}
 		if !found {
 			continue
@@ -578,6 +702,82 @@ func (s *AccountTestService) fetchModelsDevMetadata(
 		}
 	}
 	return metadata, nil
+}
+
+func modelsDevModelForProvider(provider modelsDevProvider, modelID string) (modelsDevModel, bool) {
+	if model, ok := provider.Models[modelID]; ok {
+		return model, true
+	}
+	for candidateID, candidate := range provider.Models {
+		if strings.EqualFold(strings.TrimSpace(candidateID), modelID) || strings.EqualFold(strings.TrimSpace(candidate.ID), modelID) {
+			return candidate, true
+		}
+	}
+	return modelsDevModel{}, false
+}
+
+func forcedModelsDevModel(registry map[string]modelsDevProvider, account *Account, modelID string) (modelsDevModel, bool) {
+	providerIDs := make([]string, 0, len(registry))
+	for providerID := range registry {
+		providerIDs = append(providerIDs, providerID)
+	}
+	sort.Strings(providerIDs)
+
+	preferred := preferredModelsDevProviderIDs(modelID)
+	if account != nil {
+		if provider, ok := matchModelsDevProvider(registry, upstreamModelRegistryBaseURL(account)); ok && !slicesContainsString(preferred, provider.ID) {
+			preferred = append(preferred, provider.ID)
+		}
+	}
+	ordered := append(preferred, providerIDs...)
+	seen := make(map[string]struct{}, len(ordered))
+	for _, providerID := range ordered {
+		if _, exists := seen[providerID]; exists {
+			continue
+		}
+		seen[providerID] = struct{}{}
+		provider, ok := registry[providerID]
+		if !ok {
+			continue
+		}
+		if model, found := modelsDevModelForProvider(provider, modelID); found {
+			return model, true
+		}
+	}
+	return modelsDevModel{}, false
+}
+
+func slicesContainsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(wanted)) {
+			return true
+		}
+	}
+	return false
+}
+
+func preferredModelsDevProviderIDs(modelID string) []string {
+	modelID = strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case strings.HasPrefix(modelID, "gemini-"):
+		return []string{"google", "google-vertex"}
+	case strings.HasPrefix(modelID, "gpt-"), strings.HasPrefix(modelID, "o1"), strings.HasPrefix(modelID, "o3"), strings.HasPrefix(modelID, "o4"):
+		return []string{"openai"}
+	case strings.HasPrefix(modelID, "claude-"):
+		return []string{"anthropic"}
+	case strings.HasPrefix(modelID, "grok-"):
+		return []string{"xai"}
+	case strings.HasPrefix(modelID, "deepseek-"):
+		return []string{"deepseek"}
+	case strings.HasPrefix(modelID, "kimi-"):
+		return []string{"moonshotai"}
+	case strings.HasPrefix(modelID, "glm-"):
+		return []string{"zhipuai"}
+	case strings.HasPrefix(modelID, "minimax-"):
+		return []string{"minimax"}
+	default:
+		return nil
+	}
 }
 
 func (s *AccountTestService) fetchModelsDevRegistry(ctx context.Context, account *Account) (map[string]modelsDevProvider, error) {
@@ -639,6 +839,7 @@ func upstreamMetadataFromModelsDevModel(modelID string, model modelsDevModel) Up
 		Reasoning:                reasoning,
 		SupportedReasoningLevels: levels,
 		InputModalities:          normalizeCodexInputModalities(model.Modalities.Input),
+		OutputModalities:         normalizeCodexInputModalities(model.Modalities.Output),
 		ContextWindow:            model.Limit.Context,
 		MaxContextWindow:         model.Limit.Context,
 		MaxOutputTokens:          model.Limit.Output,
@@ -1495,6 +1696,7 @@ type upstreamModelCapabilityEntry struct {
 	SupportedReasoningLevels []json.RawMessage          `json:"supported_reasoning_levels"`
 	ReasoningOptions         []modelsDevReasoningOption `json:"reasoning_options"`
 	InputModalities          []string                   `json:"input_modalities"`
+	OutputModalities         []string                   `json:"output_modalities"`
 	Modalities               modelsDevModalities        `json:"modalities"`
 	ContextWindow            int64                      `json:"context_window"`
 	MaxContextWindow         int64                      `json:"max_context_window"`
@@ -1632,6 +1834,10 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 	if len(modalities) == 0 {
 		modalities = entry.Modalities.Input
 	}
+	outputModalities := entry.OutputModalities
+	if len(outputModalities) == 0 {
+		outputModalities = entry.Modalities.Output
+	}
 	if len(modalities) == 0 && (entry.SupportsImages != nil || entry.SupportsThinking != nil || entry.MaxTokens > 0) {
 		// AGY models accept text; image input requires an explicit capability.
 		modalities = []string{"text"}
@@ -1675,6 +1881,7 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 		DefaultReasoningLevel:    defaultReasoningLevel,
 		SupportedReasoningLevels: levels,
 		InputModalities:          normalizeCodexInputModalities(modalities),
+		OutputModalities:         normalizeCodexInputModalities(outputModalities),
 		ContextWindow:            contextWindow,
 		MaxContextWindow:         entry.MaxContextWindow,
 		MaxOutputTokens:          maxOutputTokens,

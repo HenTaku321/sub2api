@@ -96,7 +96,7 @@
     </div>
 
     <PerformanceStatsCard :rpm="stats?.rpm" :tpm="stats?.tpm" />
-    <TrafficStatsCard :traffic="stats?.today_traffic" :title="t('traffic.todayTraffic')" />
+    <TrafficStatsCard :traffic="stats?.total_traffic" :title="t('traffic.totalTraffic')" :hint="t('traffic.userDashboardHint')" />
 
     <!-- Avg Response Time -->
     <div class="card p-4">

@@ -1963,6 +1963,8 @@
           </div>
         </div>
 
+        <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
+
         <!-- Gemini 显式缓存上游开关：仅自定义地址的 Gemini API Key 账号 -->
         <div
           v-if="form.platform === 'gemini' && !isOfficialGeminiBaseUrl(apiKeyBaseUrl)"
@@ -2380,7 +2382,15 @@
             </p>
           </div>
         </div>
+
+        <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
       </div>
+
+      <AccountRetrySettings
+        v-if="(form.type !== 'apikey' && form.type !== 'bedrock') || form.platform === 'antigravity'"
+        v-model="accountRetrySettings"
+        :pool-mode="poolModeEnabled"
+      />
 
       <!-- 配额控制 (Anthropic apikey/bedrock: 配额限制 + 亲和) -->
       <div
@@ -3805,6 +3815,32 @@
         <OpenAIImageSizeTiersField v-model="openAIImageSizeTiers" />
       </div>
 
+      <section class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">{{ t('admin.accounts.modelsDevForceMatch') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.modelsDevForceMatchHint') }}</p>
+          </div>
+          <input
+            v-model="modelsDevForceMatchAll"
+            type="checkbox"
+            class="mt-1 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+            data-testid="models-dev-force-match-all"
+          />
+        </div>
+        <div>
+          <label class="input-label">{{ t('admin.accounts.modelsDevForceMatchModels') }}</label>
+          <textarea
+            v-model="modelsDevForceMatchModelsText"
+            rows="2"
+            class="input font-mono text-sm"
+            :placeholder="t('admin.accounts.modelsDevForceMatchModelsPlaceholder')"
+            data-testid="models-dev-force-match-models"
+          />
+          <p class="input-hint">{{ t('admin.accounts.modelsDevForceMatchModelsHint') }}</p>
+        </div>
+      </section>
+
       <div>
         <div class="flex items-center justify-between">
           <div>
@@ -3887,8 +3923,6 @@
           data-tour="account-form-groups"
         />
       </div>
-
-      <AccountRetrySettings v-model="accountRetrySettings" :pool-mode="poolModeEnabled" />
     </form>
 
     <!-- Step 2: OAuth Authorization -->
@@ -4391,9 +4425,11 @@ const oauthStepTitle = computed(() => {
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
 const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
+  const merged: Record<string, unknown> = { ...(extra || {}) }
+  applyModelsDevForceMatchToExtra(merged)
   const name = upstreamRequestIdHeader.value.trim()
-  if (!name) return extra
-  return { ...(extra || {}), upstream_request_id_header: name }
+  if (name) merged.upstream_request_id_header = name
+  return Object.keys(merged).length > 0 ? merged : undefined
 }
 
 const baseUrlHint = computed(() => {
@@ -4909,6 +4945,8 @@ const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
+const modelsDevForceMatchAll = ref(false)
+const modelsDevForceMatchModelsText = ref('')
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -5766,15 +5804,21 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
   submitting.value = true
   try {
-    const account = await adminAPI.accounts.create(withAntigravityConfirmFlag(payload))
-    const modelMapping = payload.credentials.model_mapping
-    const hasConcreteMappedTarget = payload.type === 'apikey' &&
+    const createPayload = withAntigravityConfirmFlag({
+      ...payload,
+      extra: withUpstreamRequestIdHeader(payload.extra)
+    })
+    const account = await adminAPI.accounts.create(createPayload)
+    const modelMapping = createPayload.credentials.model_mapping
+    const hasConcreteMappedTarget = createPayload.type === 'apikey' &&
       typeof modelMapping === 'object' &&
       modelMapping !== null &&
       Object.values(modelMapping).some((target) =>
         typeof target === 'string' && target.trim() !== '' && !target.includes('*')
       )
-    if (upstreamModelsPreviewed.value || hasConcreteMappedTarget) {
+    const hasForcedModelsDevMatch = modelsDevForceMatchAll.value ||
+      modelsDevForceMatchModelsText.value.trim().length > 0
+    if (upstreamModelsPreviewed.value || hasConcreteMappedTarget || hasForcedModelsDevMatch) {
       try {
         const result = await adminAPI.accounts.syncUpstreamModels(account.id)
         const warnings = result.warnings ?? []
@@ -5878,6 +5922,8 @@ const resetForm = () => {
   headerOverrideRows.value = []
   openAIImagesUrlToB64JsonEnabled.value = false
   openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
+  modelsDevForceMatchAll.value = false
+  modelsDevForceMatchModelsText.value = ''
   grokOAuthCustomBaseUrlEnabled.value = false
   grokOAuthBaseUrl.value = ''
   interceptWarmupRequests.value = false
@@ -6037,6 +6083,17 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   applyOpenAIImageSizeTiersToExtra(extra, openAIImageSizeTiers.value)
 
   return Object.keys(extra).length > 0 ? extra : undefined
+}
+
+const applyModelsDevForceMatchToExtra = (extra: Record<string, unknown>) => {
+  const modelIDs = Array.from(new Set(modelsDevForceMatchModelsText.value
+    .split(/[\s,;]+/)
+    .map((modelID) => modelID.trim())
+    .filter(Boolean)))
+  if (modelsDevForceMatchAll.value) extra.models_dev_force_match = true
+  else delete extra.models_dev_force_match
+  if (modelIDs.length > 0) extra.models_dev_force_models = modelIDs
+  else delete extra.models_dev_force_models
 }
 
 const buildOpenAICodexImportExtra = (): Record<string, unknown> | undefined => {
@@ -6512,7 +6569,7 @@ const createAccountAndFinish = async (
     return
   }
   // Inject quota limits for apikey/bedrock/service_account accounts
-  let finalExtra = withUpstreamRequestIdHeader(extra)
+  const finalExtra = withUpstreamRequestIdHeader(extra)
   if (supportsAccountQuota(type)) {
     const quotaExtra: Record<string, unknown> = { ...(finalExtra || {}) }
     if (editQuotaLimit.value != null && editQuotaLimit.value > 0) {
@@ -6709,6 +6766,7 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
       credentials: withAccountRetryCredentials(credentials),
+      extra: withUpstreamRequestIdHeader(undefined),
       concurrency: form.concurrency,
       load_factor: form.load_factor ?? undefined,
       priority: form.priority,

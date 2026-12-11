@@ -35,6 +35,21 @@ func (s *adminServiceImpl) ListAccounts(ctx context.Context, page, pageSize int,
 	return accounts, result.Total, nil
 }
 
+// ListAccountIDsWithFilters avoids loading credentials and group details for
+// every candidate when the admin list sorts by live concurrency.
+func (s *adminServiceImpl) ListAccountIDsWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]int64, error) {
+	if groupID > 0 {
+		if err := s.ValidateAccountGroupBindings(ctx, []int64{groupID}); err != nil {
+			return nil, err
+		}
+	}
+	reader, ok := s.accountRepo.(AccountListIDsProvider)
+	if !ok {
+		return nil, fmt.Errorf("account ID listing unavailable")
+	}
+	return reader.ListAccountIDsWithFilters(ctx, platform, accountType, status, search, groupID, privacyMode)
+}
+
 func (s *adminServiceImpl) ListAccountsForSchedulerScoreFilter(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]Account, error) {
 	if s == nil || s.accountRepo == nil {
 		return nil, nil

@@ -77,3 +77,55 @@ func TestTrafficTrendDistinguishesMissingHistoryAndZero(t *testing.T) {
 		}
 	}
 }
+
+type trafficAccountStatusRepository struct {
+	TrafficRepository
+	meta traffic.Metadata
+}
+
+func (r trafficAccountStatusRepository) Metadata(context.Context) (traffic.Metadata, error) {
+	return r.meta, nil
+}
+
+func (r trafficAccountStatusRepository) BatchAccounts(context.Context, []int64, string) (map[int64]TrafficAccountWindow, error) {
+	return map[int64]TrafficAccountWindow{
+		7: {TodayBytes: traffic.Bytes{UpstreamReceived: 123}, Stale: true},
+		8: {TodayBytes: traffic.Bytes{UpstreamReceived: 456}},
+		9: {},
+	}, nil
+}
+
+func TestTrafficBatchAccountsDoesNotPropagateHistoricalWarnings(t *testing.T) {
+	fresh := time.Now()
+	expired := fresh.Add(-5 * time.Minute)
+	for _, tc := range []struct {
+		name    string
+		updated *time.Time
+		delayed bool
+	}{
+		{name: "healthy collector after a historical failure", updated: &fresh},
+		{name: "all collectors delayed", updated: &expired, delayed: true},
+		{name: "no snapshots yet", delayed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewTrafficService(trafficAccountStatusRepository{meta: traffic.Metadata{
+				Today: "2026-12-09", UpdatedAt: tc.updated, Stale: true,
+			}})
+			batch, err := svc.BatchAccounts(context.Background(), []int64{7, 8, 9})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !batch.Stale || !batch.Accounts[7].Stale {
+				t.Fatal("must preserve global history and the affected account's warning")
+			}
+			for _, id := range []int64{8, 9} {
+				if batch.Accounts[id].Stale != tc.delayed {
+					t.Fatalf("account %d: stale = %v, want %v", id, batch.Accounts[id].Stale, tc.delayed)
+				}
+			}
+			if batch.Accounts[8].TodayBytes.UpstreamReceived != 456 || batch.Accounts[9].TodayBytes != (traffic.Bytes{}) {
+				t.Fatal("status checks must not change byte counters")
+			}
+		})
+	}
+}
