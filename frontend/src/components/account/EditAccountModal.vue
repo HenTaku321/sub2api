@@ -2255,8 +2255,55 @@
             data-testid="models-dev-force-match-all"
           />
         </div>
-        <div>
+        <div class="space-y-2">
           <label class="input-label">{{ t('admin.accounts.modelsDevForceMatchModels') }}</label>
+          <div
+            v-if="modelsDevForceMatchCandidates.length > 0"
+            class="rounded-lg border border-gray-200 bg-gray-50 p-2.5 dark:border-dark-600 dark:bg-dark-800/60"
+            data-testid="models-dev-force-match-candidates"
+          >
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-600 dark:text-gray-300">
+                {{ t('admin.accounts.modelsDevForceMatchQuickPick') }}
+              </span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                  data-testid="models-dev-force-match-select-all"
+                  @click="selectAllModelsDevForceMatchCandidates"
+                >
+                  {{ t('admin.accounts.modelsDevForceMatchSelectAll') }}
+                </button>
+                <button
+                  v-if="modelsDevForceMatchSelectedSet.size > 0"
+                  type="button"
+                  class="text-xs font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                  data-testid="models-dev-force-match-clear"
+                  @click="clearModelsDevForceMatchModels"
+                >
+                  {{ t('admin.accounts.modelsDevForceMatchClear') }}
+                </button>
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="modelId in modelsDevForceMatchCandidates"
+                :key="modelId"
+                type="button"
+                class="rounded-md border px-2 py-1 font-mono text-xs transition-colors"
+                :class="
+                  modelsDevForceMatchSelectedSet.has(modelId)
+                    ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-900/30 dark:text-primary-300'
+                    : 'border-gray-300 bg-white text-gray-700 hover:border-primary-400 hover:text-primary-600 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-300 dark:hover:border-primary-400'
+                "
+                :data-testid="`models-dev-force-match-candidate-${modelId}`"
+                @click="toggleModelsDevForceMatchModel(modelId)"
+              >
+                {{ modelId }}
+              </button>
+            </div>
+          </div>
           <textarea
             v-model="modelsDevForceMatchModelsText"
             rows="2"
@@ -4205,6 +4252,56 @@ const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const modelsDevForceMatchAll = ref(false)
 const modelsDevForceMatchModelsText = ref('')
+const parseModelsDevForceMatchIDs = (raw: string): string[] =>
+  Array.from(
+    new Set(
+      raw
+        .split(/[\s,;]+/)
+        .map((modelID) => modelID.trim())
+        .filter(Boolean)
+    )
+  )
+const modelsDevForceMatchSelectedSet = computed(
+  () => new Set(parseModelsDevForceMatchIDs(modelsDevForceMatchModelsText.value))
+)
+const modelsDevForceMatchCandidates = computed(() => {
+  const candidates: string[] = []
+  const seen = new Set<string>()
+  const addCandidate = (value: string) => {
+    const trimmed = value.trim()
+    if (!trimmed || trimmed.includes('*') || seen.has(trimmed)) return
+    seen.add(trimmed)
+    candidates.push(trimmed)
+  }
+  if (props.account?.platform === 'antigravity') {
+    for (const mapping of antigravityModelMappings.value) {
+      addCandidate(mapping.to)
+    }
+  } else {
+    for (const model of allowedModels.value) {
+      addCandidate(model)
+    }
+    for (const mapping of modelMappings.value) {
+      addCandidate(mapping.to)
+    }
+  }
+  return candidates
+})
+const toggleModelsDevForceMatchModel = (modelID: string) => {
+  const current = parseModelsDevForceMatchIDs(modelsDevForceMatchModelsText.value)
+  const next = current.includes(modelID)
+    ? current.filter((item) => item !== modelID)
+    : [...current, modelID]
+  modelsDevForceMatchModelsText.value = next.join('\n')
+}
+const selectAllModelsDevForceMatchCandidates = () => {
+  const current = parseModelsDevForceMatchIDs(modelsDevForceMatchModelsText.value)
+  const next = Array.from(new Set([...current, ...modelsDevForceMatchCandidates.value]))
+  modelsDevForceMatchModelsText.value = next.join('\n')
+}
+const clearModelsDevForceMatchModels = () => {
+  modelsDevForceMatchModelsText.value = ''
+}
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)

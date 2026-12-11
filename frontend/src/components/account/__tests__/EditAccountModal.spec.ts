@@ -381,6 +381,37 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('extracts models.dev force-match candidates from model restrictions and toggles them', async () => {
+    const account = buildAccount()
+    account.credentials = {
+      ...(account.credentials ?? {}),
+      model_mapping: {
+        'gemini-4-neon': 'gemini-4-neon',
+        'claude-*': 'claude-4-sonnet',
+        'wildcard-*': 'gpt-*',
+      },
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+
+    expect(wrapper.find('[data-testid="models-dev-force-match-candidate-gemini-4-neon"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="models-dev-force-match-candidate-claude-4-sonnet"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="models-dev-force-match-candidate-gpt-*"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="models-dev-force-match-candidate-gemini-4-neon"]').trigger('click')
+    await wrapper.get('[data-testid="models-dev-force-match-select-all"]').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('[data-testid="models-dev-force-match-models"]').element.value).toBe(
+      'gemini-4-neon\nclaude-4-sonnet'
+    )
+
+    await wrapper.get('[data-testid="models-dev-force-match-candidate-gemini-4-neon"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.models_dev_force_models).toEqual(['claude-4-sonnet'])
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'
