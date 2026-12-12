@@ -5,6 +5,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/client.spec.ts \
 	src/api/__tests__/tokenRefresh.spec.ts \
 	src/api/__tests__/keys.bulkUpdate.spec.ts \
+	src/api/__tests__/admin.accounts.duplicate.spec.ts \
+	src/components/admin/account/__tests__/AccountActionMenu.spark_shadow.spec.ts \
+	src/components/admin/account/__tests__/DuplicateAccountModal.spec.ts \
 	src/composables/__tests__/useModelWhitelist.spec.ts \
 	src/components/account/__tests__/OpenAIReferralCell.spec.ts \
 	src/components/account/__tests__/OpenAIReferralCell.transport.spec.ts \

@@ -56,6 +56,7 @@ describe('AccountActionMenu — spark shadow 按钮可见性', () => {
       attachTo: document.body,
     })
     expect(getBodyText()).toContain('admin.accounts.duplicateAccount')
+    expect(getBodyText()).toContain('admin.accounts.customDuplicateAccount')
     wrapper.unmount()
   })
 
@@ -66,6 +67,7 @@ describe('AccountActionMenu — spark shadow 按钮可见性', () => {
       attachTo: document.body,
     })
     expect(getBodyText()).not.toContain('admin.accounts.duplicateAccount')
+    expect(getBodyText()).not.toContain('admin.accounts.customDuplicateAccount')
     wrapper.unmount()
   })
 
@@ -76,6 +78,7 @@ describe('AccountActionMenu — spark shadow 按钮可见性', () => {
       attachTo: document.body,
     })
     expect(getBodyText()).not.toContain('admin.accounts.duplicateAccount')
+    expect(getBodyText()).not.toContain('admin.accounts.customDuplicateAccount')
     wrapper.unmount()
   })
 
@@ -173,4 +176,22 @@ describe('AccountActionMenu — spark shadow 按钮可见性', () => {
 
     wrapper.unmount()
   })
+})
+
+it('API Key 账号可打开自定义复制，其他凭据类型保留普通复制', async () => {
+  const account = makeAccount({ platform: 'openai', type: 'apikey', parent_account_id: null })
+  const wrapper = mount(AccountActionMenu, {
+    props: { show: true, account, anchorRect },
+    attachTo: document.body,
+  })
+  const button = getBodyButtons().find(b => b.textContent?.includes('admin.accounts.customDuplicateAccount'))
+  expect(button).toBeDefined()
+  button!.click()
+  await wrapper.vm.$nextTick()
+  expect(wrapper.emitted('custom-duplicate')?.[0][0]).toMatchObject({ id: account.id })
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  await wrapper.setProps({ account: makeAccount({ type: 'bedrock', platform: 'anthropic' }) })
+  expect(getBodyText()).not.toContain('admin.accounts.customDuplicateAccount')
+  expect(getBodyText()).toContain('admin.accounts.duplicateAccount')
+  wrapper.unmount()
 })

@@ -347,3 +347,149 @@ func TestDuplicateAccountReturnsExistingCopyForSameOperationKey(t *testing.T) {
 	require.Len(t, repo.accounts, 3)
 	require.NotEmpty(t, first.Extra[duplicateAccountOperationIDExtraKey])
 }
+
+func TestDuplicateAccountCrossPlatformPreservesPortableConfiguration(t *testing.T) {
+	for _, platforms := range [][2]string{{PlatformOpenAI, PlatformAnthropic}, {PlatformAnthropic, PlatformOpenAI}} {
+		t.Run(platforms[0]+"_to_"+platforms[1], func(t *testing.T) {
+			ctx := context.Background()
+			repo := newDuplicateAccountRepoStub()
+			svc := &adminServiceImpl{accountRepo: repo, accountDuplicateRepo: repo}
+			notes := "shared relay"
+			proxyID := int64(4)
+			lastUsed := time.Now()
+			source := &Account{
+				Name: "relay", Notes: &notes, Platform: platforms[0], Type: AccountTypeAPIKey,
+				ProxyID: &proxyID, Concurrency: 8, Priority: 12,
+				GroupIDs: []int64{7}, AccountGroups: []AccountGroup{{GroupID: 7, Priority: 9}},
+				Status: StatusError, ErrorMessage: "old error", LastUsedAt: &lastUsed,
+				Credentials: map[string]any{
+					"api_key": "relay-secret", "base_url": "https://relay.example/v1",
+					"model_mapping": map[string]any{"*": "relay-model"},
+					"pool_mode":     true, "same_account_retry_interval_seconds": 5,
+					"header_override_enabled": true, "header_overrides": map[string]any{"X-Relay": "shared"},
+					"api_protocol": "responses", "openai_capabilities": map[string]any{"responses": true},
+					"compact_model_mapping": map[string]any{"gpt-5": "other"}, "account_mode": "coding",
+					"oauth_token": "stale-token",
+				},
+				Extra: map[string]any{
+					"quota_limit": 1000, "quota_daily_limit": 50, "quota_used": 500,
+					"quota_daily_used": 25, "quota_daily_start": "2026-12-01T00:00:00Z",
+					"base_rpm": 20, "rpm_strategy": "strict",
+					"models_dev_force_models": []any{"relay-model"},
+					"openai_passthrough":      true, "anthropic_passthrough": true,
+					"codex_cli_only": true, "openai_responses_supported": true,
+					"model_rate_limits":             map[string]any{"model": "2099-01-01T00:00:00Z"},
+					"codex_auto_reset_credit_state": map[string]any{"last_reset": 123},
+				},
+			}
+			require.NoError(t, repo.Create(ctx, source))
+			options := DuplicateAccountOptions{Platform: platforms[1], Name: "new relay"}
+
+			duplicate, err := svc.DuplicateAccount(ctx, source.ID, "admin:1", "cross-platform", options)
+
+			require.NoError(t, err)
+			require.NotEqual(t, source.ID, duplicate.ID)
+			require.Equal(t, platforms[1], duplicate.Platform)
+			require.Equal(t, "new relay", duplicate.Name)
+			require.Equal(t, AccountTypeAPIKey, duplicate.Type)
+			require.Equal(t, notes, *duplicate.Notes)
+			require.Equal(t, proxyID, *duplicate.ProxyID)
+			require.Equal(t, 8, duplicate.Concurrency)
+			require.Equal(t, 12, duplicate.Priority)
+			require.Equal(t, "relay-secret", duplicate.Credentials["api_key"])
+			require.Equal(t, "https://relay.example/v1", duplicate.Credentials["base_url"])
+			require.Equal(t, source.Credentials["model_mapping"], duplicate.Credentials["model_mapping"])
+			require.Equal(t, true, duplicate.Credentials["pool_mode"])
+			require.Equal(t, float64(5), duplicate.Credentials["same_account_retry_interval_seconds"])
+			require.Equal(t, map[string]any{"x-relay": "shared"}, duplicate.Credentials["header_overrides"])
+			for _, key := range []string{"api_protocol", "openai_capabilities", "compact_model_mapping", "account_mode", "oauth_token"} {
+				require.NotContains(t, duplicate.Credentials, key)
+			}
+			require.Equal(t, float64(1000), duplicate.Extra["quota_limit"])
+			require.Equal(t, float64(50), duplicate.Extra["quota_daily_limit"])
+			require.Equal(t, float64(20), duplicate.Extra["base_rpm"])
+			require.Equal(t, "strict", duplicate.Extra["rpm_strategy"])
+			require.Equal(t, []any{"relay-model"}, duplicate.Extra["models_dev_force_models"])
+			for _, key := range []string{"quota_used", "quota_daily_used", "quota_daily_start", "openai_passthrough", "anthropic_passthrough", "codex_cli_only", "openai_responses_supported", "model_rate_limits", "codex_auto_reset_credit_state"} {
+				require.NotContains(t, duplicate.Extra, key)
+			}
+			require.Empty(t, duplicate.GroupIDs)
+			require.Empty(t, duplicate.AccountGroups)
+			require.Empty(t, repo.accountGroupsOf[duplicate.ID])
+			require.False(t, duplicate.Schedulable)
+			require.Nil(t, duplicate.LastUsedAt)
+			require.Empty(t, duplicate.ErrorMessage)
+			require.Equal(t, StatusActive, duplicate.Status)
+			duplicate.Credentials["model_mapping"].(map[string]any)["*"] = "changed"
+			require.Equal(t, "relay-model", source.Credentials["model_mapping"].(map[string]any)["*"])
+			require.Equal(t, platforms[0], source.Platform)
+			require.Equal(t, 500, source.Extra["quota_used"])
+		})
+	}
+}
+
+func TestDuplicateAccountCustomSamePlatformPreservesGroups(t *testing.T) {
+	ctx := context.Background()
+	repo := newDuplicateAccountRepoStub()
+	svc := &adminServiceImpl{accountRepo: repo, accountDuplicateRepo: repo}
+	source := &Account{
+		Name: "relay", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "secret"}, GroupIDs: []int64{7},
+		Extra: map[string]any{"openai_passthrough": true, "codex_auto_reset_credit_state": map[string]any{"last_reset": 123}},
+	}
+	require.NoError(t, repo.Create(ctx, source))
+	duplicate, err := svc.DuplicateAccount(ctx, source.ID, "admin:1", "", DuplicateAccountOptions{Platform: " OpenAI ", Name: " renamed "})
+	require.NoError(t, err)
+	require.Equal(t, "renamed", duplicate.Name)
+	require.Equal(t, source.GroupIDs, duplicate.GroupIDs)
+	require.Equal(t, true, duplicate.Extra["openai_passthrough"])
+	require.NotContains(t, duplicate.Extra, "codex_auto_reset_credit_state")
+}
+
+func TestDuplicateAccountRejectsInvalidCustomOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name, sourceType, platform, targetName, reason string
+	}{
+		{"unknown platform", AccountTypeAPIKey, "unknown", "", "ACCOUNT_DUPLICATE_PLATFORM_INVALID"},
+		{"composite platform", AccountTypeAPIKey, PlatformComposite, "", "ACCOUNT_DUPLICATE_PLATFORM_INVALID"},
+		{"oauth target", AccountTypeAPIKey, PlatformAntigravity, "", "ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED"},
+		{"bedrock source", AccountTypeBedrock, PlatformOpenAI, "", "ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED"},
+		{"service account source", AccountTypeServiceAccount, PlatformOpenAI, "", "ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED"},
+		{"upstream source", AccountTypeUpstream, PlatformOpenAI, "", "ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED"},
+		{"long name", AccountTypeAPIKey, PlatformOpenAI, strings.Repeat("界", 101), "ACCOUNT_DUPLICATE_NAME_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := newDuplicateAccountRepoStub()
+			svc := &adminServiceImpl{accountRepo: repo, accountDuplicateRepo: repo}
+			source := &Account{Name: "source", Platform: PlatformAnthropic, Type: tc.sourceType, Credentials: map[string]any{"api_key": "secret"}}
+			require.NoError(t, repo.Create(ctx, source))
+			_, err := svc.DuplicateAccount(ctx, source.ID, "admin:1", "", DuplicateAccountOptions{Platform: tc.platform, Name: tc.targetName})
+			require.Equal(t, tc.reason, infraerrors.Reason(err))
+			require.Len(t, repo.accounts, 1)
+		})
+	}
+}
+
+func TestDuplicateAccountRecoveryIsScopedToCustomOptions(t *testing.T) {
+	ctx := context.Background()
+	repo := newDuplicateAccountRepoStub()
+	svc := &adminServiceImpl{accountRepo: repo, accountDuplicateRepo: repo}
+	source := &Account{Name: "relay", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "secret"}}
+	require.NoError(t, repo.Create(ctx, source))
+	options := DuplicateAccountOptions{Platform: PlatformAnthropic, Name: "custom"}
+	first, err := svc.DuplicateAccount(ctx, source.ID, "admin:7", "key", options)
+	require.NoError(t, err)
+	replayed, err := svc.DuplicateAccount(ctx, source.ID, "admin:7", "key", options)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, replayed.ID)
+	recovered, err := svc.RecoverDuplicateAccount(ctx, source.ID, "admin:7", "key", options)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, recovered.ID)
+	for _, option := range []DuplicateAccountOptions{{}, {Platform: PlatformGemini, Name: "custom"}, {Platform: PlatformAnthropic, Name: "other"}} {
+		recovered, err = svc.RecoverDuplicateAccount(ctx, source.ID, "admin:7", "key", option)
+		require.NoError(t, err)
+		require.Nil(t, recovered)
+	}
+	require.Len(t, repo.accounts, 2)
+}

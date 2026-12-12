@@ -7,6 +7,7 @@ import { apiClient } from '../client'
 import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/types/openaiReferrals'
 import type {
   Account,
+  AccountPlatform,
   AccountListItem,
   CreateAccountRequest,
   UpdateAccountRequest,
@@ -194,42 +195,53 @@ export async function create(accountData: CreateAccountRequest): Promise<Account
  * @param id - Source account ID
  * @returns Newly created account
  */
-const duplicateOperationKeys = new Map<number, string>()
-
-function duplicateOperationStorageKey(id: number): string {
-  return `sub2api:admin:account-duplicate:${id}`
+export interface DuplicateAccountOptions {
+  platform?: AccountPlatform
+  name?: string
 }
 
-function getStoredDuplicateOperationKey(id: number): string | null {
+const duplicateOperationKeys = new Map<string, string>()
+
+function duplicateOperationStorageKey(scope: string): string {
+  return `sub2api:admin:account-duplicate:${scope}`
+}
+
+function getStoredDuplicateOperationKey(scope: string): string | null {
   try {
-    return globalThis.sessionStorage?.getItem(duplicateOperationStorageKey(id)) ?? null
+    return globalThis.sessionStorage?.getItem(duplicateOperationStorageKey(scope)) ?? null
   } catch {
     return null
   }
 }
 
-function storeDuplicateOperationKey(id: number, key: string | null): void {
+function storeDuplicateOperationKey(scope: string, key: string | null): void {
   try {
-    if (key) globalThis.sessionStorage?.setItem(duplicateOperationStorageKey(id), key)
-    else globalThis.sessionStorage?.removeItem(duplicateOperationStorageKey(id))
+    if (key) globalThis.sessionStorage?.setItem(duplicateOperationStorageKey(scope), key)
+    else globalThis.sessionStorage?.removeItem(duplicateOperationStorageKey(scope))
   } catch {
     // In-memory retry protection still works when browser storage is unavailable.
   }
 }
 
-export async function duplicate(id: number): Promise<Account> {
-  let idempotencyKey = duplicateOperationKeys.get(id) ?? getStoredDuplicateOperationKey(id)
+export async function duplicate(id: number, options?: DuplicateAccountOptions): Promise<Account> {
+  const normalized: DuplicateAccountOptions = {}
+  if (options?.platform?.trim()) normalized.platform = options.platform.trim().toLowerCase()
+  if (options?.name?.trim()) normalized.name = options.name.trim()
+  const body = Object.keys(normalized).length > 0 ? normalized : undefined
+  // Different targets/names are separate operations, including retries across page reloads.
+  const scope = body ? `${id}:${JSON.stringify(body)}` : String(id)
+  let idempotencyKey = duplicateOperationKeys.get(scope) ?? getStoredDuplicateOperationKey(scope)
   if (!idempotencyKey) {
     const requestID = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
     idempotencyKey = `account-duplicate-${id}-${requestID}`
   }
-  duplicateOperationKeys.set(id, idempotencyKey)
-  storeDuplicateOperationKey(id, idempotencyKey)
-  const { data } = await apiClient.post<Account>(`/admin/accounts/${id}/duplicate`, undefined, {
+  duplicateOperationKeys.set(scope, idempotencyKey)
+  storeDuplicateOperationKey(scope, idempotencyKey)
+  const { data } = await apiClient.post<Account>(`/admin/accounts/${id}/duplicate`, body, {
     headers: { 'Idempotency-Key': idempotencyKey }
   })
-  duplicateOperationKeys.delete(id)
-  storeDuplicateOperationKey(id, null)
+  duplicateOperationKeys.delete(scope)
+  storeDuplicateOperationKey(scope, null)
   return data
 }
 

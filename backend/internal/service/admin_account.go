@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -86,6 +88,64 @@ func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([
 
 const maxAccountNameRunes = 100
 const duplicateAccountOperationIDExtraKey = "duplicate_operation_id"
+
+// DuplicateAccountOptions leaves the original copy behavior unchanged when empty.
+type DuplicateAccountOptions struct {
+	Platform string `json:"platform,omitempty"`
+	Name     string `json:"name,omitempty"`
+}
+
+func normalizeDuplicateAccountOptions(options []DuplicateAccountOptions) (DuplicateAccountOptions, error) {
+	var option DuplicateAccountOptions
+	if len(options) > 1 {
+		return option, infraerrors.BadRequest("ACCOUNT_DUPLICATE_OPTIONS_INVALID", "only one set of duplicate options is allowed")
+	}
+	if len(options) == 1 {
+		option = options[0]
+	}
+	option.Platform = strings.ToLower(strings.TrimSpace(option.Platform))
+	option.Name = strings.TrimSpace(option.Name)
+	if option.Platform != "" && !domain.IsConcretePlatform(option.Platform) {
+		return option, infraerrors.BadRequest("ACCOUNT_DUPLICATE_PLATFORM_INVALID", "unknown target account platform")
+	}
+	if utf8.RuneCountInString(option.Name) > maxAccountNameRunes {
+		return option, infraerrors.BadRequest("ACCOUNT_DUPLICATE_NAME_INVALID", "account name must not exceed 100 characters")
+	}
+	return option, nil
+}
+
+// Only portable settings cross platform boundaries. In particular, OAuth/provider identity,
+// protocol selection, capability probes and runtime snapshots must not change the target's defaults.
+func portableDuplicateAccountSettings(credentials, extra map[string]any) (map[string]any, map[string]any) {
+	portableCredentials := make(map[string]any)
+	for _, key := range []string{
+		"api_key", "base_url", "model_mapping", "header_override_enabled", "header_overrides",
+		"custom_error_codes_enabled", "custom_error_codes", "pool_mode", "pool_mode_retry_count",
+		"pool_mode_retry_status_codes", "same_account_retry_enabled", "same_account_retry_interval_seconds",
+		"temp_unschedulable_enabled", "temp_unschedulable_rules",
+	} {
+		if value, ok := credentials[key]; ok {
+			portableCredentials[key] = value
+		}
+	}
+	portableExtra := make(map[string]any)
+	for _, key := range []string{
+		"quota_limit", "quota_daily_limit", "quota_weekly_limit", "quota_daily_reset_mode",
+		"quota_daily_reset_hour", "quota_weekly_reset_mode", "quota_weekly_reset_day",
+		"quota_weekly_reset_hour", "quota_reset_timezone",
+		"quota_notify_total_enabled", "quota_notify_total_threshold", "quota_notify_total_threshold_type",
+		"quota_notify_daily_enabled", "quota_notify_daily_threshold", "quota_notify_daily_threshold_type",
+		"quota_notify_weekly_enabled", "quota_notify_weekly_threshold", "quota_notify_weekly_threshold_type",
+		"base_rpm", "rpm_strategy", "rpm_sticky_buffer", "models_dev_force_match", "models_dev_force_models",
+		"upstream_request_id_header", "enable_tls_fingerprint", "tls_fingerprint_profile_id",
+		"max_sessions", "session_idle_timeout_minutes", "window_cost_limit", "window_cost_sticky_reserve",
+	} {
+		if value, ok := extra[key]; ok {
+			portableExtra[key] = value
+		}
+	}
+	return portableCredentials, portableExtra
+}
 
 func duplicateAccountName(sourceName string) string {
 	const suffix = " (Copy)"
@@ -161,6 +221,7 @@ var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
 	"codex_secondary_window_minutes":       {},
 	"codex_primary_over_secondary_percent": {},
 	"codex_usage_updated_at":               {},
+	"codex_auto_reset_credit_state":        {},
 	"codex_5h_used_percent":                {},
 	"codex_5h_reset_after_seconds":         {},
 	"codex_5h_window_minutes":              {},
@@ -210,7 +271,7 @@ func duplicateAccountGroups(source *Account) ([]AccountGroup, []int64) {
 	return groups, groupIDs
 }
 
-func duplicateAccountOperationID(sourceID int64, actorScope, operationKey string) string {
+func duplicateAccountOperationID(sourceID int64, actorScope, operationKey string, option DuplicateAccountOptions) string {
 	operationKey = strings.TrimSpace(operationKey)
 	if operationKey == "" {
 		return ""
@@ -220,6 +281,11 @@ func duplicateAccountOperationID(sourceID int64, actorScope, operationKey string
 		actorScope = "admin:0"
 	}
 	payload := "admin.accounts.duplicate\x00" + actorScope + "\x00" + strconv.FormatInt(sourceID, 10) + "\x00" + operationKey
+	// Preserve the pre-options identity for legacy requests, including recovery after an upgrade.
+	if option != (DuplicateAccountOptions{}) {
+		encoded, _ := json.Marshal(option)
+		payload += "\x00" + string(encoded)
+	}
 	digest := sha256.Sum256([]byte(payload))
 	return fmt.Sprintf("%x", digest)
 }
@@ -242,8 +308,12 @@ func (s *adminServiceImpl) findDuplicateByOperationID(ctx context.Context, opera
 // RecoverDuplicateAccount performs a read-only lookup for an already committed duplicate.
 // It is used when the idempotency coordinator cannot confirm whether response persistence
 // succeeded, and deliberately never repeats the create side effect.
-func (s *adminServiceImpl) RecoverDuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string) (*Account, error) {
-	return s.findDuplicateByOperationID(ctx, duplicateAccountOperationID(id, actorScope, operationKey))
+func (s *adminServiceImpl) RecoverDuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string, options ...DuplicateAccountOptions) (*Account, error) {
+	option, err := normalizeDuplicateAccountOptions(options)
+	if err != nil {
+		return nil, err
+	}
+	return s.findDuplicateByOperationID(ctx, duplicateAccountOperationID(id, actorScope, operationKey, option))
 }
 
 func cloneAccountValuePointer[T any](value *T) *T {
@@ -258,9 +328,13 @@ func cloneAccountValuePointer[T any](value *T) *T {
 // runtime state. Credentials and extra configuration are deep-copied so normalization of the new
 // account cannot mutate the in-memory source. Linked credential shadows are excluded because they
 // intentionally do not own credentials and must be created through CreateShadow.
-func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string) (*Account, error) {
-	operationID := duplicateAccountOperationID(id, actorScope, operationKey)
-	existing, err := s.RecoverDuplicateAccount(ctx, id, actorScope, operationKey)
+func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string, options ...DuplicateAccountOptions) (*Account, error) {
+	option, err := normalizeDuplicateAccountOptions(options)
+	if err != nil {
+		return nil, err
+	}
+	operationID := duplicateAccountOperationID(id, actorScope, operationKey, option)
+	existing, err := s.findDuplicateByOperationID(ctx, operationID)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +359,19 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		)
 	}
 
+	platform := source.Platform
+	if option.Platform != "" {
+		platform = option.Platform
+	}
+	crossPlatform := platform != source.Platform
+	if crossPlatform && (source.Type != AccountTypeAPIKey || platform == PlatformAntigravity) {
+		return nil, infraerrors.BadRequest("ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED", "cross-platform duplication requires an API key account and a target supporting API keys")
+	}
+	name := duplicateAccountName(source.Name)
+	if option.Name != "" {
+		name = option.Name
+	}
+
 	credentials, err := cloneAccountJSONMap(source.Credentials)
 	if err != nil {
 		return nil, fmt.Errorf("clone account credentials: %w", err)
@@ -292,6 +379,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	extra, err := duplicateAccountExtra(source.Extra)
 	if err != nil {
 		return nil, fmt.Errorf("clone account extra configuration: %w", err)
+	}
+	if crossPlatform {
+		credentials, extra = portableDuplicateAccountSettings(credentials, extra)
 	}
 	if operationID != "" {
 		if extra == nil {
@@ -307,6 +397,10 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	}
 	autoPauseOnExpired := source.AutoPauseOnExpired
 	groups, groupIDs := duplicateAccountGroups(source)
+	if crossPlatform {
+		// A new platform must be assigned to groups explicitly; keep it ungrouped and paused.
+		groups, groupIDs = nil, nil
+	}
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
@@ -316,9 +410,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		proxyID = source.ProxyFallbackOriginID
 	}
 	input := &CreateAccountInput{
-		Name:                  duplicateAccountName(source.Name),
+		Name:                  name,
 		Notes:                 cloneAccountValuePointer(source.Notes),
-		Platform:              source.Platform,
+		Platform:              platform,
 		Type:                  source.Type,
 		Credentials:           credentials,
 		Extra:                 extra,
@@ -334,6 +428,10 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		SkipMixedChannelCheck: true,
 	}
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	if err != nil {
+		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
+	}
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
@@ -434,6 +532,68 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 	return normalized, nil
 }
 
+// ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra validates the OpenAI
+// API-key default service_tier downgrade override flag when present.
+func ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	raw, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if !exists {
+		return nil
+	}
+	if _, ok := raw.(bool); !ok {
+		return infraerrors.BadRequest(
+			"OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_INVALID",
+			"openai_ignore_default_service_tier_downgrade must be a boolean",
+		)
+	}
+	return nil
+}
+
+// ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra validates both
+// the boolean type and account-type eligibility for incremental Extra writes
+// (UpdateAccountExtra and OAuth re-auth).
+func ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(platform, accountType string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	if _, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; !exists {
+		return nil
+	}
+	if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, extra); err != nil {
+		return err
+	}
+	if accountType != AccountTypeAPIKey {
+		return infraerrors.BadRequest(
+			"OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_ACCOUNT_INVALID",
+			"openai_ignore_default_service_tier_downgrade is only supported for OpenAI API-key accounts",
+		)
+	}
+	return nil
+}
+
+func normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType string, extra map[string]any) (map[string]any, error) {
+	if platform != PlatformOpenAI || extra == nil {
+		return extra, nil
+	}
+	raw, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if !exists {
+		return extra, nil
+	}
+	if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, extra); err != nil {
+		return nil, err
+	}
+	normalized := maps.Clone(extra)
+	enabled, _ := raw.(bool)
+	if accountType == AccountTypeAPIKey && enabled {
+		normalized[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] = true
+	} else {
+		delete(normalized, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+	}
+	return normalized, nil
+}
+
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
@@ -444,6 +604,11 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		return nil, errors.New("ollama_cloud accounts only support apikey credentials")
 	}
 	// Probe/session state is system-managed. Only explicit account settings can enable it.
+	if input.Platform == PlatformOpenAI && input.Type == AccountTypeAPIKey && accountExtra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if err := validateOpenAITierEndpoint(input.Credentials); err != nil {
+			return nil, err
+		}
+	}
 	delete(accountExtra, UpstreamBillingProbeEnabledExtraKey)
 	delete(accountExtra, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(accountExtra, UpstreamBillingGroupSyncEnabledExtraKey)
@@ -517,6 +682,10 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	if err != nil {
+		return nil, err
+	}
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
 	if err != nil {
 		return nil, err
 	}
@@ -649,6 +818,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		if input.Type != "" {
 			effectiveType = input.Type
 		}
+		normalizedExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, effectiveType, normalizedExtra)
+		if err != nil {
+			return nil, err
+		}
 		normalizedExtra, err = normalizeOpenAIAutoResetCreditExtra(account.Platform, effectiveType, account.IsShadow(), normalizedExtra)
 		if err != nil {
 			return nil, err
@@ -657,6 +830,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 	}
+	previousTierEndpoint := account.GetCredential("base_url")
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
 	previousOpenCodeUsageIdentity := openCodeGoUsageIdentity(account)
@@ -876,6 +1050,19 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			delete(account.Extra, OpenCodeGoUsageSnapshotExtraKey)
 		}
 	}
+	if account.Extra != nil && !isOpenAIAutoResetCreditAccount(account) {
+		stripOpenAIAutoResetCreditManagedExtra(account.Extra, true)
+	}
+	if account.Platform == PlatformOpenAI && account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if account.Type != AccountTypeAPIKey || (input.Extra == nil && previousTierEndpoint != account.GetCredential("base_url")) {
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		} else if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
+			if input.Extra != nil {
+				return nil, err
+			}
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		}
+	}
 	// 只在指针非 nil 时更新 Concurrency（支持设置为 0）
 	if input.Concurrency != nil {
 		account.Concurrency = normalizeAccountConcurrency(account.Platform, account.Type, *input.Concurrency)
@@ -1030,8 +1217,20 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(updates, OpenCodeGoUsageSnapshotExtraKey)
-	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+	var loadedAccount *Account
+	loadAccount := func() (*Account, error) {
+		if loadedAccount != nil {
+			return loadedAccount, nil
+		}
 		account, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		loadedAccount = account
+		return loadedAccount, nil
+	}
+	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+		account, err := loadAccount()
 		if err != nil {
 			return err
 		}
@@ -1039,8 +1238,22 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 			return err
 		}
 	}
+	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
+		account, err := loadAccount()
+		if err != nil {
+			return err
+		}
+		if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(account.Platform, account.Type, updates); err != nil {
+			return err
+		}
+		if account.IsOpenAIApiKey() && updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+			if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
+				return err
+			}
+		}
+	}
 	if _, exists := updates[OllamaCloudAllowedModelsExtraKey]; exists {
-		account, err := s.accountRepo.GetByID(ctx, id)
+		account, err := loadAccount()
 		if err != nil {
 			return err
 		}

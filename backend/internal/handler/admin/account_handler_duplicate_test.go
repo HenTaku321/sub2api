@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,16 +21,18 @@ import (
 
 type duplicateAccountAdminServiceStub struct {
 	service.AdminService
-	account      *service.Account
-	calls        int
-	recoverCalls int
-	accountID    int64
-	actorScope   string
-	operationKey string
-	recoverScope string
-	recoverKey   string
-	recoverErr   error
-	created      bool
+	account        *service.Account
+	calls          int
+	recoverCalls   int
+	accountID      int64
+	actorScope     string
+	operationKey   string
+	recoverScope   string
+	recoverKey     string
+	recoverErr     error
+	options        service.DuplicateAccountOptions
+	recoverOptions service.DuplicateAccountOptions
+	created        bool
 }
 
 type blockingDuplicateAdminServiceStub struct {
@@ -55,19 +58,25 @@ func (r *failOnceMarkSucceededRepo) MarkSucceeded(ctx context.Context, id int64,
 	return r.memoryIdempotencyRepoStub.MarkSucceeded(ctx, id, responseStatus, responseBody, expiresAt)
 }
 
-func (s *duplicateAccountAdminServiceStub) DuplicateAccount(_ context.Context, accountID int64, actorScope, operationKey string) (*service.Account, error) {
+func (s *duplicateAccountAdminServiceStub) DuplicateAccount(_ context.Context, accountID int64, actorScope, operationKey string, options ...service.DuplicateAccountOptions) (*service.Account, error) {
 	s.calls++
 	s.accountID = accountID
 	s.actorScope = actorScope
 	s.operationKey = operationKey
+	if len(options) > 0 {
+		s.options = options[0]
+	}
 	s.created = true
 	return s.account, nil
 }
 
-func (s *duplicateAccountAdminServiceStub) RecoverDuplicateAccount(_ context.Context, _ int64, actorScope, operationKey string) (*service.Account, error) {
+func (s *duplicateAccountAdminServiceStub) RecoverDuplicateAccount(_ context.Context, _ int64, actorScope, operationKey string, options ...service.DuplicateAccountOptions) (*service.Account, error) {
 	s.recoverCalls++
 	s.recoverScope = actorScope
 	s.recoverKey = operationKey
+	if len(options) > 0 {
+		s.recoverOptions = options[0]
+	}
 	if s.recoverErr != nil {
 		return nil, s.recoverErr
 	}
@@ -77,14 +86,14 @@ func (s *duplicateAccountAdminServiceStub) RecoverDuplicateAccount(_ context.Con
 	return s.account, nil
 }
 
-func (s *blockingDuplicateAdminServiceStub) DuplicateAccount(_ context.Context, _ int64, _, _ string) (*service.Account, error) {
+func (s *blockingDuplicateAdminServiceStub) DuplicateAccount(_ context.Context, _ int64, _, _ string, _ ...service.DuplicateAccountOptions) (*service.Account, error) {
 	s.calls.Add(1)
 	close(s.started)
 	<-s.release
 	return s.account, nil
 }
 
-func (s *blockingDuplicateAdminServiceStub) RecoverDuplicateAccount(_ context.Context, _ int64, _, _ string) (*service.Account, error) {
+func (s *blockingDuplicateAdminServiceStub) RecoverDuplicateAccount(_ context.Context, _ int64, _, _ string, _ ...service.DuplicateAccountOptions) (*service.Account, error) {
 	s.recoverCalls.Add(1)
 	return nil, s.recoverErr
 }
@@ -291,5 +300,59 @@ func TestDuplicateAccountHandlerDoesNotReexecuteWhileOriginalIsProcessing(t *tes
 		require.Equal(t, http.StatusOK, first.Code)
 	case <-time.After(time.Second):
 		t.Fatal("original duplicate request did not finish")
+	}
+}
+
+func TestDuplicateAccountHandlerCustomOptionsAndIdempotency(t *testing.T) {
+	svc := &duplicateAccountAdminServiceStub{account: &service.Account{ID: 43, Name: "new", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey}}
+	router := setupDuplicateAccountRouter(t, svc)
+	service.SetDefaultIdempotencyCoordinator(service.NewIdempotencyCoordinator(newMemoryIdempotencyRepoStub(), service.DefaultIdempotencyConfig()))
+	call := func(body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/duplicate", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Idempotency-Key", "custom-copy")
+		router.ServeHTTP(recorder, request)
+		return recorder
+	}
+	first := call(`{"platform":" Anthropic ","name":" new "}`)
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Equal(t, service.DuplicateAccountOptions{Platform: service.PlatformAnthropic, Name: "new"}, svc.options)
+	second := call(`{"platform":"anthropic","name":"new"}`)
+	require.Equal(t, http.StatusOK, second.Code)
+	require.Equal(t, "true", second.Header().Get("X-Idempotency-Replayed"))
+	for _, body := range []string{`{"platform":"openai","name":"new"}`, `{"platform":"anthropic","name":"different"}`, `{}`} {
+		recorder := call(body)
+		require.Equal(t, http.StatusConflict, recorder.Code)
+	}
+	require.Equal(t, 1, svc.calls)
+}
+
+func TestDuplicateAccountHandlerCustomRecoveryUsesSameOptions(t *testing.T) {
+	svc := &duplicateAccountAdminServiceStub{account: &service.Account{ID: 43, Name: "new", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey}}
+	router := setupDuplicateAccountRouter(t, svc)
+	repo := &failOnceMarkSucceededRepo{memoryIdempotencyRepoStub: newMemoryIdempotencyRepoStub(), failNext: true}
+	service.SetDefaultIdempotencyCoordinator(service.NewIdempotencyCoordinator(repo, service.DefaultIdempotencyConfig()))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/duplicate", strings.NewReader(`{"platform":"anthropic","name":"new"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", "custom-recovery")
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "true", recorder.Header().Get("X-Idempotency-Recovered"))
+	require.Equal(t, svc.options, svc.recoverOptions)
+	require.Equal(t, 1, svc.calls)
+}
+
+func TestDuplicateAccountHandlerRejectsMalformedOptions(t *testing.T) {
+	for _, body := range []string{`{"platform":42}`, `{"name":[]}`, `{"platform":`} {
+		svc := &duplicateAccountAdminServiceStub{}
+		router := setupDuplicateAccountRouter(t, svc)
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/duplicate", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusBadRequest, recorder.Code)
+		require.Zero(t, svc.calls)
 	}
 }

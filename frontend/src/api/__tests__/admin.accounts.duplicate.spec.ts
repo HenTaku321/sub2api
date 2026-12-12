@@ -56,4 +56,33 @@ describe('admin account duplicate API', () => {
     expect(post.mock.calls[1][2].headers).toEqual(firstHeaders)
     expect(sessionStorage.length).toBe(0)
   })
+
+  it('keeps retries separate when the target platform or name changes', async () => {
+    const options = { platform: 'anthropic', name: 'custom relay' }
+    post.mockRejectedValueOnce(new Error('network timeout'))
+    await expect(duplicate(81, options)).rejects.toThrow('network timeout')
+    const firstKey = post.mock.calls[0][2].headers['Idempotency-Key']
+    vi.mocked(crypto.randomUUID).mockReturnValue('22222222-2222-4222-8222-222222222222')
+    await duplicate(81, { ...options, platform: 'gemini' })
+    expect(post.mock.calls[1][2].headers['Idempotency-Key']).not.toBe(firstKey)
+    vi.mocked(crypto.randomUUID).mockReturnValue('33333333-3333-4333-8333-333333333333')
+    await duplicate(81, { ...options, name: 'other relay' })
+    expect(post.mock.calls[2][2].headers['Idempotency-Key']).not.toBe(firstKey)
+    await duplicate(81, options)
+    expect(post.mock.calls[3][1]).toEqual(options)
+    expect(post.mock.calls[3][2].headers['Idempotency-Key']).toBe(firstKey)
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('normalizes custom options and recovers the same operation after reload', async () => {
+    post.mockRejectedValueOnce(new Error('network timeout'))
+    await expect(duplicate(82, { platform: ' Anthropic ', name: ' custom ' })).rejects.toThrow('network timeout')
+    const firstHeaders = post.mock.calls[0][2].headers
+    expect(post.mock.calls[0][1]).toEqual({ platform: 'anthropic', name: 'custom' })
+    vi.resetModules()
+    const { duplicate: afterReload } = await import('@/api/admin/accounts')
+    await afterReload(82, { name: 'custom', platform: 'anthropic' })
+    expect(post.mock.calls[1][2].headers).toEqual(firstHeaders)
+    expect(sessionStorage.length).toBe(0)
+  })
 })
