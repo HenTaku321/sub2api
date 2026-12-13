@@ -2302,9 +2302,12 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
         auto_reset_credit_7d_threshold: 0.9,
         codex_auto_reset_credit_state: { status: 'available', available_count: 1 },
         base_rpm: 27,
-        rpm_strategy: 'strict',
+        rpm_strategy: 'sticky_exempt',
         models_dev_force_models: ['relay-model']
       }
+      // The API exposes RPM settings as top-level DTO fields for the editor.
+      account.base_rpm = 27
+      account.rpm_strategy = 'sticky_exempt'
       const wrapper = mountModal(account)
       await wrapper.get('form#edit-account-form').trigger('submit.prevent')
       expect(updateAccountMock).toHaveBeenCalledTimes(1)
@@ -2317,7 +2320,7 @@ describe('EditAccountModal OpenAI 自动使用重置卡', () => {
       expect(submittedExtra).not.toHaveProperty('codex_auto_reset_credit_state')
       expect(submittedExtra).toMatchObject({
         base_rpm: 27,
-        rpm_strategy: 'strict',
+        rpm_strategy: 'sticky_exempt',
         models_dev_force_models: ['relay-model']
       })
       wrapper.unmount()
