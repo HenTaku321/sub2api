@@ -9,7 +9,13 @@ const { duplicate, showSuccess, showError } = vi.hoisted(() => ({
 }))
 vi.mock('@/api/admin', () => ({ adminAPI: { accounts: { duplicate } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess, showError }) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async () => {
+  const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  return {
+    ...actual,
+    useI18n: () => ({ t: (key: string) => key })
+  }
+})
 
 const source = { id: 42, name: 'relay', platform: 'openai', type: 'apikey', credentials: { api_key: 'not-for-display' } } as Account
 const createWrapper = () => mount(DuplicateAccountModal, {
