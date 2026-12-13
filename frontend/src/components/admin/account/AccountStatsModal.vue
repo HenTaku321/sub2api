@@ -36,6 +36,29 @@
         </span>
       </div>
 
+      <section v-if="account" class="card p-4" data-testid="account-traffic">
+        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('traffic.column') }}</h3>
+        <p v-if="trafficLoading" class="mt-2 text-sm text-gray-500">{{ t('traffic.loading') }}</p>
+        <template v-else-if="traffic">
+          <div class="mt-2 grid gap-3 sm:grid-cols-2">
+            <div v-for="period in trafficPeriods" :key="period.key" class="rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+              <div class="mb-1 text-sm font-medium">{{ t(period.label) }}</div>
+              <div class="flex justify-between gap-2 text-sm tabular-nums">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('traffic.upstreamReceived') }}</span>
+                <span class="font-semibold text-blue-600 dark:text-blue-400">↓ {{ formatTrafficBytes(traffic[period.key].upstream_received_bytes) }}</span>
+              </div>
+              <div class="flex justify-between gap-2 text-sm tabular-nums">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('traffic.upstreamSent') }}</span>
+                <span class="font-semibold text-orange-600 dark:text-orange-400">↑ {{ formatTrafficBytes(traffic[period.key].upstream_sent_bytes) }}</span>
+              </div>
+            </div>
+          </div>
+          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('traffic.accountHint') }}</p>
+          <p v-if="traffic.stale" class="mt-1 text-xs text-amber-600 dark:text-amber-400">{{ t('traffic.accountStale') }}</p>
+        </template>
+        <p v-else class="mt-2 text-sm text-amber-600 dark:text-amber-400">{{ t('traffic.loadError') }}</p>
+      </section>
+
       <!-- Loading State -->
       <div v-if="loading" class="flex items-center justify-center py-12">
         <LoadingSpinner />
@@ -498,6 +521,8 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api/admin'
+import { trafficAPI, type AccountTraffic } from '@/api/admin/traffic'
+import { formatTrafficBytes } from '@/utils/traffic'
 import type { Account, AccountUsageStatsResponse } from '@/types'
 
 ChartJS.register(
@@ -524,6 +549,12 @@ const emit = defineEmits<{
 
 const loading = ref(false)
 const stats = ref<AccountUsageStatsResponse | null>(null)
+const traffic = ref<AccountTraffic | null>(null)
+const trafficLoading = ref(false)
+const trafficPeriods = [
+  { key: 'today_bytes', label: 'traffic.today' },
+  { key: 'month_bytes', label: 'traffic.month' }
+] as const
 
 // Dark mode detection
 const isDarkMode = computed(() => {
@@ -689,31 +720,43 @@ const lineChartOptions = computed(() => ({
   }
 }))
 
-// Load stats when modal opens
-watch(
-  () => props.show,
-  async (newVal) => {
-    if (newVal && props.account) {
-      await loadStats()
-    } else {
-      stats.value = null
-    }
-  }
-)
-
-const loadStats = async () => {
-  if (!props.account) return
-
-  loading.value = true
+async function loadStats(id: number, signal: AbortSignal) {
   try {
-    stats.value = await adminAPI.accounts.getStats(props.account.id, 30)
+    const data = await adminAPI.accounts.getStats(id, 30)
+    if (!signal.aborted) stats.value = data
   } catch (error) {
-    console.error('Failed to load account stats:', error)
-    stats.value = null
+    if (!signal.aborted) console.error('Failed to load account stats:', error)
   } finally {
-    loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
+
+async function loadTraffic(id: number, signal: AbortSignal) {
+  try {
+    const data = await trafficAPI.accounts([id], signal)
+    if (!signal.aborted) traffic.value = data.accounts[String(id)] ?? null
+  } catch {
+    if (!signal.aborted) traffic.value = null
+  } finally {
+    if (!signal.aborted) trafficLoading.value = false
+  }
+}
+
+watch(
+  () => props.show ? props.account?.id : undefined,
+  (id, _, onCleanup) => {
+    stats.value = null
+    traffic.value = null
+    loading.value = Boolean(id)
+    trafficLoading.value = Boolean(id)
+    if (!id) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    void loadStats(id, controller.signal)
+    void loadTraffic(id, controller.signal)
+  },
+  { immediate: true }
+)
 
 const handleClose = () => {
   emit('close')

@@ -321,7 +321,7 @@ func TestDuplicateAccountHandlerCustomOptionsAndIdempotency(t *testing.T) {
 	second := call(`{"platform":"anthropic","name":"new"}`)
 	require.Equal(t, http.StatusOK, second.Code)
 	require.Equal(t, "true", second.Header().Get("X-Idempotency-Replayed"))
-	for _, body := range []string{`{"platform":"openai","name":"new"}`, `{"platform":"anthropic","name":"different"}`, `{}`} {
+	for _, body := range []string{`{"platform":"openai","name":"new"}`, `{"platform":"anthropic","name":"different"}`, `{"platform":"anthropic","name":"new","model_mapping":{}}`, `{}`} {
 		recorder := call(body)
 		require.Equal(t, http.StatusConflict, recorder.Code)
 	}
@@ -334,12 +334,13 @@ func TestDuplicateAccountHandlerCustomRecoveryUsesSameOptions(t *testing.T) {
 	repo := &failOnceMarkSucceededRepo{memoryIdempotencyRepoStub: newMemoryIdempotencyRepoStub(), failNext: true}
 	service.SetDefaultIdempotencyCoordinator(service.NewIdempotencyCoordinator(repo, service.DefaultIdempotencyConfig()))
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/duplicate", strings.NewReader(`{"platform":"anthropic","name":"new"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/duplicate", strings.NewReader(`{"platform":"anthropic","name":"new","model_mapping":{"claude":"claude"}}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Idempotency-Key", "custom-recovery")
 	router.ServeHTTP(recorder, request)
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "true", recorder.Header().Get("X-Idempotency-Recovered"))
+	require.Equal(t, &map[string]string{"claude": "claude"}, svc.options.ModelMapping)
 	require.Equal(t, svc.options, svc.recoverOptions)
 	require.Equal(t, 1, svc.calls)
 }

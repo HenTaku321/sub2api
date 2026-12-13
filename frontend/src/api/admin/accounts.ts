@@ -198,6 +198,7 @@ export async function create(accountData: CreateAccountRequest): Promise<Account
 export interface DuplicateAccountOptions {
   platform?: AccountPlatform
   name?: string
+  model_mapping?: Record<string, string>
 }
 
 const duplicateOperationKeys = new Map<string, string>()
@@ -227,6 +228,7 @@ export async function duplicate(id: number, options?: DuplicateAccountOptions): 
   const normalized: DuplicateAccountOptions = {}
   if (options?.platform?.trim()) normalized.platform = options.platform.trim().toLowerCase()
   if (options?.name?.trim()) normalized.name = options.name.trim()
+  if (options?.model_mapping) normalized.model_mapping = options.model_mapping
   const body = Object.keys(normalized).length > 0 ? normalized : undefined
   // Different targets/names are separate operations, including retries across page reloads.
   const scope = body ? `${id}:${JSON.stringify(body)}` : String(id)
@@ -659,13 +661,14 @@ export async function syncUpstreamModels(id: number): Promise<SyncUpstreamModels
 export interface SyncUpstreamPreviewParams {
   platform: string
   type: string
+  account_id?: number
   base_url?: string
-  api_key: string
+  api_key?: string
   model_mapping?: Record<string, string>
 }
 
 /**
- * Preview upstream models without a saved account (create-flow)
+ * Preview upstream models from a create or edit form without saving changes.
  * @param params - Connection credentials
  * @returns List of model IDs returned by the upstream
  */

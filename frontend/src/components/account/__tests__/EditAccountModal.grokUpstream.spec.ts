@@ -24,6 +24,7 @@ const {
   checkMixedChannelRiskMock,
   getByIdMock,
   syncUpstreamModelsMock,
+  syncUpstreamModelsPreviewMock,
   showWarningMock,
   showSuccessMock,
   showErrorMock,
@@ -34,6 +35,7 @@ const {
   checkMixedChannelRiskMock: vi.fn(),
   getByIdMock: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
+  syncUpstreamModelsPreviewMock: vi.fn(),
   showWarningMock: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
@@ -71,6 +73,7 @@ vi.mock('@/api/admin', () => ({
       update: updateAccountMock,
       getById: getByIdMock,
       syncUpstreamModels: syncUpstreamModelsMock,
+      syncUpstreamModelsPreview: syncUpstreamModelsPreviewMock,
       checkMixedChannelRisk: checkMixedChannelRiskMock
     },
     settings: {
@@ -87,7 +90,7 @@ vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn(),
   accountsAPI: {
     syncUpstreamModels: syncUpstreamModelsMock,
-    syncUpstreamModelsPreview: vi.fn()
+    syncUpstreamModelsPreview: syncUpstreamModelsPreviewMock
   }
 }))
 
@@ -243,6 +246,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     getByIdMock.mockReset()
     getByIdMock.mockResolvedValue({ grok_model_diagnostics: null })
     syncUpstreamModelsMock.mockReset()
+    syncUpstreamModelsPreviewMock.mockReset()
     syncUpstreamModelsMock.mockResolvedValue({ models: [], discovery_source: 'upstream' })
     showWarningMock.mockReset()
     showSuccessMock.mockReset()
@@ -636,7 +640,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
 
     const baseUrl = wrapper.get('input[placeholder="https://api.x.ai/v1"]')
     await baseUrl.setValue('https://draft-api.example.com')
-    expect(wrapper.text()).toContain('admin.accounts.grokModelDiagnostics.savedConfigHint')
+    expect(wrapper.text()).toContain('admin.accounts.grokModelDiagnostics.syncPreview')
     expect((baseUrl.element as HTMLInputElement).value).toBe('https://draft-api.example.com')
 
     getByIdMock.mockClear()
@@ -1119,7 +1123,7 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
       type: 'apikey',
       credentials_status: { has_api_key: true }
     }
-    syncUpstreamModelsMock.mockRejectedValue({ message: 'boom' })
+    syncUpstreamModelsPreviewMock.mockRejectedValue({ message: 'boom' })
     updateAccountMock.mockResolvedValue(account)
     const wrapper = mountLiveSelectorModal(account)
     await flushPromises()
@@ -1129,6 +1133,10 @@ describe('EditAccountModal Grok OAuth upstream config', () => {
     await flushPromises()
     expect((baseUrl.element as HTMLInputElement).value).toBe('https://draft-api.example.com')
     expect(showErrorMock).toHaveBeenCalledTimes(1)
+    expect(syncUpstreamModelsPreviewMock).toHaveBeenCalledWith(expect.objectContaining({
+      account_id: account.id, base_url: 'https://draft-api.example.com'
+    }))
+    expect(syncUpstreamModelsMock).not.toHaveBeenCalled()
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await vi.waitFor(() => expect(updateAccountMock).toHaveBeenCalledTimes(1))

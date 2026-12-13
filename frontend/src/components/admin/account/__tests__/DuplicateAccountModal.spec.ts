@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import DuplicateAccountModal from '../DuplicateAccountModal.vue'
 import type { Account } from '@/types'
+import { getModelsByPlatform } from '@/composables/useModelWhitelist'
 
 const { duplicate, showSuccess, showError } = vi.hoisted(() => ({
   duplicate: vi.fn(), showSuccess: vi.fn(), showError: vi.fn()
@@ -34,10 +35,26 @@ describe('DuplicateAccountModal', () => {
     expect(wrapper.text()).toContain('admin.accounts.duplicateCrossPlatformHint')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(duplicate).toHaveBeenCalledWith(42, { name: 'new relay', platform: 'anthropic' })
+    expect(duplicate).toHaveBeenCalledWith(42, {
+      name: 'new relay',
+      platform: 'anthropic',
+      model_mapping: Object.fromEntries(getModelsByPlatform('anthropic').map((model) => [model, model]))
+    })
     expect(wrapper.emitted('duplicated')).toHaveLength(1)
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(showSuccess).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('resets the model whitelist to the target platform defaults for same-platform copies', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(duplicate).toHaveBeenCalledWith(42, {
+      name: 'relay (Copy)',
+      platform: 'openai',
+      model_mapping: Object.fromEntries(getModelsByPlatform('openai').map((model) => [model, model]))
+    })
     wrapper.unmount()
   })
 

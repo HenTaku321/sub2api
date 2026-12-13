@@ -91,8 +91,9 @@ const duplicateAccountOperationIDExtraKey = "duplicate_operation_id"
 
 // DuplicateAccountOptions leaves the original copy behavior unchanged when empty.
 type DuplicateAccountOptions struct {
-	Platform string `json:"platform,omitempty"`
-	Name     string `json:"name,omitempty"`
+	Platform     string             `json:"platform,omitempty"`
+	Name         string             `json:"name,omitempty"`
+	ModelMapping *map[string]string `json:"model_mapping,omitempty"` // Omitted keeps the source, {} clears it.
 }
 
 func normalizeDuplicateAccountOptions(options []DuplicateAccountOptions) (DuplicateAccountOptions, error) {
@@ -382,6 +383,20 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	}
 	if crossPlatform {
 		credentials, extra = portableDuplicateAccountSettings(credentials, extra)
+	}
+	if option.ModelMapping != nil {
+		delete(extra, OllamaCloudAllowedModelsExtraKey)
+		delete(credentials, "model_mapping")
+		if len(*option.ModelMapping) > 0 {
+			if credentials == nil {
+				credentials = make(map[string]any)
+			}
+			mapping := make(map[string]any, len(*option.ModelMapping))
+			for model, target := range *option.ModelMapping {
+				mapping[model] = target
+			}
+			credentials["model_mapping"] = mapping
+		}
 	}
 	if operationID != "" {
 		if extra == nil {

@@ -27,8 +27,8 @@
         type="button"
         data-testid="grok-diagnostics-sync"
         class="btn btn-secondary btn-sm"
-        :title="t('admin.accounts.grokModelDiagnostics.syncSavedConfig')"
-        :aria-label="`${t('admin.accounts.grokModelDiagnostics.syncCatalog')} — ${t('admin.accounts.grokModelDiagnostics.syncSavedConfig')}`"
+        :title="syncTitle"
+        :aria-label="`${t('admin.accounts.grokModelDiagnostics.syncCatalog')} — ${syncTitle}`"
         :disabled="syncing || loading"
         @click="requestSync"
       >
@@ -206,7 +206,7 @@
       class="flex items-start gap-2 px-4 py-3 text-xs text-gray-500 dark:text-dark-400"
     >
       <Icon name="infoCircle" size="xs" aria-hidden="true" class="mt-0.5 shrink-0" />
-      <span>{{ t('admin.accounts.grokModelDiagnostics.savedConfigHint') }}</span>
+      <span>{{ preview ? syncTitle : t('admin.accounts.grokModelDiagnostics.savedConfigHint') }}</span>
     </p>
   </section>
 </template>
@@ -222,6 +222,7 @@ const props = withDefaults(defineProps<{
   diagnostics: GrokModelDiagnostics | null
   loading?: boolean
   dirty?: boolean
+  preview?: boolean
   refreshFailed?: boolean
   canSync?: boolean
   syncing?: boolean
@@ -239,6 +240,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const syncTitle = computed(() => props.preview
+  ? t('admin.accounts.grokModelDiagnostics.syncPreview')
+  : t('admin.accounts.grokModelDiagnostics.syncSavedConfig'))
 const nowMs = ref(Date.now())
 const detailsOpen = ref(false)
 const differencesOpen = ref(false)

@@ -872,6 +872,26 @@ func reasoningLevelsFromModelsDevOptions(options []modelsDevReasoningOption) []s
 	return normalizeReasoningLevels(levels)
 }
 
+// SameUpstreamModelOrigin limits reuse of a saved API key to the same model endpoint origin.
+func SameUpstreamModelOrigin(saved, preview *Account) bool {
+	origin := func(account *Account) string {
+		u, err := url.Parse(upstreamModelRegistryBaseURL(account))
+		if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = "443"
+			if u.Scheme == "http" {
+				port = "80"
+			}
+		}
+		return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+	}
+	from := origin(saved)
+	return from != "" && from == origin(preview)
+}
+
 func upstreamModelRegistryBaseURL(account *Account) string {
 	if account == nil {
 		return ""

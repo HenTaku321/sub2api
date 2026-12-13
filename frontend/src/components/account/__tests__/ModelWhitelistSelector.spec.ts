@@ -372,6 +372,60 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([[['x-preview-f-free']]])
   })
 
+  it('uses the edit preview without triggering creation or saved-account events', async () => {
+    syncUpstreamModelsPreview.mockResolvedValue({ models: ['edited-model'] })
+    const syncCredentials = {
+      account_id: 46, platform: 'openai', type: 'apikey',
+      base_url: 'https://relay.example/v1', api_key: 'replacement-key'
+    }
+    const wrapper = mountSelector({ accountId: 46, syncCredentials })
+    await syncButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(syncUpstreamModelsPreview).toHaveBeenCalledWith(syncCredentials)
+    expect(syncUpstreamModels).not.toHaveBeenCalled()
+    expect(wrapper.emitted('upstream-synced')).toBeUndefined()
+    expect(wrapper.emitted('upstream-sync-finished')).toBeUndefined()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[['edited-model']]])
+    wrapper.unmount()
+  })
+
+  it.each([{ api_key: 'next' }, { base_url: 'https://next.example/v1' }])(
+    'discards a stale preview after a connection change %o but allows mapping edits', async change => {
+      const older = deferred<{ models: string[] }>()
+      const newer = deferred<{ models: string[] }>()
+      syncUpstreamModelsPreview.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+      const initial = { account_id: 46, platform: 'openai', type: 'apikey', base_url: 'https://one.example/v1', api_key: 'old' }
+      const wrapper = mountSelector({ accountId: 46, syncCredentials: initial })
+      await syncButton(wrapper).trigger('click')
+      const current = { ...initial, ...change }
+      await wrapper.setProps({ syncCredentials: current })
+      await syncButton(wrapper).trigger('click')
+      older.resolve({ models: ['stale-model'] })
+      await flushPromises()
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+      expect(wrapper.vm.isSyncingUpstream).toBe(true)
+      await wrapper.setProps({ syncCredentials: { ...current, model_mapping: { local: 'local' } }, modelValue: ['local'] })
+      newer.resolve({ models: ['current-model'] })
+      await flushPromises()
+      expect(syncUpstreamModelsPreview).toHaveBeenCalledTimes(2)
+      expect(wrapper.emitted('update:modelValue')).toEqual([[['local', 'current-model']]])
+      wrapper.unmount()
+    }
+  )
+
+  it('prompts for a key when the preview endpoint changes origin', async () => {
+    syncUpstreamModelsPreview.mockRejectedValue({ reason: 'UPSTREAM_PREVIEW_KEY_REQUIRED' })
+    const wrapper = mountSelector({
+      accountId: 46,
+      syncCredentials: { account_id: 46, platform: 'openai', type: 'apikey', base_url: 'https://other.example' }
+    })
+    await syncButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith(expect.stringContaining('admin.accounts.syncUpstreamModelsKeyRequired'))
+    expect(syncUpstreamModels).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('does not append configured fallback IDs', async () => {
     syncUpstreamModels.mockResolvedValue({
       models: ['composer-2.5'],

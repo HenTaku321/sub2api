@@ -74,6 +74,16 @@ describe('admin account duplicate API', () => {
     expect(sessionStorage.length).toBe(0)
   })
 
+  it('keeps retries separate when the requested model defaults change and sends an explicit empty map', async () => {
+    post.mockRejectedValueOnce(new Error('network timeout'))
+    await expect(duplicate(80, { platform: 'anthropic', model_mapping: {} })).rejects.toThrow('network timeout')
+    const firstKey = post.mock.calls[0][2].headers['Idempotency-Key']
+    vi.mocked(crypto.randomUUID).mockReturnValue('44444444-4444-4444-8444-444444444444')
+    await duplicate(80, { platform: 'anthropic', model_mapping: { 'claude-sonnet-4-6': 'claude-sonnet-4-6' } })
+    expect(post.mock.calls[0][1]).toEqual({ platform: 'anthropic', model_mapping: {} })
+    expect(post.mock.calls[1][2].headers['Idempotency-Key']).not.toBe(firstKey)
+  })
+
   it('normalizes custom options and recovers the same operation after reload', async () => {
     post.mockRejectedValueOnce(new Error('network timeout'))
     await expect(duplicate(82, { platform: ' Anthropic ', name: ' custom ' })).rejects.toThrow('network timeout')

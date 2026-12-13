@@ -42,9 +42,19 @@ type syncUpstreamHTTPUpstream struct {
 	resp      *http.Response
 	responses []*http.Response
 	err       error
+	requests  []syncUpstreamRequest
+}
+
+type syncUpstreamRequest struct {
+	url           string
+	authorization string
+	accountID     int64
 }
 
 func (u *syncUpstreamHTTPUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+	u.requests = append(u.requests, syncUpstreamRequest{
+		url: req.URL.String(), authorization: req.Header.Get("Authorization"), accountID: accountID,
+	})
 	if u.err != nil {
 		return nil, u.err
 	}
@@ -490,6 +500,84 @@ func TestAccountHandlerSyncUpstreamModelsPreviewUsesProvidedModelMapping(t *test
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.Equal(t, []string{"glm-5.3"}, resp.Data.Models)
 	require.Equal(t, []string{"low", "high"}, resp.Data.Metadata["glm-5.3"].SupportedReasoningLevels)
+}
+
+func TestAccountHandlerSyncUpstreamModelsPreviewEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, newURL, newKey, wantKey string
+	}{
+		{"path only", "openai", "https://provider.example/new/v1", "", "saved-secret"},
+		{"key only", "openai", "https://provider.example/old/v1", "replacement", "replacement"},
+		{"new connection", "openai", "https://other.example/v1", "replacement", "replacement"},
+		{"multi protocol custom endpoint", "kimi", "https://other.example/v1", "replacement", "replacement"},
+		{"changed host", "openai", "https://other.example/v1", "", ""},
+		{"changed scheme", "openai", "http://provider.example/v1", "", ""},
+		{"changed port", "openai", "https://provider.example:8080/v1", "", ""},
+		{"user info", "openai", "https://user@provider.example/v1", "", ""},
+		{"invalid URL", "openai", "/v1", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &availableModelsAdminService{
+				stubAdminService: newStubAdminService(),
+				account: service.Account{
+					ID: 81, Platform: tc.platform, Type: service.AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": "saved-secret", "base_url": "https://provider.example/old/v1"},
+				},
+			}
+			upstream := &syncUpstreamHTTPUpstream{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"models":[{"id":"live-model","reasoning":false,"input_modalities":["text"],"context_window":32000}]}`)),
+			}}
+			body, err := json.Marshal(map[string]any{
+				"account_id": 81, "platform": tc.platform, "type": "apikey", "base_url": tc.newURL, "api_key": tc.newKey,
+			})
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/models/sync-upstream-preview", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			setupSyncUpstreamModelsRouter(svc, upstream).ServeHTTP(rec, req)
+			require.Equal(t, "https://provider.example/old/v1", svc.account.Credentials["base_url"])
+			require.Equal(t, "saved-secret", svc.account.Credentials["api_key"])
+			require.NotContains(t, rec.Body.String(), "saved-secret")
+			if tc.wantKey == "" {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Contains(t, rec.Body.String(), "UPSTREAM_PREVIEW_KEY_REQUIRED")
+				require.Empty(t, upstream.requests)
+				return
+			}
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "live-model")
+			require.NotEmpty(t, upstream.requests)
+			require.Equal(t, tc.newURL+"/models", upstream.requests[0].url)
+			require.Equal(t, "Bearer "+tc.wantKey, upstream.requests[0].authorization)
+			require.Zero(t, upstream.requests[0].accountID)
+		})
+	}
+}
+
+func TestAccountHandlerSyncUpstreamModelsPreviewRejectsMismatches(t *testing.T) {
+	svc := &availableModelsAdminService{
+		stubAdminService: newStubAdminService(),
+		account: service.Account{
+			ID: 83, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "saved-secret", "base_url": "https://provider.example/v1"},
+		},
+	}
+	upstream := &syncUpstreamHTTPUpstream{}
+	router := setupSyncUpstreamModelsRouter(svc, upstream)
+	for _, body := range []string{
+		`{"account_id":83,"platform":"anthropic","type":"apikey","api_key":"replacement"}`,
+		`{"account_id":83,"platform":"openai","type":"oauth","api_key":"replacement"}`,
+		`{"platform":"openai","type":"apikey"}`,
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/models/sync-upstream-preview", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Empty(t, upstream.requests)
+	}
 }
 
 func TestAccountHandlerSyncUpstreamModels_UpstreamErrorDoesNotExposeBody(t *testing.T) {

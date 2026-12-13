@@ -45,6 +45,7 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
+import { buildModelMappingObject, getModelsByPlatform } from '@/composables/useModelWhitelist'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
@@ -73,7 +74,12 @@ async function submit() {
   if (submitting.value || !props.account || !name.value.trim() || !platform.value) return
   submitting.value = true
   try {
-    const account = await adminAPI.accounts.duplicate(props.account.id, { platform: platform.value, name: name.value })
+    const modelMapping = buildModelMappingObject('whitelist', getModelsByPlatform(platform.value), []) ?? {}
+    const account = await adminAPI.accounts.duplicate(props.account.id, {
+      platform: platform.value,
+      name: name.value,
+      model_mapping: modelMapping
+    })
     appStore.showSuccess(t('admin.accounts.duplicateSuccess', { name: account.name }))
     emit('duplicated')
     emit('close')

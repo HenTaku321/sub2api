@@ -3,9 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountStatsModal from '../AccountStatsModal.vue'
 import type { Account, AccountUsageStatsResponse } from '@/types'
 
-const { getStats } = vi.hoisted(() => ({
-  getStats: vi.fn()
+const { getStats, getTraffic } = vi.hoisted(() => ({
+  getStats: vi.fn(),
+  getTraffic: vi.fn()
 }))
+
+vi.mock('@/api/admin/traffic', () => ({ trafficAPI: { accounts: getTraffic } }))
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
@@ -82,9 +85,55 @@ const mountModal = async () => {
   return wrapper
 }
 
-describe('AccountStatsModal upstream errors', () => {
+const traffic = {
+  today_bytes: { upstream_received_bytes: 1000, upstream_sent_bytes: 2000 },
+  month_bytes: { upstream_received_bytes: 3000000, upstream_sent_bytes: 4000000 },
+  stale: true
+}
+
+describe('AccountStatsModal', () => {
   beforeEach(() => {
     getStats.mockReset()
+    getTraffic.mockReset().mockResolvedValue({ accounts: { '1': traffic } })
+  })
+
+  it('shows daily and monthly transfers for the current account', async () => {
+    getStats.mockResolvedValue(makeStats(false))
+    const wrapper = await mountModal()
+    expect(getTraffic).toHaveBeenCalledWith([1], expect.any(AbortSignal))
+    const content = wrapper.get('[data-testid="account-traffic"]').text()
+    for (const part of ['traffic.today', '↓ 1.00 KB', '↑ 2.00 KB', 'traffic.month', '↓ 3.00 MB', '↑ 4.00 MB', 'traffic.accountStale']) {
+      expect(content).toContain(part)
+    }
+    wrapper.unmount()
+  })
+
+  it('keeps usage stats when traffic is unavailable', async () => {
+    getStats.mockResolvedValue(makeStats(true))
+    getTraffic.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = await mountModal()
+    expect(wrapper.get('[data-testid="account-traffic"]').text()).toContain('traffic.loadError')
+    expect(wrapper.get('[data-testid="total-upstream-errors"]').text()).toContain('6')
+    wrapper.unmount()
+  })
+
+  it('ignores late traffic results after switching accounts and cancels on close', async () => {
+    let finish!: (data: unknown) => void
+    getStats.mockResolvedValue(makeStats(false))
+    getTraffic.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ accounts: { '2': { ...traffic, stale: false } } })
+    const wrapper = await mountModal()
+    await wrapper.setProps({ account: { id: 2, name: 'next', status: 'active' } as Account })
+    expect(getTraffic.mock.calls[0][1].aborted).toBe(true)
+    expect(getTraffic).toHaveBeenLastCalledWith([2], expect.any(AbortSignal))
+    finish({ accounts: { '1': traffic } })
+    await flushPromises()
+    const content = wrapper.get('[data-testid="account-traffic"]').text()
+    expect(content).toContain('↓ 1.00 KB')
+    expect(content).not.toContain('traffic.accountStale')
+    await wrapper.setProps({ show: false })
+    expect(getTraffic.mock.calls[1][1].aborted).toBe(true)
+    wrapper.unmount()
   })
 
   it('adds an upstream error trend line and summary rows when reported', async () => {

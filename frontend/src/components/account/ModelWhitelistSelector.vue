@@ -166,12 +166,7 @@ const props = withDefaults(defineProps<{
   platform?: string
   platforms?: string[]
   accountId?: number
-  syncCredentials?: {
-    platform: string
-    type: string
-    base_url?: string
-    api_key: string
-  }
+  syncCredentials?: SyncUpstreamPreviewParams
   showSyncButton?: boolean
 }>(), { showSyncButton: true })
 
@@ -192,7 +187,14 @@ const isSyncingUpstream = ref(false)
 let upstreamSyncVersion = 0
 
 watch(
-  () => props.accountId,
+  [
+    () => props.accountId,
+    () => props.syncCredentials?.account_id,
+    () => props.syncCredentials?.platform,
+    () => props.syncCredentials?.type,
+    () => props.syncCredentials?.base_url,
+    () => props.syncCredentials?.api_key
+  ],
   () => {
     upstreamSyncVersion += 1
     isSyncingUpstream.value = false
@@ -321,10 +323,10 @@ const syncUpstreamModels = async () => {
   isSyncingUpstream.value = true
   try {
     let result
-    if (accountId) {
+    if (previewCredentials) {
+      result = await accountsAPI.syncUpstreamModelsPreview(previewCredentials)
+    } else if (accountId) {
       result = await accountsAPI.syncUpstreamModels(accountId)
-    } else if (previewCredentials) {
-      result = await accountsAPI.syncUpstreamModelsPreview(previewCredentials as SyncUpstreamPreviewParams)
     } else {
       return
     }
@@ -376,12 +378,14 @@ const syncUpstreamModels = async () => {
     }
   } catch (error) {
     if (!isCurrentSync()) return
-    const message = extractApiErrorMessage(error, t('admin.accounts.syncUpstreamModelsFailed'))
+    const message = extractApiErrorMessage(error, t('admin.accounts.syncUpstreamModelsFailed'), {
+      UPSTREAM_PREVIEW_KEY_REQUIRED: t('admin.accounts.syncUpstreamModelsKeyRequired')
+    })
     appStore.showError(t('admin.accounts.syncUpstreamModelsError', { message }))
   } finally {
     if (isCurrentSync()) {
       isSyncingUpstream.value = false
-      if (accountId) {
+      if (accountId && !previewCredentials) {
         emit('upstream-sync-finished')
       }
     }

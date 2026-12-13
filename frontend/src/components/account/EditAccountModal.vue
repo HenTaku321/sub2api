@@ -378,6 +378,7 @@
               :diagnostics="grokDiagnostics"
               :loading="diagnosticsLoading"
               :dirty="grokDiagnosticsDirty"
+              :preview="Boolean(syncPreviewCredentials)"
               :refresh-failed="diagnosticsRefreshFailed"
               :can-sync="Boolean(account.id)"
               :syncing="isGrokCatalogSyncing"
@@ -391,6 +392,7 @@
               :model-mappings="modelMappings"
               :platform="account?.platform || 'anthropic'"
               :account-id="account?.id"
+              :sync-credentials="syncPreviewCredentials"
               :show-sync-button="account.platform !== 'grok' || !account.id"
               @upstream-sync-finished="refreshGrokDiagnostics"
             />
@@ -3585,6 +3587,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 
 import { adminAPI } from '@/api/admin'
+import type { SyncUpstreamPreviewParams } from '@/api/admin/accounts'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import type {
@@ -4127,7 +4130,7 @@ const grokDiagnosticsDirty = computed(() => {
   if (props.account.type === 'apikey') {
     const savedEffective = savedBase || GROK_API_KEY_DEFAULT_BASE_URL
     const current = editBaseUrl.value.trim() || GROK_API_KEY_DEFAULT_BASE_URL
-    return current !== savedEffective
+    return current !== savedEffective || Boolean(editApiKey.value.trim())
   }
   return false
 })
@@ -4162,13 +4165,18 @@ const syncGrokDiagnostics = async () => {
   const id = props.account?.id
   if (!props.show || props.account?.platform !== 'grok' || !id || grokDiagnosticsSyncing.value) return
   const syncVersion = grokDiagnosticsSyncVersion
+  const preview = syncPreviewCredentials.value
   grokDiagnosticsSyncing.value = true
   try {
-    const result = await adminAPI.accounts.syncUpstreamModels(id)
+    const result = preview
+      ? await adminAPI.accounts.syncUpstreamModelsPreview(preview)
+      : await adminAPI.accounts.syncUpstreamModels(id)
     if (syncVersion !== grokDiagnosticsSyncVersion || !props.show || props.account?.id !== id) return
     const warnings = result.warnings ?? []
     if (result.discovery_source === 'configured_fallback') {
       appStore.showWarning(t('admin.accounts.grokModelDiagnostics.configuredFallback'))
+    } else if (preview) {
+      appStore.showInfo(t('admin.accounts.grokModelDiagnostics.previewCount', { count: result.models.length }))
     }
     const hasIncompleteMetadata = warnings.some((warning) => warning.code === 'upstream_model_metadata_incomplete')
     const hasPartialMetadata = warnings.some((warning) => warning.code === 'upstream_model_metadata_partial')
@@ -4179,12 +4187,11 @@ const syncGrokDiagnostics = async () => {
     }
   } catch (error) {
     if (syncVersion !== grokDiagnosticsSyncVersion || !props.show || props.account?.id !== id) return
-    const message = extractApiErrorMessage(error, t('admin.accounts.syncUpstreamModelsFailed'))
-    appStore.showError(t('admin.accounts.syncUpstreamModelsError', { message }))
+    showSyncError(error)
   } finally {
     if (syncVersion === grokDiagnosticsSyncVersion && props.show && props.account?.id === id) {
       grokDiagnosticsSyncing.value = false
-      await refreshGrokDiagnostics()
+      if (!preview) await refreshGrokDiagnostics()
     }
   }
 }
@@ -4837,6 +4844,50 @@ const loadModelRestrictionFromMapping = (rawMapping?: Record<string, unknown>) =
 const buildModelRestrictionMapping = () =>
   buildModelMappingObject('combined', allowedModels.value, modelMappings.value)
 
+const syncPreviewCredentials = computed<SyncUpstreamPreviewParams | undefined>(() => {
+  const account = props.account
+  if (!props.show || !account || account.type !== 'apikey') return undefined
+  const key = editApiKey.value.trim()
+  if (!key && billingBaseUrl.value === savedBillingBaseUrl.value) return undefined
+
+  // Like creation, preview the current discovery endpoint (Chat Completions in adaptive mode).
+  const mapping = account.platform === 'antigravity'
+    ? buildModelMappingObject('mapping', [], antigravityModelMappings.value)
+    : buildModelRestrictionMapping()
+  return {
+    account_id: account.id,
+    platform: account.platform,
+    type: account.type,
+    base_url: billingBaseUrl.value || defaultBaseUrl.value,
+    ...(key ? { api_key: key } : {}),
+    ...(mapping ? { model_mapping: mapping } : {})
+  }
+})
+
+// The Grok mapping and Antigravity buttons sync outside ModelWhitelistSelector.
+let antigravitySyncVersion = 0
+watch(
+  [
+    () => props.show,
+    () => props.account?.id,
+    () => syncPreviewCredentials.value?.base_url,
+    () => syncPreviewCredentials.value?.api_key
+  ],
+  () => {
+    grokDiagnosticsSyncVersion += 1
+    grokDiagnosticsSyncing.value = false
+    antigravitySyncVersion += 1
+    isSyncingAntigravityUpstream.value = false
+  }
+)
+
+const showSyncError = (error: unknown) => {
+  const message = extractApiErrorMessage(error, t('admin.accounts.syncUpstreamModelsFailed'), {
+    UPSTREAM_PREVIEW_KEY_REQUIRED: t('admin.accounts.syncUpstreamModelsKeyRequired')
+  })
+  appStore.showError(t('admin.accounts.syncUpstreamModelsError', { message }))
+}
+
 const applyOpenAIModelMappingCredentials = (credentials: Record<string, unknown>) => {
   const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
 
@@ -5401,9 +5452,14 @@ const addAntigravityPresetMapping = (from: string, to: string) => {
 const syncAntigravityUpstreamModels = async () => {
   if (!props.account?.id || isSyncingAntigravityUpstream.value) return
 
+  const syncVersion = antigravitySyncVersion
+  const preview = syncPreviewCredentials.value
   isSyncingAntigravityUpstream.value = true
   try {
-    const result = await adminAPI.accounts.syncUpstreamModels(props.account.id)
+    const result = preview
+      ? await adminAPI.accounts.syncUpstreamModelsPreview(preview)
+      : await adminAPI.accounts.syncUpstreamModels(props.account.id)
+    if (syncVersion !== antigravitySyncVersion) return
     const upstreamModels = result.models.map((model) => model.trim()).filter(Boolean)
     if (upstreamModels.length === 0) {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsEmpty'))
@@ -5439,10 +5495,9 @@ const syncAntigravityUpstreamModels = async () => {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataPartial'))
     }
   } catch (error) {
-    const message = extractApiErrorMessage(error, t('admin.accounts.syncUpstreamModelsFailed'))
-    appStore.showError(t('admin.accounts.syncUpstreamModelsError', { message }))
+    if (syncVersion === antigravitySyncVersion) showSyncError(error)
   } finally {
-    isSyncingAntigravityUpstream.value = false
+    if (syncVersion === antigravitySyncVersion) isSyncingAntigravityUpstream.value = false
   }
 }
 

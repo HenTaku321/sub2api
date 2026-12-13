@@ -77,6 +77,8 @@ const BaseDialogStub = defineComponent({
 const ModelWhitelistSelectorStub = defineComponent({
   name: 'ModelWhitelistSelector',
   props: {
+    accountId: Number,
+    syncCredentials: Object,
     modelMappings: { type: Array, default: () => [] },
     modelValue: {
       type: Array,
@@ -408,6 +410,35 @@ describe('EditAccountModal', () => {
     await flushPromises()
 
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.models_dev_force_models).toEqual(['claude-4-sonnet'])
+    wrapper.unmount()
+  })
+
+  it('previews the current URL and key without saving or including the stored key', async () => {
+    updateAccountMock.mockClear()
+    const account = buildAccount()
+    const wrapper = mountModal(account)
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    const url = wrapper.get('input[placeholder="https://api.openai.com"]')
+    const key = wrapper.get('input[type="password"]')
+    const original = account.credentials.base_url
+    expect(selector.props('accountId')).toBe(account.id)
+    expect(selector.props('syncCredentials')).toBeUndefined()
+    await key.setValue(' replacement-key ')
+    expect(selector.props('syncCredentials')).toEqual({
+      account_id: account.id, platform: 'openai', type: 'apikey', base_url: original,
+      api_key: 'replacement-key', model_mapping: { 'gpt-5.2': 'gpt-5.2' }
+    })
+    await url.setValue('https://relay.example/v1')
+    expect(selector.props('syncCredentials')).toMatchObject({
+      base_url: 'https://relay.example/v1', api_key: 'replacement-key'
+    })
+    await key.setValue('')
+    await url.setValue(original + '/other/v1')
+    expect(selector.props('syncCredentials')).toMatchObject({ account_id: account.id, base_url: original + '/other/v1' })
+    expect(selector.props('syncCredentials')).not.toHaveProperty('api_key')
+    await url.setValue(original)
+    expect(selector.props('syncCredentials')).toBeUndefined()
+    expect(updateAccountMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

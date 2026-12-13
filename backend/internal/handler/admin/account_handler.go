@@ -3142,14 +3142,15 @@ func (h *AccountHandler) SyncUpstreamModels(c *gin.Context) {
 	response.Success(c, catalog)
 }
 
-// SyncUpstreamModelsPreview handles syncing live supported models using provided credentials (no account ID needed).
+// SyncUpstreamModelsPreview previews a new or edited connection without persisting discovery results.
 // POST /api/v1/admin/accounts/models/sync-upstream-preview
 func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 	var req struct {
 		Platform     string            `json:"platform" binding:"required"`
 		Type         string            `json:"type" binding:"required"`
+		AccountID    int64             `json:"account_id" binding:"gte=0"`
 		BaseURL      string            `json:"base_url"`
-		APIKey       string            `json:"api_key" binding:"required"`
+		APIKey       string            `json:"api_key"`
 		ModelMapping map[string]string `json:"model_mapping"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -3161,14 +3162,42 @@ func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 		modelMapping[sourceModel] = upstreamModel
 	}
 
+	// Keep ID zero so preview cannot update the stored account's metadata or diagnostics.
 	tempAccount := &service.Account{
 		Platform: req.Platform,
 		Type:     req.Type,
 		Credentials: map[string]any{
-			"api_key":       req.APIKey,
-			"base_url":      req.BaseURL,
+			"api_key":       strings.TrimSpace(req.APIKey),
+			"base_url":      strings.TrimSpace(req.BaseURL),
 			"model_mapping": modelMapping,
 		},
+	}
+	if req.AccountID > 0 {
+		saved, err := h.adminService.GetAccount(c.Request.Context(), req.AccountID)
+		if err != nil || saved == nil {
+			response.NotFound(c, "Account not found")
+			return
+		}
+		if saved.IsCredentialShadow() || saved.Type != service.AccountTypeAPIKey || req.Type != saved.Type || req.Platform != saved.Platform {
+			response.BadRequest(c, "Preview requires a matching API key account")
+			return
+		}
+		tempAccount.ProxyID, tempAccount.Proxy = saved.ProxyID, saved.Proxy
+		// The edit form already resolved the endpoint for model discovery.
+		if tempAccount.IsMultiProtocolAPIKey() {
+			tempAccount.Credentials["api_protocol"] = service.APIProtocolChatCompletions
+		}
+		if tempAccount.GetCredential("api_key") == "" {
+			if !service.SameUpstreamModelOrigin(saved, tempAccount) {
+				response.ErrorFrom(c, infraerrors.BadRequest("UPSTREAM_PREVIEW_KEY_REQUIRED", "Re-enter the API key to sync models from a different origin"))
+				return
+			}
+			tempAccount.Credentials["api_key"] = strings.TrimSpace(saved.GetCredential("api_key"))
+		}
+	}
+	if tempAccount.GetCredential("api_key") == "" {
+		response.BadRequest(c, "API key is required")
+		return
 	}
 
 	if h.accountTestService == nil {

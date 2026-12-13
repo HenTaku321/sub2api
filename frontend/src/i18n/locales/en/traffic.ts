@@ -24,5 +24,6 @@ export default {
   "upstreamShort": "Upstream",
   "requestHint": "The list uses the client perspective: ↑ upload to sub2api, ↓ download from sub2api. Upstream details count payload bytes exchanged with sub2api, including retries, and may differ from client traffic. Historical or unobserved measurements show —.",
   "loadError": "Traffic unavailable",
+  "accountStale": "Traffic data may be delayed.",
   "accountHint": "Today / this month upstream payload: ↓ received, ↑ sent. Includes failures and retries; saved in batches about every 15 seconds."
 }

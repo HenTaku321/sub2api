@@ -446,6 +446,45 @@ func TestDuplicateAccountCustomSamePlatformPreservesGroups(t *testing.T) {
 	require.NotContains(t, duplicate.Extra, "codex_auto_reset_credit_state")
 }
 
+func TestDuplicateAccountExplicitModelMappingReplacesSourceDefaults(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, sourcePlatform, targetPlatform string
+	}{
+		{"same platform", PlatformOpenAI, PlatformOpenAI},
+		{"cross platform", PlatformOpenAI, PlatformAnthropic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newDuplicateAccountRepoStub()
+			svc := &adminServiceImpl{accountRepo: repo, accountDuplicateRepo: repo}
+			source := &Account{
+				Name: "relay", Platform: tc.sourcePlatform, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "secret", "model_mapping": map[string]any{"source-only": "source-only"}},
+				Extra:       map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"old-model"}},
+			}
+			require.NoError(t, repo.Create(ctx, source))
+			defaults := map[string]string{"target-default": "target-default"}
+			copy, err := svc.DuplicateAccount(ctx, source.ID, "admin:1", "mapping-"+tc.name, DuplicateAccountOptions{
+				Platform: tc.targetPlatform, ModelMapping: &defaults,
+			})
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"target-default": "target-default"}, copy.Credentials["model_mapping"])
+			require.NotContains(t, copy.Extra, OllamaCloudAllowedModelsExtraKey)
+			require.Equal(t, map[string]any{"source-only": "source-only"}, source.Credentials["model_mapping"])
+		})
+	}
+
+	repo := newDuplicateAccountRepoStub()
+	svc := &adminServiceImpl{accountRepo: repo, accountDuplicateRepo: repo}
+	source := &Account{Name: "relay", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "secret", "model_mapping": map[string]any{"source-only": "source-only"}}}
+	require.NoError(t, repo.Create(ctx, source))
+	empty := map[string]string{}
+	copy, err := svc.DuplicateAccount(ctx, source.ID, "admin:1", "mapping-empty", DuplicateAccountOptions{ModelMapping: &empty})
+	require.NoError(t, err)
+	require.NotContains(t, copy.Credentials, "model_mapping")
+}
+
 func TestDuplicateAccountRejectsInvalidCustomOptions(t *testing.T) {
 	for _, tc := range []struct {
 		name, sourceType, platform, targetName, reason string
@@ -486,7 +525,10 @@ func TestDuplicateAccountRecoveryIsScopedToCustomOptions(t *testing.T) {
 	recovered, err := svc.RecoverDuplicateAccount(ctx, source.ID, "admin:7", "key", options)
 	require.NoError(t, err)
 	require.Equal(t, first.ID, recovered.ID)
-	for _, option := range []DuplicateAccountOptions{{}, {Platform: PlatformGemini, Name: "custom"}, {Platform: PlatformAnthropic, Name: "other"}} {
+	for _, option := range []DuplicateAccountOptions{
+		{}, {Platform: PlatformGemini, Name: "custom"}, {Platform: PlatformAnthropic, Name: "other"},
+		{Platform: PlatformAnthropic, Name: "custom", ModelMapping: &map[string]string{}},
+	} {
 		recovered, err = svc.RecoverDuplicateAccount(ctx, source.ID, "admin:7", "key", option)
 		require.NoError(t, err)
 		require.Nil(t, recovered)
