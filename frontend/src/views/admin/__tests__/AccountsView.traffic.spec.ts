@@ -70,7 +70,10 @@ function mountView() {
           template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
         },
         DataTable: DataTableStub,
-        AccountTableActions: { template: '<div><slot name="after" /></div>' },
+        AccountTableActions: {
+          emits: ['refresh'],
+          template: `<div><button data-test="manual-refresh" @click="$emit('refresh')" /><slot name="after" /></div>`
+        },
         AccountTableFilters: true,
         AccountBulkActionsBar: true,
         Pagination: {
@@ -232,6 +235,60 @@ describe('account traffic column', () => {
   })
 })
 
+
+describe('account capacity refresh', () => {
+  it.each([200, 304])('ignores a late %i and its ETag after a manual refresh', async (status) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] })
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    const page = (count: number) => ({ items: [{ ...rows[0], current_concurrency: count }], total: 1, pages: 1 })
+    listAccounts.mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(3))
+    let finish!: (response: unknown) => void
+    listWithEtag
+      .mockResolvedValueOnce({ notModified: false, etag: 'old', data: page(2) })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ notModified: false, etag: 'fresh', data: page(0) })
+    wrapper = mountView()
+    await flushPromises()
+    const concurrency = () => wrapper.getComponent(DataTableStub).props('data')[0].current_concurrency
+    await vi.advanceTimersByTimeAsync(12000)
+    expect(concurrency()).toBe(2)
+    const { etag, signal } = listWithEtag.mock.calls[1][3]
+    expect(etag).toBe('old')
+
+    await wrapper.get('[data-test="manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(concurrency()).toBe(3)
+    // Simulate a response already queued before the HTTP cancellation took effect.
+    finish(status === 304
+      ? { notModified: true, etag: 'old', data: null }
+      : { notModified: false, etag: 'late', data: page(1) })
+    await flushPromises()
+    expect(concurrency()).toBe(3)
+    expect(batchTraffic).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(listWithEtag.mock.calls[2][3].etag).toBeNull()
+    expect(concurrency()).toBe(0)
+  })
+
+  it('keeps the new page when an old automatic refresh finishes late', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] })
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    let finish!: (response: unknown) => void
+    listWithEtag.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(6000)
+    listAccounts.mockResolvedValueOnce({ items: [{ ...rows[0], id: 9 }], total: 4, pages: 2 })
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    finish({ notModified: false, etag: 'page-one', data: { items: rows, total: 4, pages: 2 } })
+    await flushPromises()
+    expect(wrapper.findAll('[data-account-id]').map(row => row.attributes('data-account-id'))).toEqual(['9'])
+    expect(batchTraffic).toHaveBeenLastCalledWith([9], expect.any(AbortSignal))
+  })
+})
 
 describe('account traffic and active capacity sorting', () => {
   it.each(['traffic', 'capacity'])('sorts %s on the server, resets the page, and keeps filters', async (key) => {

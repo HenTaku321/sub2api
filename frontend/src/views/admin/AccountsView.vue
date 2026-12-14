@@ -793,7 +793,7 @@ const autoRefreshEnabled = ref(false)
 const autoRefreshIntervalSeconds = ref<(typeof autoRefreshIntervals)[number]>(30)
 const autoRefreshCountdown = ref(0)
 const autoRefreshETag = ref<string | null>(null)
-const autoRefreshFetching = ref(false)
+let autoRefreshController: AbortController | null = null
 const AUTO_REFRESH_SILENT_WINDOW_MS = 15000
 const autoRefreshSilentUntil = ref(0)
 const hasPendingListSync = ref(false)
@@ -1272,7 +1272,14 @@ useSwipeSelect(accountTableRef, {
   batchUpdate
 }, swipeVirtualContext)
 
+const cancelAutoRefreshRequest = () => {
+  autoRefreshController?.abort()
+  autoRefreshController = null
+}
+
 const resetAutoRefreshCache = () => {
+  // A full load owns both the rows and their ETag, even if an old 304 arrives later.
+  cancelAutoRefreshRequest()
   autoRefreshETag.value = null
   upstreamBillingRateETag.value = null
 }
@@ -1533,6 +1540,7 @@ const isAnyModalOpen = computed(() => {
 })
 
 const enterAutoRefreshSilentWindow = () => {
+  resetAutoRefreshCache()
   autoRefreshSilentUntil.value = Date.now() + AUTO_REFRESH_SILENT_WINDOW_MS
   autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
 }
@@ -1596,9 +1604,10 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
 }
 
 const refreshAccountsIncrementally = async () => {
-  if (autoRefreshFetching.value) return
+  cancelAutoRefreshRequest()
+  const controller = new AbortController()
+  autoRefreshController = controller
   syncAccountListDerivedParams()
-  autoRefreshFetching.value = true
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
@@ -1614,9 +1623,9 @@ const refreshAccountsIncrementally = async () => {
         sort_order?: AccountSortOrder
 
       },
-      { etag: autoRefreshETag.value }
+      { etag: autoRefreshETag.value, signal: controller.signal }
     )
-
+    if (controller.signal.aborted) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -1630,9 +1639,9 @@ const refreshAccountsIncrementally = async () => {
 
     await refreshTodayStatsBatch()
   } catch (error) {
-    console.error('Auto refresh failed:', error)
+    if (!controller.signal.aborted) console.error('Auto refresh failed:', error)
   } finally {
-    autoRefreshFetching.value = false
+    if (autoRefreshController === controller) autoRefreshController = null
   }
 }
 
@@ -1710,7 +1719,7 @@ const { pause: pauseAutoRefresh, resume: resumeAutoRefresh } = useIntervalFn(
   async () => {
     if (!autoRefreshEnabled.value) return
     if (document.hidden) return
-    if (loading.value || autoRefreshFetching.value) return
+    if (loading.value || pendingTodayStatsRefresh.value || autoRefreshController) return
     if (isAnyModalOpen.value) return
     if (menu.show || showAccountToolsDropdown.value || showAutoRefreshDropdown.value) return
     if (inAutoRefreshSilentWindow()) {
@@ -2745,6 +2754,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  cancelAutoRefreshRequest()
   accountTrafficController?.abort()
   accountTrafficRequest++
   upstreamBillingRateAbortController?.abort()
