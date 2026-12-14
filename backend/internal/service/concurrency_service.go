@@ -61,6 +61,18 @@ type APIKeyConcurrencyCache interface {
 	GetAPIKeyConcurrencyBatch(ctx context.Context, apiKeyIDs []int64) (map[int64]int, error)
 }
 
+// AccountWaitQueueCache tracks individual waiters across gateway instances.
+// Granting a slot must atomically remove its ticket from the queue.
+type AccountWaitQueueCache interface {
+	EnqueueAccountWait(ctx context.Context, accountID int64, maxWait int, ticket string) (bool, error)
+	AcquireQueuedAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, ticket string) (bool, error)
+	CancelAccountWait(ctx context.Context, accountID int64, ticket string) error
+	ClearAccountWaitQueue(ctx context.Context, accountID int64) (int, error)
+	GetAccountWaitingCountBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error)
+}
+
+var ErrAccountWaitQueueCleared = errors.New("account wait queue cleared")
+
 // OpenAIWSIngressLeaseCache owns the short-lived distributed lease used to
 // bound live client WebSocket sessions. It is deliberately independent of the
 // request-slot namespace: idle ingress connections do not occupy turn slots.
@@ -355,7 +367,10 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	if err != nil {
 		return nil, err
 	}
+	return s.accountSlotResult(accountID, requestID, acquired), nil
+}
 
+func (s *ConcurrencyService) accountSlotResult(accountID int64, requestID string, acquired bool) *AcquireResult {
 	if acquired {
 		return &AcquireResult{
 			Acquired: true,
@@ -366,13 +381,10 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 					logger.LegacyPrintf("service.concurrency", "Warning: failed to release account slot for %d (req=%s): %v", accountID, requestID, err)
 				}
 			},
-		}, nil
+		}
 	}
 
-	return &AcquireResult{
-		Acquired:    false,
-		ReleaseFunc: nil,
-	}, nil
+	return &AcquireResult{}
 }
 
 // AcquireUserSlot attempts to acquire a concurrency slot for a user.
@@ -521,6 +533,82 @@ func (s *ConcurrencyService) DecrementWaitCount(ctx context.Context, userID int6
 	if err := s.cache.DecrementWaitCount(bgCtx, userID); err != nil {
 		logger.LegacyPrintf("service.concurrency", "Warning: decrement wait count failed for user %d: %v", userID, err)
 	}
+}
+
+// AccountWait belongs to a single request. The same ID becomes the concurrency
+// slot on admission, so a concurrent clear can never revoke a granted slot.
+type AccountWait struct {
+	service   *ConcurrencyService
+	queue     AccountWaitQueueCache
+	accountID int64
+	ticket    string
+	done      bool
+}
+
+// BeginAccountWait returns nil without an error when the queue is full.
+func (s *ConcurrencyService) BeginAccountWait(ctx context.Context, accountID int64, maxWait int) (*AccountWait, error) {
+	queue, _ := s.cache.(AccountWaitQueueCache)
+	w := &AccountWait{service: s, queue: queue, accountID: accountID, ticket: generateRequestID()}
+	var ok bool
+	var err error
+	if queue != nil {
+		ok, err = queue.EnqueueAccountWait(ctx, accountID, maxWait, w.ticket)
+		if err != nil {
+			// A lost reply can leave a registered ticket behind.
+			w.Close()
+			return nil, err
+		}
+	} else {
+		ok, err = s.IncrementAccountWaitCount(ctx, accountID, maxWait)
+	}
+	if err != nil || !ok {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *AccountWait) TryAcquire(ctx context.Context, maxConcurrency int) (*AcquireResult, error) {
+	if w.queue == nil {
+		return w.service.AcquireAccountSlot(ctx, w.accountID, maxConcurrency)
+	}
+	acquired, err := w.queue.AcquireQueuedAccountSlot(ctx, w.accountID, maxConcurrency, w.ticket)
+	if err != nil {
+		w.done = errors.Is(err, ErrAccountWaitQueueCleared)
+		return nil, err
+	}
+	w.done = acquired
+	return w.service.accountSlotResult(w.accountID, w.ticket, acquired), nil
+}
+
+// Close removes only this ticket on timeout, disconnect or failure.
+func (w *AccountWait) Close() {
+	if w.done {
+		return
+	}
+	w.done = true
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if w.queue == nil {
+		w.service.DecrementAccountWaitCount(ctx, w.accountID)
+	} else if err := w.queue.CancelAccountWait(ctx, w.accountID, w.ticket); err != nil {
+		logger.LegacyPrintf("service.concurrency", "Failed to remove waiter for account %d: %v", w.accountID, err)
+	}
+}
+
+func (s *ConcurrencyService) ClearAccountWaitQueue(ctx context.Context, accountID int64) (int, error) {
+	queue, ok := s.cache.(AccountWaitQueueCache)
+	if !ok {
+		return 0, errors.New("account wait queue is unavailable")
+	}
+	return queue.ClearAccountWaitQueue(ctx, accountID)
+}
+
+func (s *ConcurrencyService) GetAccountWaitingCountBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {
+	queue, ok := s.cache.(AccountWaitQueueCache)
+	if !ok || len(accountIDs) == 0 {
+		return nil, nil
+	}
+	return queue.GetAccountWaitingCountBatch(ctx, accountIDs)
 }
 
 // IncrementAccountWaitCount increments the wait queue counter for an account.

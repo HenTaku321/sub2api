@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -41,7 +42,8 @@ const (
 	// 等待队列计数器格式: concurrency:wait:{userID}
 	waitQueueKeyPrefix = "concurrency:wait:"
 	// 账号级等待队列计数器格式: wait:account:{accountID}
-	accountWaitKeyPrefix = "wait:account:"
+	accountWaitKeyPrefix        = "wait:account:"
+	accountWaitTicketsKeyPrefix = "wait:tickets:account:"
 
 	// 默认槽位过期时间（分钟），可通过配置覆盖
 	defaultSlotTTLMinutes = 15
@@ -64,6 +66,7 @@ var (
 	// acquireScript 使用有序集合计数并在未达上限时添加槽位
 	// 使用 Redis TIME 命令获取服务器时间，避免多实例时钟不同步问题
 	// KEYS[1] = 普通槽位键，KEYS[2] = 对应 Live 槽位键
+	// 仅排队抢槽时传 KEYS[3] 等待票据集合、KEYS[4] 等待计数。
 	// ARGV[1] = maxConcurrency
 	// ARGV[2] = TTL（秒）
 	// ARGV[3] = requestID
@@ -94,10 +97,20 @@ var (
 			redis.call('EXPIRE', key, ttl)
 			return {1, now}
 		end
+		-- 与管理员清空操作串行化。已获槽的重试走上面的幂等分支。
+		if KEYS[3] and not redis.call('ZSCORE', KEYS[3], requestID) then
+			return {-1, now}
+		end
 
 		-- 检查是否达到并发上限
 		local count = redis.call('ZCARD', key) + redis.call('ZCARD', liveKey)
 		if count < maxConcurrency then
+			if KEYS[3] then
+				redis.call('ZREM', KEYS[3], requestID)
+				if tonumber(redis.call('GET', KEYS[4]) or 0) > 0 then
+					redis.call('DECR', KEYS[4])
+				end
+			end
 			redis.call('ZADD', key, now, requestID)
 			redis.call('EXPIRE', key, ttl)
 			return {1, now}
@@ -274,30 +287,55 @@ var (
 		return {1, now}
 	`)
 
-	// incrementAccountWaitScript - account-level wait queue count (refresh TTL on each increment)
-	// 返回值同 incrementWaitScript：{是否成功, Redis 当前秒}。
-	incrementAccountWaitScript = redis.NewScript(`
-		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
-		-- replicates correctly. No-op on Redis 5.0+ (effects replication is default).
+	// Preserve the numeric load key used by scheduling. Only ticket owners
+	// may decrement it. A crashed waiter ages out even under continuous load.
+	enqueueAccountWaitScript = redis.NewScript(`
 		redis.replicate_commands()
-		local current = redis.call('GET', KEYS[1])
-		if current == false then
-			current = 0
-		else
-			current = tonumber(current)
-		end
 		local now = tonumber(redis.call('TIME')[1])
-
-		if current >= tonumber(ARGV[1]) then
+		local ttl = tonumber(ARGV[2])
+		local expired = redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now - ttl)
+		local current = tonumber(redis.call('GET', KEYS[1]) or 0)
+		if expired > 0 and current > 0 then
+			current = redis.call('DECRBY', KEYS[1], math.min(expired, current))
+		end
+		if redis.call('ZSCORE', KEYS[2], ARGV[3]) then return {1, now} end
+		if tonumber(ARGV[1]) > 0 and current >= tonumber(ARGV[1]) then
 			return {0, now}
 		end
-
+		redis.call('ZADD', KEYS[2], now, ARGV[3])
+		redis.call('EXPIRE', KEYS[2], ttl)
 		redis.call('INCR', KEYS[1])
-
-		-- Refresh TTL so long-running traffic doesn't expire active queue counters.
-		redis.call('EXPIRE', KEYS[1], ARGV[2])
-
+		redis.call('EXPIRE', KEYS[1], ttl)
 		return {1, now}
+	`)
+
+	// A late timeout after a clear must not decrement the next queue.
+	removeAccountWaitScript = redis.NewScript(`
+		local removed
+		if ARGV[1] == 'clear' then
+			removed = redis.call('ZCARD', KEYS[2])
+			redis.call('DEL', KEYS[2])
+		else
+			removed = redis.call('ZREM', KEYS[2], ARGV[2])
+		end
+		if removed > 0 then
+			local current = tonumber(redis.call('GET', KEYS[1]) or 0)
+			if current > 0 then redis.call('DECRBY', KEYS[1], math.min(removed, current)) end
+		end
+		return removed
+	`)
+
+	// 启动时清理旧版计数，保留其他实例尚未超时的排队请求，不延长票据寿命。
+	startupSyncAccountWaitScript = redis.NewScript(`
+		redis.replicate_commands()
+		local ttl = redis.call('PTTL', KEYS[2])
+		local count = redis.call('ZCARD', KEYS[2])
+		if ttl > 0 and count > 0 then
+			redis.call('SET', KEYS[1], count, 'PX', ttl)
+			return count
+		end
+		redis.call('DEL', KEYS[1], KEYS[2])
+		return 0
 	`)
 
 	// decrementWaitScript - same as before
@@ -412,6 +450,10 @@ func waitQueueKey(userID int64) string {
 
 func accountWaitKey(accountID int64) string {
 	return fmt.Sprintf("%s%d", accountWaitKeyPrefix, accountID)
+}
+
+func accountWaitTicketsKey(accountID int64) string {
+	return accountWaitTicketsKeyPrefix + strconv.FormatInt(accountID, 10)
 }
 
 // redisUnixSeconds 统一使用 Redis 服务器时间，避免多实例本地时钟漂移导致索引提前/延后过期。
@@ -629,11 +671,25 @@ func runScriptInt64Pair(ctx context.Context, rdb *redis.Client, script *redis.Sc
 // Account slot operations
 
 func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
-	key := accountSlotKey(accountID)
+	return c.acquireAccountSlot(ctx, accountID, maxConcurrency, requestID, false)
+}
+
+func (c *concurrencyCache) AcquireQueuedAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, ticket string) (bool, error) {
+	return c.acquireAccountSlot(ctx, accountID, maxConcurrency, ticket, true)
+}
+
+func (c *concurrencyCache) acquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string, queued bool) (bool, error) {
+	keys := []string{accountSlotKey(accountID), liveAccountSlotKey(accountID)}
+	if queued {
+		keys = append(keys, accountWaitTicketsKey(accountID), accountWaitKey(accountID))
+	}
 	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{key, liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID)
+	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, keys, maxConcurrency, c.slotTTLSeconds, requestID)
 	if err != nil {
 		return false, err
+	}
+	if result == -1 {
+		return false, service.ErrAccountWaitQueueCleared
 	}
 	if result == 1 {
 		// 成功占槽后标记活跃账号，后台清理即可从索引定位候选账号。
@@ -911,9 +967,56 @@ func (c *concurrencyCache) DecrementWaitCount(ctx context.Context, userID int64)
 
 // Account wait queue operations
 
+var _ service.AccountWaitQueueCache = (*concurrencyCache)(nil)
+
+func (c *concurrencyCache) EnqueueAccountWait(ctx context.Context, accountID int64, maxWait int, ticket string) (bool, error) {
+	// Allow for whole-second timestamps and the delay before the handler's timeout starts.
+	ttl := c.waitQueueTTLSeconds + 5
+	keys := []string{accountWaitKey(accountID), accountWaitTicketsKey(accountID)}
+	result, now, err := runScriptInt64Pair(ctx, c.rdb, enqueueAccountWaitScript, keys, maxWait, ttl, ticket)
+	if err == nil && result == 1 {
+		c.touchActiveIndexAt(ctx, accountActiveIndexKey, accountID, now+int64(ttl))
+	}
+	return result == 1, err
+}
+
+func (c *concurrencyCache) CancelAccountWait(ctx context.Context, accountID int64, ticket string) error {
+	_, err := c.removeAccountWait(ctx, accountID, "cancel", ticket)
+	return err
+}
+
+func (c *concurrencyCache) ClearAccountWaitQueue(ctx context.Context, accountID int64) (int, error) {
+	return c.removeAccountWait(ctx, accountID, "clear", "")
+}
+
+func (c *concurrencyCache) removeAccountWait(ctx context.Context, accountID int64, action, ticket string) (int, error) {
+	keys := []string{accountWaitKey(accountID), accountWaitTicketsKey(accountID)}
+	removed, err := removeAccountWaitScript.Run(ctx, c.rdb, keys, action, ticket).Int()
+	if err == nil && removed > 0 {
+		c.refreshAccountActiveIndex(ctx, accountID)
+	}
+	return removed, err
+}
+
+func (c *concurrencyCache) GetAccountWaitingCountBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {
+	pipe := c.rdb.Pipeline()
+	counts := make(map[int64]*redis.IntCmd, len(accountIDs))
+	for _, id := range accountIDs {
+		counts[id] = pipe.ZCard(ctx, accountWaitTicketsKey(id))
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	result := make(map[int64]int, len(accountIDs))
+	for id, count := range counts {
+		result[id] = int(count.Val())
+	}
+	return result, nil
+}
+
 func (c *concurrencyCache) IncrementAccountWaitCount(ctx context.Context, accountID int64, maxWait int) (bool, error) {
 	key := accountWaitKey(accountID)
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, incrementAccountWaitScript, []string{key}, maxWait, c.waitQueueTTLSeconds)
+	result, now, err := runScriptInt64Pair(ctx, c.rdb, incrementWaitScript, []string{key}, maxWait, c.waitQueueTTLSeconds)
 	if err != nil {
 		return false, err
 	}
@@ -1190,8 +1293,18 @@ func (c *concurrencyCache) sweepLegacyWaitKeysOnce(ctx context.Context) error {
 				return fmt.Errorf("scan legacy wait keys %s: %w", pattern, err)
 			}
 			if len(keys) > 0 {
-				if err := c.rdb.Del(ctx, keys...).Err(); err != nil {
-					return fmt.Errorf("delete legacy wait keys: %w", err)
+				if pattern == accountWaitKeyPrefix+"*" {
+					pipe := c.rdb.Pipeline()
+					for _, key := range keys {
+						tickets := accountWaitTicketsKeyPrefix + strings.TrimPrefix(key, accountWaitKeyPrefix)
+						startupSyncAccountWaitScript.Eval(ctx, pipe, []string{key, tickets})
+					}
+					_, err = pipe.Exec(ctx)
+				} else {
+					err = c.rdb.Del(ctx, keys...).Err()
+				}
+				if err != nil {
+					return fmt.Errorf("clean legacy wait keys: %w", err)
 				}
 			}
 			cursor = next
@@ -1217,8 +1330,7 @@ func (c *concurrencyCache) allIndexMembers(ctx context.Context, indexKey string)
 }
 
 // cleanupStaleProcessSlotsForIndex 逐个处理索引中的账号/用户。
-// Lua 脚本一次只碰一个槽位 key，兼容 Redis Cluster，随后删除重启后已失效的等待计数；
-// 索引 member 的去留由脚本返回的剩余槽位数决定，最后批量写回。
+// 根据剩余槽位和仍有效的排队票据决定是否保留索引 member，最后批量写回。
 func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
 	ctx context.Context,
 	spec slotIndexSpec,
@@ -1239,13 +1351,18 @@ func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
 		if err != nil {
 			return fmt.Errorf("cleanup stale process slots %s: %w", spec.slotKey(id), err)
 		}
-		// 等待计数属于已死进程，直接删除；剩余槽位（当前进程前缀）决定索引 member 去留。
-		if err := c.rdb.Del(ctx, spec.waitKey(id)).Err(); err != nil {
-			return fmt.Errorf("delete stale wait key %s: %w", spec.waitKey(id), err)
+		waiting := 0
+		if spec.indexKey == accountActiveIndexKey {
+			waiting, err = startupSyncAccountWaitScript.Run(ctx, c.rdb, []string{spec.waitKey(id), accountWaitTicketsKey(id)}).Int()
+		} else {
+			err = c.rdb.Del(ctx, spec.waitKey(id)).Err()
 		}
-		if remaining > 0 {
+		if err != nil {
+			return fmt.Errorf("clean stale wait key %s: %w", spec.waitKey(id), err)
+		}
+		if remaining > 0 || waiting > 0 {
 			refreshed = append(refreshed, redis.Z{
-				Score:  float64(now + int64(c.slotTTLSeconds)),
+				Score:  float64(now + int64(c.activeIndexTTL(int(remaining), waiting))),
 				Member: member,
 			})
 		} else {

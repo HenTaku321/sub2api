@@ -256,6 +256,15 @@ export default {
       subscriptionExpires: '到期',
       // 容量状态提示
       capacity: {
+        queue: {
+          waiting: '排队 {count}',
+          action: '清空「{name}」的等待队列，当前排队 {count} 个请求',
+          clear: '清空等待队列',
+          confirm: '确认清空「{name}」的等待队列？列表上次刷新时有 {count} 个请求排队。确认时仍在排队的请求将收到重试提示，正在执行的请求不受影响。',
+          success: '已取消 {count} 个排队请求',
+          empty: '等待队列已为空',
+          failed: '清空等待队列失败'
+        },
         windowCost: {
           blocked: '5h窗口费用超限，账号暂停调度',
           stickyOnly: '5h窗口费用达阈值，仅允许粘性会话',

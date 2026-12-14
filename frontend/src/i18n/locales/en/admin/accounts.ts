@@ -412,6 +412,15 @@ export default {
       subscriptionExpires: 'Expires',
       // Capacity status tooltips
       capacity: {
+        queue: {
+          waiting: 'Queued {count}',
+          action: 'Clear the wait queue for {name} ({count} queued)',
+          clear: 'Clear wait queue',
+          confirm: 'Clear the wait queue for {name}? There were {count} queued requests at the last refresh. Requests still waiting when you confirm will receive a retry message. Running requests will continue.',
+          success: 'Canceled {count} queued requests',
+          empty: 'The wait queue is already empty',
+          failed: 'Failed to clear the wait queue'
+        },
         windowCost: {
           blocked: '5h window cost exceeded, account scheduling paused',
           stickyOnly: '5h window cost at threshold, only sticky sessions allowed',

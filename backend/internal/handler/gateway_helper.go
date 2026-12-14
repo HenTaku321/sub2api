@@ -210,16 +210,6 @@ func (h *ConcurrencyHelper) DecrementWaitCount(ctx context.Context, userID int64
 	h.concurrencyService.DecrementWaitCount(ctx, userID)
 }
 
-// IncrementAccountWaitCount increments the wait count for an account
-func (h *ConcurrencyHelper) IncrementAccountWaitCount(ctx context.Context, accountID int64, maxWait int) (bool, error) {
-	return h.concurrencyService.IncrementAccountWaitCount(ctx, accountID, maxWait)
-}
-
-// DecrementAccountWaitCount decrements the wait count for an account
-func (h *ConcurrencyHelper) DecrementAccountWaitCount(ctx context.Context, accountID int64) {
-	h.concurrencyService.DecrementAccountWaitCount(ctx, accountID)
-}
-
 // TryAcquireUserSlot 尝试立即获取用户并发槽位。
 // 返回值: (releaseFunc, acquired, error)
 func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int) (func(), bool, error) {
@@ -423,14 +413,39 @@ func (h *ConcurrencyHelper) waitForSlotWithPing(c *gin.Context, slotType string,
 
 // waitForSlotWithPingTimeout waits for a concurrency slot with a custom timeout.
 func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (func(), error) {
+	return h.waitForSlot(c, slotType, id, maxConcurrency, timeout, isStream, streamStarted, tryImmediate, 0)
+}
+
+// AcquireAccountSlotWithWaitPlan keeps registration, polling and cleanup together
+// for every HTTP entry point, including those that stream heartbeats.
+func (h *ConcurrencyHelper) AcquireAccountSlotWithWaitPlan(c *gin.Context, accountID int64, plan *service.AccountWaitPlan, isStream bool, streamStarted *bool) (func(), error) {
+	return h.waitForSlot(c, "account", accountID, plan.MaxConcurrency, plan.Timeout, isStream, streamStarted, true, plan.MaxWaiting)
+}
+
+func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool, maxWaiting int) (func(), error) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
-	acquireSlot := func() (*service.AcquireResult, error) {
-		if slotType == "user" {
-			return h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
+	var waiter *service.AccountWait
+	if slotType == "account" {
+		if maxConcurrency <= 0 {
+			return func() {}, nil
 		}
-		return h.concurrencyService.AcquireAccountSlot(ctx, id, maxConcurrency)
+		var err error
+		waiter, err = h.concurrencyService.BeginAccountWait(ctx, id, maxWaiting)
+		if err != nil {
+			return nil, err
+		}
+		if waiter == nil {
+			return nil, &WaitQueueFullError{SlotType: slotType}
+		}
+		defer waiter.Close()
+	}
+	acquireSlot := func() (*service.AcquireResult, error) {
+		if waiter != nil {
+			return waiter.TryAcquire(ctx, maxConcurrency)
+		}
+		return h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
 	}
 
 	if tryImmediate {

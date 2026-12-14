@@ -7,6 +7,20 @@
       </svg>
     </CapacityBadge>
 
+    <button
+      v-if="waitingCount > 0"
+      type="button"
+      data-test="clear-account-wait-queue"
+      class="inline-flex items-center justify-between gap-1 whitespace-nowrap rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-red-100 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50 dark:bg-amber-900/30 dark:text-amber-300 dark:hover:bg-red-900/40 dark:hover:text-red-300"
+      :disabled="clearing"
+      :title="t('admin.accounts.capacity.queue.clear')"
+      :aria-label="t('admin.accounts.capacity.queue.action', { name: account.name, count: waitingCount })"
+      @click.stop="emit('clear-queue')"
+    >
+      {{ t('admin.accounts.capacity.queue.waiting', { count: waitingCount }) }}
+      <Icon :name="clearing ? 'refresh' : 'x'" size="xs" :class="{ 'animate-spin': clearing }" aria-hidden="true" />
+    </button>
+
     <!-- 5h窗口费用限制 -->
     <CapacityBadge v-if="showWindowCost" :color-class="windowCostClass" :tooltip="windowCostTooltip" :current="'$' + formatCost(currentWindowCost)" :max="'$' + formatCost(account.window_cost_limit)">
       <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -42,15 +56,19 @@ import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import CapacityBadge from '@/components/account/CapacityBadge.vue'
 import QuotaBadge from '@/components/account/QuotaBadge.vue'
+import Icon from '@/components/icons/Icon.vue'
 
 const props = defineProps<{
   account: Account
+  clearing?: boolean
 }>()
+const emit = defineEmits<{ (e: 'clear-queue'): void }>()
 
 const { t } = useI18n()
 
 // ====== 并发 ======
 const currentConcurrency = computed(() => props.account.current_concurrency || 0)
+const waitingCount = computed(() => props.account.waiting_count ?? 0)
 
 const concurrencyClass = computed(() => {
   const current = currentConcurrency.value

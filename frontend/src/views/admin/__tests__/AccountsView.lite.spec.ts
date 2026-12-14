@@ -4,10 +4,12 @@ import { defineComponent } from 'vue'
 
 import AccountsView from '../AccountsView.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 
 const {
   listAccounts,
   listWithEtag,
+  clearWaitQueue,
   getById,
   getBatchTodayStats,
   getBatchUsage,
@@ -22,6 +24,7 @@ const {
 } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
+  clearWaitQueue: vi.fn(),
   getById: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getBatchUsage: vi.fn(),
@@ -41,6 +44,7 @@ vi.mock('@/api/admin', () => ({
       list: listAccounts,
       getById,
       listWithEtag,
+      clearWaitQueue,
       getBatchTodayStats,
       getBatchUsage,
       getUpstreamBillingProbeSettings,
@@ -55,6 +59,10 @@ vi.mock('@/api/admin', () => ({
     proxies: { getAllWithCount: getAllProxies },
     groups: { getAll: getAllGroups }
   }
+}))
+
+vi.mock('@/api/admin/traffic', () => ({
+  trafficAPI: { accounts: vi.fn().mockResolvedValue({ accounts: {} }) }
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -77,6 +85,7 @@ const DataTableStub = defineComponent({
       <template v-if="!loading"><div v-for="row in data" :key="row.id" :data-account-name="row.name">
         <slot name="cell-name" :row="row" :value="row.name" />
         <slot name="cell-groups" :row="row" />
+        <slot name="cell-capacity" :row="row" />
         <slot name="cell-usage" :row="row" />
         <slot name="cell-actions" :row="row" />
       </div></template>
@@ -131,7 +140,6 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
         EditAccountModal: EditAccountModalStub,
         BulkEditAccountModal: true,
         PlatformTypeBadge: true,
-        AccountCapacityCell: true,
         AccountStatusIndicator: true,
         AccountTodayStatsCell: true,
         AccountGroupsCell: AccountGroupsCellStub,
@@ -172,6 +180,7 @@ describe('admin AccountsView lite account list', () => {
     localStorage.clear()
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
+    clearWaitQueue.mockReset()
     getById.mockReset().mockResolvedValue(fullAccount)
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
@@ -413,6 +422,70 @@ describe('admin AccountsView lite account list', () => {
     wrapper.getComponent(DataTableStub).element.dispatchEvent(new Event('scroll'))
     await flushPromises()
     expect(wrapper.findComponent(AccountActionMenu).props('show')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('confirms clearing one queue and refreshes even when only the queue depth changes', async () => {
+    const row = { ...listRow, current_concurrency: 2, waiting_count: 3 }
+    listAccounts.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    clearWaitQueue.mockResolvedValue({ cleared: 2 })
+    listWithEtag.mockResolvedValue({ notModified: false, etag: 'empty', data: { items: [{ ...row, waiting_count: 0 }], total: 1, pages: 1 } })
+    const wrapper = mountView()
+    await flushPromises()
+    const button = '[data-test="clear-account-wait-queue"]'
+    const dialog = () => wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.clear')!
+    await wrapper.get(button).trigger('click')
+    expect(dialog().props('show')).toBe(true)
+    dialog().vm.$emit('cancel')
+    await flushPromises()
+    expect(clearWaitQueue).not.toHaveBeenCalled()
+    await wrapper.get(button).trigger('click')
+    dialog().vm.$emit('confirm')
+    await flushPromises()
+    expect(clearWaitQueue).toHaveBeenCalledTimes(1)
+    expect(clearWaitQueue).toHaveBeenCalledWith(row.id)
+    expect(wrapper.find(button).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the queue action available after a failed clear', async () => {
+    listAccounts.mockResolvedValue({ items: [{ ...listRow, waiting_count: 2 }], total: 1, pages: 1 })
+    clearWaitQueue.mockRejectedValue(new Error('offline'))
+    const wrapper = mountView()
+    await flushPromises()
+    const button = '[data-test="clear-account-wait-queue"]'
+    await wrapper.get(button).trigger('click')
+    const dialog = wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.clear')!
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.capacity.queue.failed')
+    expect(wrapper.get(button).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('ignores an older auto-refresh response arriving after the queue was cleared', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    const row = { ...listRow, waiting_count: 2 }
+    listAccounts.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    let finish!: (value: unknown) => void
+    listWithEtag.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'empty', data: { items: [{ ...row, waiting_count: 0 }], total: 1, pages: 1 } })
+    clearWaitQueue.mockResolvedValue({ cleared: 2 })
+    const wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(listWithEtag).toHaveBeenCalledTimes(1)
+    const button = '[data-test="clear-account-wait-queue"]'
+    await wrapper.get(button).trigger('click')
+    const dialog = wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.clear')!
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(listWithEtag).toHaveBeenCalledTimes(2)
+    finish({ notModified: false, etag: 'stale', data: { items: [{ ...row, waiting_count: 3 }], total: 1, pages: 1 } })
+    await flushPromises()
+    expect(wrapper.find(button).exists()).toBe(false)
     wrapper.unmount()
   })
 

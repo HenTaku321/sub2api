@@ -5,16 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const statusClientClosedRequest = 499
 
 const (
 	gatewayQueueFullCode        = "gateway_queue_full"
+	gatewayQueueClearedCode     = "gateway_queue_cleared"
 	gatewayConcurrencyLimitCode = "gateway_concurrency_limit"
 )
 
 func concurrencyErrorResponse(err error, slotType string) (int, string, string, string) {
+	if errors.Is(err, service.ErrAccountWaitQueueCleared) {
+		return http.StatusTooManyRequests, "rate_limit_error", gatewayQueueClearedCode,
+			"Request removed from the wait queue, please retry later"
+	}
+
 	var waitQueueFullErr *WaitQueueFullError
 	if errors.As(err, &waitQueueFullErr) {
 		return http.StatusTooManyRequests, "rate_limit_error", gatewayQueueFullCode,

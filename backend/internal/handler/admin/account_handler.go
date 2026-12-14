@@ -204,6 +204,7 @@ type AccountWithConcurrency struct {
 	*dto.Account
 	simpleMode         bool                         `json:"-"`
 	CurrentConcurrency int                          `json:"current_concurrency"`
+	WaitingCount       int                          `json:"waiting_count"`
 	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
 	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
@@ -218,6 +219,7 @@ type AccountWithConcurrency struct {
 type AccountListItemWithConcurrency struct {
 	*dto.AccountListItem
 	CurrentConcurrency int                          `json:"current_concurrency"`
+	WaitingCount       int                          `json:"waiting_count"`
 	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
 	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
 	CurrentWindowCost  *float64                     `json:"current_window_cost,omitempty"`
@@ -381,6 +383,9 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 	if h.concurrencyService != nil {
 		if counts, err := h.concurrencyService.GetAccountConcurrencyBatch(ctx, []int64{account.ID}); err == nil {
 			item.CurrentConcurrency = counts[account.ID]
+		}
+		if counts, err := h.concurrencyService.GetAccountWaitingCountBatch(ctx, []int64{account.ID}); err == nil {
+			item.WaitingCount = counts[account.ID]
 		}
 	}
 
@@ -730,6 +735,11 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
+	var waitingCounts map[int64]int
+	if h.concurrencyService != nil {
+		waitingCounts, _ = h.concurrencyService.GetAccountWaitingCountBatch(c.Request.Context(), accountIDs)
+	}
+
 	// 识别需要查询窗口费用、会话数（仅 Anthropic OAuth/SetupToken）和 RPM（所有账号）的账号
 	windowCostAccountIDs := make([]int64, 0)
 	sessionLimitAccountIDs := make([]int64, 0)
@@ -810,6 +820,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			Account:            accountResponse,
 			simpleMode:         h.isSimpleMode(),
 			CurrentConcurrency: concurrencyCounts[acc.ID],
+			WaitingCount:       waitingCounts[acc.ID],
 			SchedulerScore:     schedulerScores[acc.ID],
 			SchedulerScores:    schedulerGroupScores[acc.ID],
 		}
@@ -847,6 +858,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			compact[i] = AccountListItemWithConcurrency{
 				AccountListItem:    dto.AccountListItemFromAccount(item.Account),
 				CurrentConcurrency: item.CurrentConcurrency,
+				WaitingCount:       item.WaitingCount,
 				SchedulerScore:     item.SchedulerScore,
 				SchedulerScores:    item.SchedulerScores,
 				CurrentWindowCost:  item.CurrentWindowCost,
@@ -2599,6 +2611,33 @@ func (h *AccountHandler) GetUsage(c *gin.Context) {
 	}
 
 	response.Success(c, usage)
+}
+
+// ClearWaitQueue cancels only requests still waiting for this account's slots.
+// POST /api/v1/admin/accounts/:id/clear-wait-queue
+func (h *AccountHandler) ClearWaitQueue(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	ctx := c.Request.Context()
+	if _, err := h.adminService.GetAccount(ctx, accountID); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if h.concurrencyService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account wait queue unavailable")
+		return
+	}
+	cleared, err := h.concurrencyService.ClearAccountWaitQueue(ctx, accountID)
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to clear account wait queue", "account_id", accountID, "error", err)
+		response.Error(c, http.StatusServiceUnavailable, "Failed to clear account wait queue")
+		return
+	}
+	slog.InfoContext(ctx, "Account wait queue cleared", "account_id", accountID, "cleared", cleared)
+	response.Success(c, gin.H{"cleared": cleared})
 }
 
 // ClearRateLimit handles clearing account rate limit status

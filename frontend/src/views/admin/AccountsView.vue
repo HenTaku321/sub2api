@@ -303,7 +303,11 @@
             <span :title="t('traffic.accountSortHint')">{{ column.label }}</span>
           </template>
           <template #cell-capacity="{ row }">
-            <AccountCapacityCell :account="row" />
+            <AccountCapacityCell
+              :account="row"
+              :clearing="clearingQueues.has(row.id)"
+              @clear-queue="queueTarget = row"
+            />
           </template>
           <template #cell-status="{ row }">
             <div class="flex items-center gap-1.5">
@@ -504,6 +508,16 @@
       @updated="handleBulkUpdated"
     />
     <TempUnschedStatusModal :show="showTempUnsched" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
+    <ConfirmDialog
+      v-if="queueTarget"
+      :show="true"
+      :title="t('admin.accounts.capacity.queue.clear')"
+      :message="t('admin.accounts.capacity.queue.confirm', { name: queueTarget.name, count: queueTarget.waiting_count })"
+      :confirm-text="t('admin.accounts.capacity.queue.clear')"
+      danger
+      @confirm="confirmClearWaitQueue"
+      @cancel="queueTarget = null"
+    />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.accounts.deleteAccount')" :message="t('admin.accounts.deleteConfirm', { name: deletingAcc?.name })" :confirm-text="t('common.delete')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
     <ConfirmDialog :show="showCreateShadowDialog" :title="t('admin.accounts.createSparkShadow')" :message="t('admin.accounts.createSparkShadowConfirm', { name: creatingShadowAcc?.name })" @confirm="confirmCreateSparkShadow" @cancel="showCreateShadowDialog = false" />
     <ConfirmDialog :show="showExportDataDialog" :title="t('admin.accounts.dataExport')" :message="t('admin.accounts.dataExportConfirmMessage')" :confirm-text="t('admin.accounts.dataExportConfirm')" :cancel-text="t('common.cancel')" @confirm="handleExportData" @cancel="showExportDataDialog = false">
@@ -636,6 +650,8 @@ const showBulkEdit = ref(false)
 const bulkEditTarget = ref<AccountBulkEditTarget | null>(null)
 const showTempUnsched = ref(false)
 const showDeleteDialog = ref(false)
+const queueTarget = ref<Account | null>(null)
+const clearingQueues = reactive(new Set<number>())
 const showCreateShadowDialog = ref(false)
 const showReAuth = ref(false)
 const showTest = ref(false)
@@ -794,6 +810,7 @@ const autoRefreshIntervalSeconds = ref<(typeof autoRefreshIntervals)[number]>(30
 const autoRefreshCountdown = ref(0)
 const autoRefreshETag = ref<string | null>(null)
 const autoRefreshFetching = ref(false)
+let autoRefreshRequest = 0
 const AUTO_REFRESH_SILENT_WINDOW_MS = 15000
 const autoRefreshSilentUntil = ref(0)
 const hasPendingListSync = ref(false)
@@ -1523,6 +1540,7 @@ const isAnyModalOpen = computed(() => {
     showBulkEdit.value ||
     showTempUnsched.value ||
     showDeleteDialog.value ||
+    queueTarget.value !== null ||
     showReAuth.value ||
     showTest.value ||
     showStats.value ||
@@ -1545,6 +1563,7 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
   return (
     current.updated_at !== next.updated_at ||
     current.current_concurrency !== next.current_concurrency ||
+    current.waiting_count !== next.waiting_count ||
     current.current_window_cost !== next.current_window_cost ||
     current.active_sessions !== next.active_sessions ||
     current.schedulable !== next.schedulable ||
@@ -1596,7 +1615,8 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
 }
 
 const refreshAccountsIncrementally = async () => {
-  if (autoRefreshFetching.value) return
+  // A refresh after clearing a queue supersedes any older snapshot in flight.
+  const request = ++autoRefreshRequest
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
   try {
@@ -1616,7 +1636,7 @@ const refreshAccountsIncrementally = async () => {
       },
       { etag: autoRefreshETag.value }
     )
-
+    if (request !== autoRefreshRequest) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -1632,7 +1652,7 @@ const refreshAccountsIncrementally = async () => {
   } catch (error) {
     console.error('Auto refresh failed:', error)
   } finally {
-    autoRefreshFetching.value = false
+    if (request === autoRefreshRequest) autoRefreshFetching.value = false
   }
 }
 
@@ -2338,6 +2358,7 @@ const accountMatchesCurrentFilters = (account: Account) => {
 const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Account => ({
   ...updatedAccount,
   current_concurrency: updatedAccount.current_concurrency ?? oldAccount.current_concurrency,
+  waiting_count: updatedAccount.waiting_count ?? oldAccount.waiting_count,
   current_window_cost: updatedAccount.current_window_cost ?? oldAccount.current_window_cost,
   active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions
 })
@@ -2560,6 +2581,28 @@ const handleRecoverState = async (a: Account) => {
     appStore.showError(error?.message || t('admin.accounts.recoverStateFailed'))
   }
 }
+
+const confirmClearWaitQueue = async () => {
+  const target = queueTarget.value
+  if (!target || clearingQueues.has(target.id)) return
+  queueTarget.value = null
+  clearingQueues.add(target.id)
+  try {
+    const { cleared } = await adminAPI.accounts.clearWaitQueue(target.id)
+    if (cleared > 0) appStore.showSuccess(t('admin.accounts.capacity.queue.success', { count: cleared }))
+    else appStore.showInfo(t('admin.accounts.capacity.queue.empty'))
+    const row = accounts.value.find(account => account.id === target.id)
+    if (row) row.waiting_count = 0
+    // A new queue can form immediately. Refresh from the server even if auto-refresh is off.
+    autoRefreshETag.value = null
+    await refreshAccountsIncrementally()
+  } catch {
+    appStore.showError(t('admin.accounts.capacity.queue.failed'))
+  } finally {
+    clearingQueues.delete(target.id)
+  }
+}
+
 const handleResetQuota = async (a: Account) => {
   try {
     const updated = await adminAPI.accounts.resetAccountQuota(a.id)
