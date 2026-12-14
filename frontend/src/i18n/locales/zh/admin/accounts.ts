@@ -922,6 +922,23 @@ export default {
         testMode: '测试模式',
         testModeDefault: '常规请求',
         testModeCompact: 'Compact 探测',
+        fingerprint: {
+          title: '模型指纹（Dubias）',
+          warmup: '先进行一轮普通对话，再复用该对话检查缓存',
+          cost: '将向上游发送 {count} 次请求，可能产生费用。',
+          hint: '三次采样在本地评分。概率仅在参考库内有效，缓存统计针对整次请求，均不能单独证明换模。',
+          preliminary: '前置对话',
+          sample: '采样 {index}/3',
+          missing: '未上报',
+          usage: '输入 {input} · 缓存命中 {cached} tokens',
+          numbers: '数字 {parsed}/{expected}',
+          noCandidate: '无单次候选',
+          insufficient: '有效样本 {count}/3，无法给出综合排名。',
+          notModel: '数字序列与参考模型的输出特征差异较大，无法排名。',
+          disagreement: '单次候选分属不同模型家族，建议复测。',
+          ranking: '综合排名 · 最接近 {family} 家族 · 参考库 {date}',
+          interrupted: '指纹测试中断，未收到完整结果。'
+        },
         modelRestrictionDisabledByPassthrough: '自动透传默认忽略模型限制；开启“透传时按账号模型筛选”后，模型限制仅用于筛选候选账号。',
       },
       grok: {

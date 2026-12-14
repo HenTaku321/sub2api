@@ -79,6 +79,16 @@
           :options="openAITestModeOptions"
           :disabled="status === 'connecting'"
         />
+        <div v-if="isFingerprint" class="space-y-1.5 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input v-model="fingerprintWarmup" type="checkbox" :disabled="status === 'connecting'" />
+            {{ t('admin.accounts.openai.fingerprint.warmup') }}
+          </label>
+          <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openai.fingerprint.cost', { count: fingerprintWarmup ? 4 : 3 }) }}
+            {{ t('admin.accounts.openai.fingerprint.hint') }}
+          </p>
+        </div>
       </div>
 
       <div v-if="supportsPromptInput" class="space-y-1.5">
@@ -181,9 +191,9 @@
             <Icon name="play" size="sm" :stroke-width="2" />
             <span>{{ t('admin.accounts.readyToTest') }}</span>
           </div>
-          <div v-else-if="status === 'connecting'" class="flex items-center gap-2 text-yellow-400">
+          <div v-else-if="status === 'connecting'" class="sticky top-0 flex items-center gap-2 bg-gray-900 text-yellow-400 dark:bg-black">
             <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
-            <span>{{ t('admin.accounts.connectingToApi') }}</span>
+            <span>{{ fingerprintProgress || t('admin.accounts.connectingToApi') }}</span>
           </div>
 
           <!-- Output Lines -->
@@ -198,7 +208,7 @@
 
           <!-- Result Status -->
           <div
-            v-if="status === 'success'"
+            v-if="status === 'success' && !isFingerprint"
             class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-green-400"
           >
             <Icon name="check" size="sm" :stroke-width="2" />
@@ -413,7 +423,11 @@ const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
-const testMode = ref<'default' | 'compact'>('default')
+const testMode = ref<'default' | 'compact' | 'fingerprint'>('default')
+const fingerprintWarmup = ref(false)
+const fingerprintProgress = ref('')
+const fingerprintFamilies = new Set<string>()
+let fingerprintResultReceived = false
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -423,10 +437,14 @@ const uploadAudioName = ref('')
 const imageFileInput = ref<HTMLInputElement | null>(null)
 const audioFileInput = ref<HTMLInputElement | null>(null)
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
+const isFingerprint = computed(() => isOpenAIAccount.value && testMode.value === 'fingerprint')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
-  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
+  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
+  ...(supportsOpenAIImageTest.value ? [] : [
+    { value: 'fingerprint', label: t('admin.accounts.openai.fingerprint.title') }
+  ])
 ])
 const grokTestModeOptions = computed(() => [
   { value: 'text', label: t('admin.accounts.grok.testModeText') },
@@ -651,6 +669,7 @@ const promptInputHint = computed(() => {
 })
 
 const testModeSummary = computed(() => {
+  if (isFingerprint.value) return t('admin.accounts.openai.fingerprint.title')
   if (isGrokAccount.value) {
     switch (grokTestMode.value) {
       case 'video':
@@ -675,6 +694,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (status.value === 'connecting') return false
+  if (isFingerprint.value && supportsOpenAIImageTest.value) return false
   if (isGrokAccount.value) {
     if (
       grokTestMode.value === 'search' ||
@@ -739,6 +759,7 @@ watch(
     if (newVal && props.account) {
       testPrompt.value = ''
       testMode.value = 'default'
+      fingerprintWarmup.value = false
       grokTestMode.value = 'text'
       resetState()
       await loadAvailableModels()
@@ -751,6 +772,14 @@ watch(
     }
   }
 )
+
+watch(supportsOpenAIImageTest, (image) => {
+  if (image && isFingerprint.value) testMode.value = 'default'
+})
+
+watch([testMode, selectedModelId, fingerprintWarmup], () => {
+  if (isOpenAIAccount.value && status.value !== 'connecting') resetState()
+})
 
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
@@ -792,6 +821,9 @@ const loadAvailableModels = async () => {
 
 const resetState = () => {
   status.value = 'idle'
+  fingerprintProgress.value = ''
+  fingerprintFamilies.clear()
+  fingerprintResultReceived = false
   outputLines.value = []
   streamingContent.value = ''
   errorMessage.value = ''
@@ -841,13 +873,15 @@ const startTest = async () => {
 
   abortStream()
 
-  abortController = new AbortController()
+  const controller = new AbortController()
+  abortController = controller
 
   try {
     const requestBody: {
       model_id: string
       prompt: string
       mode?: string
+      fingerprint_warmup?: boolean
       image_data_url?: string
       audio_data_url?: string
     } = {
@@ -856,6 +890,7 @@ const startTest = async () => {
     }
     if (isOpenAIAccount.value) {
       requestBody.mode = testMode.value
+      if (isFingerprint.value && fingerprintWarmup.value) requestBody.fingerprint_warmup = true
     }
     if (isGrokAccount.value) {
       // Always send explicit Grok mode. search/tts/stt/realtime are standalone
@@ -889,7 +924,7 @@ const startTest = async () => {
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
       body: JSON.stringify(requestBody),
-      signal: abortController.signal
+      signal: controller.signal
     })
 
     if (!response.ok) {
@@ -906,6 +941,7 @@ const startTest = async () => {
 
     while (true) {
       const { done, value } = await reader.read()
+      if (controller.signal.aborted) return
       if (done) break
 
       buffer += decoder.decode(value, { stream: true })
@@ -926,7 +962,11 @@ const startTest = async () => {
         }
       }
     }
+    if (isFingerprint.value && status.value === 'connecting') {
+      throw new Error(t('admin.accounts.openai.fingerprint.interrupted'))
+    }
   } catch (error: unknown) {
+    if (controller.signal.aborted) return
     if (error instanceof DOMException && error.name === 'AbortError') {
       status.value = 'idle'
       return
@@ -938,8 +978,65 @@ const startTest = async () => {
   }
 }
 
+interface FingerprintSample {
+  sample: number
+  input_tokens: number | null
+  cached_tokens: number | null
+  candidate?: string
+  family?: string
+  parsed?: number
+  expected?: number
+}
+
+interface FingerprintResult {
+  decision: string
+  family: string
+  built_at: string
+  used_outputs: number
+  results: { display_name: string; probability: number | null }[]
+}
+
+const sampleLabel = (index: number) => index === 0
+  ? t('admin.accounts.openai.fingerprint.preliminary')
+  : t('admin.accounts.openai.fingerprint.sample', { index })
+
+const showFingerprintSample = (data: FingerprintSample) => {
+  const missing = t('admin.accounts.openai.fingerprint.missing')
+  const usage = t('admin.accounts.openai.fingerprint.usage', {
+    input: data.input_tokens ?? missing,
+    cached: data.cached_tokens ?? missing
+  })
+  const parts = [sampleLabel(data.sample)]
+  if (data.sample > 0) {
+    if (data.family) fingerprintFamilies.add(data.family)
+    parts.push(data.candidate || t('admin.accounts.openai.fingerprint.noCandidate'))
+    parts.push(t('admin.accounts.openai.fingerprint.numbers', { parsed: data.parsed ?? 0, expected: data.expected }))
+  }
+  addLine([...parts, usage].join(' · '), 'text-gray-300')
+}
+
+const showFingerprintResult = (data: FingerprintResult) => {
+  if (data.decision !== 'scored' || !data.results.length) {
+    addLine(data.decision === 'not_model'
+      ? t('admin.accounts.openai.fingerprint.notModel')
+      : t('admin.accounts.openai.fingerprint.insufficient', { count: data.used_outputs }), 'text-yellow-400')
+    return
+  }
+  if (fingerprintFamilies.size > 1) {
+    addLine(t('admin.accounts.openai.fingerprint.disagreement'), 'text-yellow-400')
+  }
+  addLine(t('admin.accounts.openai.fingerprint.ranking', {
+    family: data.family, date: data.built_at.slice(0, 10)
+  }), 'text-cyan-300')
+  data.results.forEach((candidate, index) => {
+    const probability = candidate.probability == null ? '' : ' · ' + (candidate.probability * 100).toFixed(2) + '%'
+    addLine([index + 1, candidate.display_name + probability].join('. '), index === 0 ? 'text-cyan-200' : 'text-gray-300')
+  })
+}
+
 const handleEvent = (event: {
   type: string
+  data?: FingerprintSample | FingerprintResult
   text?: string
   model?: string
   success?: boolean
@@ -951,6 +1048,10 @@ const handleEvent = (event: {
 }) => {
   switch (event.type) {
     case 'test_start':
+      if (isFingerprint.value) {
+        addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
+        break
+      }
       addLine(t('admin.accounts.connectedToApi'), 'text-green-400')
       if (event.model) {
         addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
@@ -979,7 +1080,23 @@ const handleEvent = (event: {
       addLine(t('admin.accounts.response'), 'text-yellow-400')
       break
 
+    case 'fingerprint_progress':
+      if (event.data && 'sample' in event.data) fingerprintProgress.value = sampleLabel(event.data.sample)
+      break
+
+    case 'fingerprint_sample':
+      if (event.data && 'sample' in event.data) showFingerprintSample(event.data)
+      break
+
+    case 'fingerprint_result':
+      if (event.data && 'decision' in event.data) {
+        showFingerprintResult(event.data)
+        fingerprintResultReceived = true
+      }
+      break
+
     case 'content':
+      if (isFingerprint.value) break
       if (event.text) {
         streamingContent.value += event.text
         scrollToBottom()
@@ -1023,6 +1140,11 @@ const handleEvent = (event: {
       break
 
     case 'test_complete':
+      if (isFingerprint.value && event.success && !fingerprintResultReceived) {
+        status.value = 'error'
+        errorMessage.value = t('admin.accounts.openai.fingerprint.interrupted')
+        break
+      }
       // Move streaming content to output lines
       if (streamingContent.value) {
         addLine(streamingContent.value, 'text-green-300')

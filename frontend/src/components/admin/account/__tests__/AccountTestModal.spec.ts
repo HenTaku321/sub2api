@@ -36,6 +36,9 @@ vi.mock('vue-i18n', async () => {
         if (key === 'admin.accounts.imagePreviewAlt' && params?.index) {
           return `test-image-${params.index}`
         }
+        if (key.startsWith('admin.accounts.openai.fingerprint.') && params) {
+          return [key, ...Object.values(params)].join(' ')
+        }
         return messages[key] || key
       }
     })
@@ -219,5 +222,81 @@ describe('AccountTestModal', () => {
       prompt: '',
       mode: 'compact'
     })
+  })
+
+  it('模型指纹仅在点击开始后发送，显示每轮缓存、候选分歧与综合排名', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4', display_name: 'GPT-5.4' }])
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"test_start","model":"gpt-5.4"}\n',
+      'data: {"type":"fingerprint_progress","data":{"sample":0}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":0,"input_tokens":1440,"cached_tokens":null}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":1,"cached_tokens":0,"input_tokens":1600,"candidate":"DeepSeek V4","family":"DeepSeek"}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":2,"cached_tokens":1408,"input_tokens":1610,"candidate":"GPT-5.4","family":"GPT"}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":3,"candidate":"GPT-5.4","family":"GPT"}}\n',
+      'data: {"type":"fingerprint_result","data":{"decision":"scored","family":"GPT","built_at":"2026-12-11T00:00:00Z",',
+      '"results":[{"display_name":"GPT-5.4","probability":0.84},{"display_name":"GPT-5.5","probability":0.1},{"display_name":"DeepSeek V4","probability":0.06}]}}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ]))
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.testMode).toBe('default')
+    expect(vm.openAITestModeOptions.map((option: {value: string}) => option.value)).toContain('fingerprint')
+    vm.testMode = 'fingerprint'
+    await flushPromises()
+    expect(wrapper.text()).toContain('fingerprint.cost 3')
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    expect(wrapper.text()).toContain('fingerprint.cost 4')
+    expect(global.fetch).not.toHaveBeenCalled()
+    await vm.startTest()
+    await flushPromises()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse((global.fetch as any).mock.calls[0][1].body)).toEqual({
+      mode: 'fingerprint', model_id: 'gpt-5.4', prompt: '', fingerprint_warmup: true
+    })
+    expect(wrapper.text()).toContain('fingerprint.usage 1440 admin.accounts.openai.fingerprint.missing')
+    expect(wrapper.text()).toContain('fingerprint.usage 1600 0')
+    expect(wrapper.text()).toContain('fingerprint.usage 1610 1408')
+    expect(wrapper.text()).toContain('fingerprint.disagreement')
+    expect(wrapper.text()).toContain('fingerprint.ranking GPT 2026-12-11')
+    expect(wrapper.text()).toContain('1. GPT-5.4 · 84.00%')
+    expect(wrapper.text()).toContain('3. DeepSeek V4 · 6.00%')
+    expect(wrapper.text()).not.toContain('admin.accounts.testCompleted')
+    vm.selectedModelId = 'gpt-image-2'
+    await flushPromises()
+    expect(vm.testMode).toBe('default')
+    expect(vm.openAITestModeOptions.map((option: {value: string}) => option.value)).not.toContain('fingerprint')
+    expect(wrapper.text()).not.toContain('84.00%')
+  })
+
+  it('未开启前置对话时仅测试指纹，样本不足不显示排名，断流允许重试', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4', display_name: 'GPT-5.4' }])
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(createStreamResponse([
+        'data: {"type":"fingerprint_result","data":{"decision":"unscorable","results":[],"used_outputs":2}}\n',
+        'data: {"type":"test_complete","success":true}\n'
+      ]))
+      .mockResolvedValueOnce(createStreamResponse(['data: {"type":"fingerprint_progress","data":{"sample":1}}\n']))
+      .mockResolvedValueOnce(createStreamResponse(['data: {"type":"test_complete","success":true}\n']))
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'oauth' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.testMode = 'fingerprint'
+    await vm.startTest()
+    await flushPromises()
+    expect(JSON.parse((global.fetch as any).mock.calls[0][1].body)).not.toHaveProperty('fingerprint_warmup')
+    expect(wrapper.text()).toContain('fingerprint.insufficient 2')
+    expect(wrapper.text()).not.toContain('fingerprint.ranking')
+    await vm.startTest()
+    await flushPromises()
+    expect(wrapper.text()).toContain('fingerprint.interrupted')
+    expect(vm.canStartTest).toBe(true)
+    // 旧后端把未知模式当成普通测活，不能误报指纹已完成。
+    await vm.startTest()
+    await flushPromises()
+    expect(vm.status).toBe('error')
+    expect(wrapper.text()).toContain('fingerprint.interrupted')
   })
 })

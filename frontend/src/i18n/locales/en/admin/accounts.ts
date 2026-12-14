@@ -802,6 +802,23 @@ export default {
         testMode: 'Test mode',
         testModeDefault: 'Default request',
         testModeCompact: 'Compact probe',
+        fingerprint: {
+          title: 'Model fingerprint (Dubias)',
+          warmup: 'Start with a regular turn and reuse it to check caching',
+          cost: 'This sends {count} upstream requests and may incur charges.',
+          hint: 'Three samples are scored locally. Probabilities apply only within the reference bank. Cache counts cover the whole request. Neither proves model substitution.',
+          preliminary: 'Warmup',
+          sample: 'Sample {index}/3',
+          missing: 'not reported',
+          usage: 'Input {input} · cached {cached} tokens',
+          numbers: 'Numbers {parsed}/{expected}',
+          noCandidate: 'No single-sample match',
+          insufficient: 'Valid samples: {count}/3. No combined ranking available.',
+          notModel: 'The number sequences differ too much from reference replies to rank.',
+          disagreement: 'Samples point to different model families. Consider repeating the test.',
+          ranking: 'Combined ranking · closest family {family} · reference bank {date}',
+          interrupted: 'The fingerprint test ended without a complete result.'
+        },
         modelRestrictionDisabledByPassthrough: 'Automatic passthrough ignores model restrictions by default. Enable "Filter passthrough accounts by model" to use them for account selection only.',
       },
       grok: {
