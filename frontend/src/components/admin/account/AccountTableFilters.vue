@@ -4,7 +4,8 @@
     <SearchInput
       :model-value="searchQuery"
       :placeholder="t('admin.accounts.searchAccounts')"
-      class="col-span-2 sm:w-52"
+      :title="t('admin.accounts.searchAccountsHint')"
+      class="col-span-2 sm:w-72"
       @update:model-value="$emit('update:searchQuery', $event)"
       @search="$emit('change')"
     />

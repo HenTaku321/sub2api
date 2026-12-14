@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
@@ -26,6 +27,7 @@ import (
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	dbproxy "github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -1029,7 +1031,36 @@ func (r *accountRepository) List(ctx context.Context, params pagination.Paginati
 	return r.ListWithFilters(ctx, params, "", "", "", "", 0, "")
 }
 
-func (r *accountRepository) accountListFilteredQuery(platform, accountType, status, search string, groupID int64, privacyMode string) *dbent.AccountQuery {
+// Keep in sync with frontend/src/utils/accountSearch.ts. Reject oversized queries
+// instead of silently broadening a selection used for bulk edits or export.
+func accountNameSearch(search string) (dbpredicate.Account, error) {
+	if utf8.RuneCountInString(search) > 1024 {
+		return nil, infraerrors.BadRequest("ACCOUNT_SEARCH_TOO_LONG", "account search must not exceed 1024 characters")
+	}
+	var alternatives []dbpredicate.Account
+	count := 0
+	for _, group := range strings.Split(strings.ReplaceAll(search, "，", ","), ",") {
+		words := strings.Fields(group)
+		if len(words) == 0 {
+			continue
+		}
+		count += len(words)
+		if count > 50 {
+			return nil, infraerrors.BadRequest("ACCOUNT_SEARCH_TOO_MANY_WORDS", "account search supports up to 50 keywords")
+		}
+		terms := make([]dbpredicate.Account, 0, len(words))
+		for _, word := range words {
+			terms = append(terms, dbaccount.NameContainsFold(word))
+		}
+		alternatives = append(alternatives, dbaccount.And(terms...))
+	}
+	if len(alternatives) == 0 {
+		return dbaccount.IDIn(), nil // A query of only separators must not select every account.
+	}
+	return dbaccount.Or(alternatives...), nil
+}
+
+func (r *accountRepository) accountListFilteredQuery(platform, accountType, status, search string, groupID int64, privacyMode string) (*dbent.AccountQuery, error) {
 	q := r.client.Account.Query()
 
 	if platform != "" {
@@ -1099,8 +1130,12 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 			q = q.Where(dbaccount.StatusEQ(status))
 		}
 	}
-	if search != "" {
-		q = q.Where(dbaccount.NameContainsFold(search))
+	if search = strings.TrimSpace(search); search != "" {
+		nameFilter, err := accountNameSearch(search)
+		if err != nil {
+			return nil, err
+		}
+		q = q.Where(nameFilter)
 	}
 	if groupID == service.AccountListGroupUngrouped {
 		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
@@ -1122,11 +1157,14 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 		}))
 	}
 
-	return q
+	return q, nil
 }
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, *pagination.PaginationResult, error) {
-	q := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	q, err := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	if err != nil {
+		return nil, nil, err
+	}
 	// Clone before Count so interceptor-appended predicates (SoftDeleteMixin's
 	// deleted_at IS NULL) don't accumulate on the shared builder and pollute the
 	// subsequent list query. Same pattern used in group_repo/promo_code_repo/user_repo
@@ -1156,11 +1194,19 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 }
 
 func (r *accountRepository) ListAccountIDsWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]int64, error) {
-	return r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode).IDs(ctx)
+	q, err := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	if err != nil {
+		return nil, err
+	}
+	return q.IDs(ctx)
 }
 
 func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error) {
-	accounts, err := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode).All(ctx)
+	q, err := r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := q.All(ctx)
 	if err != nil {
 		return nil, err
 	}

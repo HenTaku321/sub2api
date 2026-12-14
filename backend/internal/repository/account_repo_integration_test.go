@@ -146,6 +146,35 @@ func TestAccountRepoSuite(t *testing.T) {
 	suite.Run(t, new(AccountRepoSuite))
 }
 
+func (s *AccountRepoSuite) TestAccountNameSearch() {
+	create := func(name, platform string) int64 {
+		return mustCreateAccount(s.T(), s.client, &service.Account{Name: name, Platform: platform}).ID
+	}
+	first := create("Pro-01-香港", service.PlatformOpenAI)
+	second := create("东京-02", service.PlatformOpenAI)
+	create("香港-03", service.PlatformOpenAI)
+	create("东京-04", service.PlatformAnthropic)
+	search := strings.Repeat("无匹配,", 12) + " 香港  pro， 东京, ,"
+	params := pagination.PaginationParams{Page: 1, PageSize: 1}
+	rows, page, err := s.repo.ListWithFilters(s.ctx, params, service.PlatformOpenAI, "", "", search, 0, "")
+	s.Require().NoError(err)
+	s.Require().EqualValues(2, page.Total)
+	s.Require().Len(rows, 1)
+	ids, err := s.repo.ListAccountIDsWithFilters(s.ctx, service.PlatformOpenAI, "", "", search, 0, "")
+	s.Require().NoError(err)
+	s.Require().ElementsMatch([]int64{first, second}, ids)
+	all, err := s.repo.ListAllWithFilters(s.ctx, service.PlatformOpenAI, "", "", search, 0, "")
+	s.Require().NoError(err)
+	s.Require().Len(all, 2)
+	ids, err = s.repo.ListAccountIDsWithFilters(s.ctx, "", "", "", " ,， ", 0, "")
+	s.Require().NoError(err)
+	s.Require().Empty(ids)
+	for _, tooLong := range []string{strings.Repeat("a,", 51), strings.Repeat("香", 1025)} {
+		_, _, err = s.repo.ListWithFilters(s.ctx, params, "", "", "", tooLong, 0, "")
+		s.Require().Error(err)
+	}
+}
+
 // --- Create / GetByID / Update / Delete ---
 
 func (s *AccountRepoSuite) TestCreate() {
