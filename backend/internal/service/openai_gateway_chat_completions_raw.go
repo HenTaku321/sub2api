@@ -392,6 +392,16 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u
 				}
+				if strings.Contains(payload, "\"error\"") && markOpenAICyberPolicyEvent(c, []byte(payload), resp.StatusCode, &usage) {
+					MarkResponseCommitted(c)
+					if !clientDisconnected {
+						writeStreamHeaders()
+						mark := GetOpsCyberPolicy(c)
+						_, _ = c.Writer.WriteString(buildChatStreamErrorSSE(mark.Code, openAICyberClientMessage(account, mark.Message)) + "data: [DONE]\n\n")
+						c.Writer.Flush()
+					}
+					return nil, errOpenAICyberPolicyForwarded
+				}
 				if firstTokenMs == nil && !usageOnlyChunk {
 					elapsed := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &elapsed
@@ -553,6 +563,9 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
+	}
+	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		return nil, errOpenAICyberPolicyForwarded
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
 

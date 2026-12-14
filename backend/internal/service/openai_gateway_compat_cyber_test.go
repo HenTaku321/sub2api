@@ -12,7 +12,70 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func TestOpenAICyberPolicyStopsAllResponsesRetries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const warning = `{"error":{"code":"cyber_policy","message":"prompt_cache_breakpoint is not supported on this model. Policy blocked","misalignment":"private review"}}`
+	const event = `{"type":"error","error":{"code":"cyber_policy","message":"Policy blocked"},"usage":{"input_tokens":3}}`
+	const late = `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"try again"}}}`
+	for _, mode := range []string{"native", "passthrough"} {
+		for _, tc := range []struct {
+			name    string
+			status  int
+			payload string
+			stream  bool
+		}{
+			{"field_repair", 400, warning, false},
+			{"rate_limit", 429, warning, false},
+			{"proxy_error", 503, warning, false},
+			{"json_success_wrapper", 200, warning, false},
+			{"buffered_sse", 200, "data: " + event + "\n\ndata: " + late + "\n\n", false},
+			{"streaming_sse", 200, "data: " + event + "\n\ndata: " + late + "\n\n", true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				response := newOpenAIRejectedFieldTestResponse(tc.status, tc.payload)
+				response.Header.Set("Retry-After", "20")
+				if strings.HasPrefix(tc.payload, "data:") {
+					response.Header.Set("Content-Type", "text/event-stream")
+				}
+				upstream := &httpUpstreamRecorder{responses: []*http.Response{response, newOpenAIRejectedFieldTestResponse(200, "{}")}}
+				account := newOpenAIRejectedFieldTestAccount()
+				account.Extra["openai_passthrough"] = mode == "passthrough"
+				account.Credentials["pool_mode"] = true
+				account.Credentials["pool_mode_retry_count"] = float64(3)
+				account.Credentials["pool_mode_retry_status_codes"] = []any{float64(400), float64(429), float64(503)}
+				body := []byte(`{"model":"gpt-5.5","input":"hi","prompt_cache_breakpoint":true,"stream":false}`)
+				if tc.stream {
+					body = bytes.Replace(body, []byte("false"), []byte("true"), 1)
+				}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				result, err := newOpenAIRejectedFieldTestService(upstream).Forward(context.Background(), c, account, body)
+				require.Error(t, err)
+				require.Nil(t, result)
+				var failover *UpstreamFailoverError
+				require.False(t, errors.As(err, &failover))
+				require.Len(t, upstream.bodies, 1)
+				mark := GetOpsCyberPolicy(c)
+				require.NotNil(t, mark)
+				require.Equal(t, tc.status, mark.UpstreamStatus)
+				require.Contains(t, rec.Body.String(), "cyber_policy")
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "Policy blocked"))
+				require.NotContains(t, rec.Body.String(), "private review")
+				require.NotContains(t, rec.Body.String(), "try again")
+				if !tc.stream {
+					require.Equal(t, http.StatusBadRequest, rec.Code)
+					require.Empty(t, rec.Header().Get("Retry-After"))
+					require.Equal(t, "cyber_policy", gjson.Get(rec.Body.String(), "error.code").String())
+				}
+			})
+		}
+	}
+}
 
 // compatCyberOAuthAccount 是 compat cyber 测试共用的 OAuth 账号。
 func compatCyberOAuthAccount() *Account {

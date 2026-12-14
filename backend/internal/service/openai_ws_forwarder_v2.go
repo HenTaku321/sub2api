@@ -220,6 +220,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	})
 	if err != nil {
 		var agentDialErr *openAIWSDialError
+		if errors.As(err, &agentDialErr) && agentDialErr != nil && writeOpenAICyberPolicyResponse(c, account, agentDialErr.StatusCode, agentDialErr.ResponseBody) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		if s.isAgentIdentityAccount(ctx, account) && errors.As(err, &agentDialErr) && isAgentIdentityTaskInvalidWSDialError(agentDialErr) && agentTaskRecoveryTried != nil && !*agentTaskRecoveryTried {
 			*agentTaskRecoveryTried = true
 			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
@@ -669,8 +672,19 @@ readLoop:
 		}
 		imageCounter.AddSSEData(message)
 
-		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+		if (eventType == "error" || eventType == "response.failed") && markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
+			// A bare error can have a paired terminal queued. Do not reconnect,
+			// recover previous_response_id, or reuse the connection in that case.
+			if eventType == "error" || !responseField.Exists() {
+				lease.MarkBroken()
+				if reqStream {
+					flushBufferedStreamEvents(eventType)
+					emitStreamMessage(message, true)
+				} else {
+					writeOpenAICyberPolicyResponse(c, account, http.StatusOK, message)
+				}
+				return nil, errOpenAICyberPolicyForwarded
+			}
 		}
 
 		if eventType == "error" {

@@ -1119,11 +1119,18 @@ func TestProxyOpenAIWSHTTPBridgeTurnMarksCyberPolicyForFailureShapes(t *testing.
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 			payload := []byte(`{"type":"response.create","model":"gpt-5","input":"hi"}`)
 
+			var writes []string
 			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(
 				context.Background(), c, account, "sk-test", payload, len(payload),
-				"gpt-5", "", "", "", "", 1, nil, func([]byte) error { return nil },
+				"gpt-5", "", "", "", "", 1, nil, func(frame []byte) error {
+					writes = append(writes, string(frame))
+					return nil
+				},
 			)
 
+			require.Len(t, writes, 1)
+			require.Contains(t, writes[0], "cyber_policy")
+			require.Len(t, upstream.bodies, 1)
 			require.Equal(t, tt.wantResult, result != nil)
 			require.Equal(t, tt.wantError, err != nil)
 			mark := GetOpsCyberPolicy(c)

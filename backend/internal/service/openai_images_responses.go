@@ -104,7 +104,7 @@ func (e *OpenAIImagesUpstreamError) clientMessage() string {
 // IsOpenAIImagesRetryableUpstreamError reports whether an Images error is an
 // upstream server failure that may be retried on another account.
 func IsOpenAIImagesRetryableUpstreamError(err *OpenAIImagesUpstreamError) bool {
-	return err != nil && err.StatusCode >= http.StatusInternalServerError
+	return err != nil && err.StatusCode >= http.StatusInternalServerError && !strings.EqualFold(strings.TrimSpace(err.Code), "cyber_policy")
 }
 
 func openAIImagesSSEErrorStatus(errType, code string) int {
@@ -112,6 +112,8 @@ func openAIImagesSSEErrorStatus(errType, code string) int {
 	code = strings.ToLower(strings.TrimSpace(code))
 
 	switch {
+	case code == "cyber_policy":
+		return http.StatusBadRequest
 	case strings.Contains(errType, "rate_limit"), strings.Contains(code, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "authentication"), strings.Contains(code, "invalid_api_key"), code == "unauthorized":
@@ -1928,6 +1930,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
+		if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
 			(resp.StatusCode == http.StatusNotFound && !isOpenAICompatibleModelNotFoundBody(respBody))
 		if direct && parsed.IsEdits() && !isOpenAIImagesForceUnifiedGenerations(ctx) && endpointUnavailable {

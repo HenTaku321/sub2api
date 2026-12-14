@@ -494,6 +494,9 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+			return s.handleAnthropicErrorResponse(resp, c, account, billingModel)
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
@@ -786,6 +789,15 @@ func (e *openAICompatBufferedReadError) Unwrap() error { return e.cause }
 func openAICompatTerminalResponse(event *apicompat.ResponsesStreamEvent, payload []byte) *apicompat.ResponsesResponse {
 	if event == nil {
 		return nil
+	}
+	if event.Type == "error" || event.Type == "response.failed" {
+		if hit, code, msg := detectOpenAICyberPolicy(payload); hit {
+			if event.Response == nil {
+				event.Response = &apicompat.ResponsesResponse{}
+			}
+			event.Response.Status = "failed"
+			event.Response.Error = &apicompat.ResponsesError{Code: code, Message: msg}
+		}
 	}
 	if event.Response != nil {
 		return event.Response

@@ -1,7 +1,9 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -73,18 +75,17 @@ func ClearOpsCyberPolicy(c *gin.Context) {
 // detectOpenAICyberPolicy 精确识别 cyber_policy（对齐 codex api_bridge.rs:145 /
 // sse/responses.rs:529）。命中返回 (true, "cyber_policy", message)。
 func detectOpenAICyberPolicy(payload []byte) (bool, string, string) {
-	code := gjson.GetBytes(payload, "error.code").String()
-	if code == "" {
-		code = gjson.GetBytes(payload, "response.error.code").String()
+	for _, prefix := range []string{"error.", "response.error.", ""} {
+		if !strings.EqualFold(strings.TrimSpace(gjson.GetBytes(payload, prefix+"code").String()), "cyber_policy") {
+			continue
+		}
+		msg := strings.TrimSpace(gjson.GetBytes(payload, prefix+"message").String())
+		if msg == "" {
+			msg = extractOpenAISSEErrorMessage(payload)
+		}
+		return true, "cyber_policy", msg
 	}
-	if !strings.EqualFold(strings.TrimSpace(code), "cyber_policy") {
-		return false, "", ""
-	}
-	msg := gjson.GetBytes(payload, "error.message").String()
-	if msg == "" {
-		msg = gjson.GetBytes(payload, "response.error.message").String()
-	}
-	return true, "cyber_policy", strings.TrimSpace(msg)
+	return false, "", ""
 }
 
 func markOpenAICyberPolicyEvent(c *gin.Context, payload []byte, upstreamStatus int, usage *OpenAIUsage) bool {
@@ -98,10 +99,60 @@ func markOpenAICyberPolicyEvent(c *gin.Context, payload []byte, upstreamStatus i
 		Body:           truncateString(string(payload), 4096),
 		UpstreamStatus: upstreamStatus,
 	}
+	if usage == nil {
+		if parsed, ok := extractOpenAIUsageFromJSONBytes(payload); ok {
+			usage = &parsed
+		}
+	}
 	if usage != nil {
 		mark.UpstreamInTok = usage.InputTokens
 		mark.UpstreamOutTok = usage.OutputTokens
 	}
 	MarkOpsCyberPolicy(c, mark)
+	return true
+}
+
+func openAICyberClientMessage(account *Account, message string) string {
+	if msg := sanitizeOpenAIPassthroughClientErrorText(account, message); msg != "" {
+		return msg
+	}
+	return "Request blocked by upstream cyber-security policy"
+}
+
+// A proxy may wrap a policy rejection in a retryable 429/5xx or a successful
+// SSE transport. Keep that status for ops only. Never expose review details,
+// retry headers or arbitrary upstream fields to a different downstream user.
+func writeOpenAICyberPolicyResponse(c *gin.Context, account *Account, status int, payload []byte) bool {
+	if !markOpenAICyberPolicyEvent(c, payload, status, nil) {
+		return false
+	}
+	mark := GetOpsCyberPolicy(c)
+	msg := openAICyberClientMessage(account, mark.Message)
+	setOpsUpstreamError(c, status, msg, truncateString(mark.Body, 2048))
+	MarkResponseCommitted(c)
+	if openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
+		writeOpenAICompactSSEFailureWithCode(c, http.StatusBadRequest, mark.Code, msg)
+		return true
+	}
+	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), nil)
+	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+		"type": "invalid_request_error", "code": mark.Code, "message": msg,
+	}})
+	return true
+}
+
+// HTTP bridge and failed WebSocket handshakes share the same client event.
+func relayOpenAICyberPolicyHTTPError(c *gin.Context, account *Account, status int, payload []byte, write func([]byte) error) bool {
+	if !markOpenAICyberPolicyEvent(c, payload, status, nil) {
+		return false
+	}
+	mark := GetOpsCyberPolicy(c)
+	event, _ := json.Marshal(gin.H{
+		"type": "error", "sequence_number": 0, "status": http.StatusBadRequest,
+		"error": gin.H{"type": "invalid_request_error", "code": mark.Code, "message": openAICyberClientMessage(account, mark.Message)},
+	})
+	if write(event) == nil {
+		markOpenAIWSClientVisibleFailure(c, "error", event)
+	}
 	return true
 }
