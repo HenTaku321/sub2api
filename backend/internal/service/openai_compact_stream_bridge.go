@@ -136,7 +136,14 @@ func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrTyp
 	if c == nil {
 		return
 	}
-	MarkOpsStreamError(c, opsErrType, message, statusCode)
+	opsMessage := message
+	if code == "cyber_policy" {
+		opsMessage = c.GetString(OpsUpstreamErrorMessageKey)
+		if opsMessage == "" {
+			opsMessage = openAICyberFallbackMessage
+		}
+	}
+	MarkOpsStreamError(c, opsErrType, opsMessage, statusCode)
 	model := ""
 	if c.Request != nil {
 		ctx := c.Request.Context()

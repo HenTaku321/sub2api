@@ -547,9 +547,6 @@ func (h *AccountHandler) resolveExportAccounts(ctx context.Context, ids []int64,
 	search := strings.TrimSpace(c.Query("search"))
 	sortBy := c.DefaultQuery("sort_by", "name")
 	sortOrder := c.DefaultQuery("sort_order", "asc")
-	if len(search) > 100 {
-		search = search[:100]
-	}
 
 	groupID := int64(0)
 	if groupIDStr := c.Query("group"); groupIDStr != "" {

@@ -281,6 +281,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
 		}
 		if err != nil {
+			if service.GetOpsCyberPolicy(c) != nil {
+				h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, requestModel, true, body, clientRequestedUsageFields(c, channelMapping, requestModel, ""), service.HashUsageRequestPayload(body))
+				return
+			}
 			if result != nil && result.ImageCount > 0 {
 				reqLog.Warn("openai.images.forward_partial_error_with_image_result",
 					zap.Int64("account_id", account.ID),

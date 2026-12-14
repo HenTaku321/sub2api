@@ -191,22 +191,18 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 	tests := []struct {
 		name          string
 		upstreamEvent []byte
-		wantFailover  bool
-		wantClientMsg bool
 		wantInput     int
 		wantOutput    int
 	}{
 		{
-			name:          "error_before_rate_limit_failover",
+			name:          "policy_overrides_rate_limit_failover",
 			upstreamEvent: []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"},"usage":{"input_tokens":5,"output_tokens":1}}`),
-			wantFailover:  true,
 			wantInput:     5,
 			wantOutput:    1,
 		},
 		{
 			name:          "response_failed_terminal",
 			upstreamEvent: []byte(`{"type":"response.failed","response":{"id":"resp_cyber","status":"failed","error":{"code":"cyber_policy","message":"blocked by cyber policy"},"usage":{"input_tokens":9,"output_tokens":2}}}`),
-			wantClientMsg: true,
 			wantInput:     9,
 			wantOutput:    2,
 		},
@@ -280,13 +276,13 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 			cancelWrite()
 			require.NoError(t, err)
 
-			if tt.wantClientMsg {
-				readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
-				_, message, readErr := clientConn.Read(readCtx)
-				cancelRead()
-				require.NoError(t, readErr)
-				require.Equal(t, "response.failed", gjson.GetBytes(message, "type").String())
-			}
+			readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+			_, message, readErr := clientConn.Read(readCtx)
+			cancelRead()
+			require.NoError(t, readErr)
+			require.Equal(t, gjson.GetBytes(tt.upstreamEvent, "type").String(), gjson.GetBytes(message, "type").String())
+			require.Contains(t, string(message), "cyber_policy")
+			require.Contains(t, string(message), extractOpenAISSEErrorMessage(tt.upstreamEvent))
 
 			select {
 			case mark := <-markCh:
@@ -302,7 +298,8 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 			select {
 			case serverErr := <-serverErrCh:
 				var failoverErr *UpstreamFailoverError
-				require.Equal(t, tt.wantFailover, errors.As(serverErr, &failoverErr))
+				require.False(t, errors.As(serverErr, &failoverErr))
+				require.Len(t, captureConn.writes, 1)
 			case <-time.After(5 * time.Second):
 				t.Fatal("waiting for ingress websocket shutdown timed out")
 			}

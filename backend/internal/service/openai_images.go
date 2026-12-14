@@ -742,6 +742,26 @@ func normalizeOpenAIImageSizeTier(size string) string {
 	return NormalizeImageBillingTierOrDefault(size)
 }
 
+// Image decoders may see a policy rejection inside a successful HTTP response.
+// Leave delivery to ForwardImages, which knows the account and client protocol.
+var errOpenAIImagesCyberPolicy = errors.New("openai images cyber_policy detected")
+
+func markBufferedOpenAIImagesCyberPolicy(c *gin.Context, status int, body []byte) bool {
+	if !bytes.Contains(body, []byte(`"code"`)) {
+		return false
+	}
+	if !bodyHasSSEFraming(body) {
+		return markOpenAICyberPolicyEvent(c, body, status, nil)
+	}
+	hit := false
+	forEachOpenAISSEDataPayload(string(body), func(data []byte) {
+		if !hit && bytes.Contains(data, []byte(`"code"`)) {
+			hit = markOpenAICyberPolicyEvent(c, data, status, nil)
+		}
+	})
+	return hit
+}
+
 func (s *OpenAIGatewayService) ForwardImages(
 	ctx context.Context,
 	c *gin.Context,
@@ -753,14 +773,32 @@ func (s *OpenAIGatewayService) ForwardImages(
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
+	var result *OpenAIForwardResult
+	var err error
 	switch account.Type {
 	case AccountTypeAPIKey:
-		return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
+		result, err = s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
 	case AccountTypeOAuth, AccountTypeSetupToken:
-		return s.forwardOpenAIImagesOAuth(ctx, c, account, parsed, channelMappedModel)
+		result, err = s.forwardOpenAIImagesOAuth(ctx, c, account, parsed, channelMappedModel)
 	default:
 		return nil, fmt.Errorf("unsupported account type: %s", account.Type)
 	}
+	if !errors.Is(err, errOpenAIImagesCyberPolicy) {
+		return result, err
+	}
+	mark := GetOpsCyberPolicy(c)
+	if parsed.Stream {
+		MarkResponseCommitted(c)
+		c.Header("Content-Type", "text/event-stream")
+		c.Writer.Header().Del("Retry-After")
+		payload := buildOpenAIImagesStreamErrorBodyFromUpstream(&OpenAIImagesUpstreamError{
+			ErrorType: "invalid_request_error", Code: mark.Code, Message: s.openAICyberClientMessage(c, account, mark.Message),
+		})
+		_ = s.writeOpenAIImagesStreamEvent(c, c.Writer, "error", payload)
+	} else {
+		s.writeMarkedOpenAICyberPolicyResponse(c, account, mark)
+	}
+	return nil, errOpenAICyberPolicyForwarded
 }
 
 func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
@@ -840,6 +878,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1115,6 +1156,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}
+	if markBufferedOpenAIImagesCyberPolicy(c, resp.StatusCode, body) {
+		return OpenAIUsage{}, 0, nil, errOpenAIImagesCyberPolicy
+	}
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
@@ -1185,11 +1229,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	defer discardRawEvent()
 	var streamErr error
 	finish := func() error {
-		if direct == nil {
-			return nil
-		}
 		if streamErr != nil {
 			return streamErr
+		}
+		if direct == nil {
+			return nil
 		}
 		if !seenSSEData || imageCounter.Count() == 0 {
 			return newOpenAIUpstreamStreamReadError(ErrOpenAIUpstreamStreamTruncated)
@@ -1210,6 +1254,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 		}
 		mergeOpenAIUsage(&usage, dataBytes)
+		if bytes.Contains(dataBytes, []byte(`"code"`)) && markOpenAICyberPolicyEvent(c, dataBytes, resp.StatusCode, &usage) {
+			discardRawEvent()
+			streamErr = errOpenAIImagesCyberPolicy
+			return
+		}
 		imageCounter.AddSSEData(dataBytes)
 		if direct == nil || string(dataBytes) == "[DONE]" {
 			return
@@ -1261,8 +1310,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	}
 
 	flushSSEEvent := func() {
-		flushRawEvent()
 		sseData.Flush(processSSEData)
+		flushRawEvent()
 	}
 
 	processLine := func(line []byte) {
@@ -1275,11 +1324,16 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		rawLine := string(line)
 		trimmedLine := strings.TrimRight(rawLine, "\r\n")
+		if bareOpenAICyberWarning(trimmedLine) {
+			processSSEData(line)
+			return
+		}
 		if !clientDisconnected && direct == nil {
 			pendingRawLines = append(pendingRawLines, rawLine)
-			if trimmedLine == "" {
-				flushRawEvent()
-			}
+		}
+		if trimmedLine == "" {
+			flushSSEEvent()
+			return
 		}
 		if _, ok := extractOpenAISSEDataLine(trimmedLine); ok || strings.TrimSpace(trimmedLine) == "" {
 			sseData.AddLine(trimmedLine, processSSEData)
@@ -1308,6 +1362,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			// Codex edits can return a complete JSON image despite stream=true.
 			// Deliver it as completion events before marking it successful, so a
 			// paid image is neither discarded nor retried on another account.
+			if markBufferedOpenAIImagesCyberPolicy(c, resp.StatusCode, body) {
+				streamErr = errOpenAIImagesCyberPolicy
+				return
+			}
 			results, err := parseCodexDirectImagesResponse(body)
 			if err != nil {
 				streamErr = err
@@ -1341,6 +1399,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, err
 			}
 			processLine(line)
+			if streamErr == errOpenAIImagesCyberPolicy {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, streamErr
+			}
 			if err == io.EOF {
 				break
 			}
@@ -1439,6 +1500,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, ev.err
 			}
 			processLine(ev.line)
+			if streamErr == errOpenAIImagesCyberPolicy {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, streamErr
+			}
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {

@@ -265,6 +265,9 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 		}
 		return OpenAIUsage{}, 0, nil, err
 	}
+	if markBufferedOpenAIImagesCyberPolicy(c, resp.StatusCode, body) {
+		return OpenAIUsage{}, 0, nil, errOpenAIImagesCyberPolicy
+	}
 	results, err := parseCodexDirectImagesResponse(body)
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err

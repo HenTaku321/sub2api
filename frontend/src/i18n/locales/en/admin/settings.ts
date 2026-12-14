@@ -87,6 +87,8 @@ export default {
           riskControlUserAllowlist: 'Risk control allowlist',
           riskControlUserAllowlistHint: 'Enter any email keyword to search for matching users. Allowlisted users will not trigger account bans or local blocking, but upstream restrictions still apply. This feature is typically used for trusted downstream relays.',
           cyberSessionBlockTTL: 'Block TTL (seconds)',
+          cyberPolicyRedaction: 'Redact OpenAI Cyber warnings',
+          cyberPolicyRedactionHint: 'Hide the configured upstream hostname and account identifiers in cyber_policy warnings by default. Turn off to show them to clients. Account credentials and internal review details remain protected. Session blocking and retry rules are unchanged.',
         },
         affiliate: {
           title: 'Affiliate (Invite Rebate)',

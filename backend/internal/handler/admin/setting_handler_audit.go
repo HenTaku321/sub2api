@@ -606,6 +606,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.CyberPolicyUserAllowlist != after.CyberPolicyUserAllowlist {
 		changed = append(changed, "cyber_policy_user_allowlist")
 	}
+	if before.CyberPolicyRedactionEnabled != after.CyberPolicyRedactionEnabled {
+		changed = append(changed, service.SettingKeyCyberPolicyRedactionEnabled)
+	}
 	if before.CyberSessionBlockEnabled != after.CyberSessionBlockEnabled {
 		changed = append(changed, "cyber_session_block_enabled")
 	}

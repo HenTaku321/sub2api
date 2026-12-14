@@ -367,9 +367,10 @@ type UpdateSettingsRequest struct {
 	// 风控中心功能开关
 	RiskControlEnabled *bool `json:"risk_control_enabled"`
 
-	// cyber 会话屏蔽开关 + TTL
+	// Cyber 会话屏蔽、白名单与客户端警告脱敏
 	CyberSessionBlockEnabled    *bool   `json:"cyber_session_block_enabled"`
 	CyberPolicyUserAllowlist    *string `json:"cyber_policy_user_allowlist"`
+	CyberPolicyRedactionEnabled *bool   `json:"cyber_policy_redaction_enabled"`
 	CyberSessionBlockTTLSeconds *int    `json:"cyber_session_block_ttl_seconds"`
 
 	// OpenAI fast/flex policy (optional, only updated when provided)
@@ -2026,6 +2027,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.CyberPolicyUserAllowlist
 		}(),
+		CyberPolicyRedactionEnabled: boolValueOrDefault(req.CyberPolicyRedactionEnabled, previousSettings.CyberPolicyRedactionEnabled),
 		CyberSessionBlockEnabled: func() bool {
 			if req.CyberSessionBlockEnabled != nil {
 				return *req.CyberSessionBlockEnabled
@@ -2454,6 +2456,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		RiskControlEnabled:          updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:    updatedSettings.CyberSessionBlockEnabled,
 		CyberPolicyUserAllowlist:    updatedSettings.CyberPolicyUserAllowlist,
+		CyberPolicyRedactionEnabled: updatedSettings.CyberPolicyRedactionEnabled,
 		CyberSessionBlockTTLSeconds: updatedSettings.CyberSessionBlockTTLSeconds,
 		AccountSchedulingThresholds: updatedSettings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  updatedSettings.AllowUserViewErrorRequests,

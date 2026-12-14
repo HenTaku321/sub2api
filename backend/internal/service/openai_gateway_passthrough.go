@@ -396,6 +396,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			probeBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
+			if hit, _, _ := detectOpenAICyberPolicy(probeBody); hit {
+				return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
+			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
@@ -1090,17 +1093,8 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	MarkResponseCommitted(c)
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
 
-	// cyber_policy 仍按原始 body 打内部标记，供 handler 事后写风控/邮件；面向客户端的
-	// 错误体在下方统一重建。cyber 是上游网络安全策略拦截，不冷却账号，
-	// 故下方跳过 handleOpenAIAccountUpstreamError（避免自定义 temp-unschedulable 规则误冷却）。
-	cyberHit, cyberCode, cyberMsg := detectOpenAICyberPolicy(body)
-	if cyberHit {
-		MarkOpsCyberPolicy(c, CyberPolicyMark{
-			Code:           cyberCode,
-			Message:        cyberMsg,
-			Body:           truncateString(string(body), 4096),
-			UpstreamStatus: resp.StatusCode,
-		})
+	if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+		return errOpenAICyberPolicyForwarded
 	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
@@ -1115,13 +1109,9 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
-	// 错误体虽不会原样透传，运行态账号状态仍需更新，避免粘性路由继续复用
-	// 刚被限流的账号。cyber 例外：不冷却账号。
-	if !cyberHit {
-		reqModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody)
-		canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
-		_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
-	}
+	reqModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody)
+	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
+	_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:              opsUpstreamProxyID(account),
 		ProxyName:            opsUpstreamProxyName(account),
@@ -2460,16 +2450,21 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
-				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
-					cyberHit = true
-					MarkOpsCyberPolicy(c, CyberPolicyMark{
-						Code:           code,
-						Message:        msg,
-						Body:           truncateString(string(dataBytes), 4096),
-						UpstreamStatus: http.StatusOK,
-						UpstreamInTok:  usage.InputTokens,
-						UpstreamOutTok: usage.OutputTokens,
-					})
+				cyberHit = markOpenAICyberPolicyEvent(c, dataBytes, http.StatusOK, usage)
+				if cyberHit {
+					stopKeepalive()
+					failedMessage = sanitizeOpenAICyberPolicyClientMessage(account, failedMessage, true)
+					dataBytes = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, dataBytes)
+					MarkResponseCommitted(c)
+					bareErrorAccountSideEffectsPending = false
+					if codexFailureTerminal && eventType == "error" {
+						bareErrorPayload = dataBytes
+						ensureResponseFailedTerminal()
+						return resultWithUsage(), errOpenAICyberPolicyForwarded
+					}
+					trimmedData = strings.TrimSpace(string(dataBytes))
+					line = "data: " + string(dataBytes)
+					sawBareError = false
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
 				if !outputStarted && !cyberHit {
@@ -2706,6 +2701,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// so OAuth accounts also fall back to the body framing (same rule as
 	// handleNonStreamingResponse).
 	bodyLooksLikeSSE := bodyHasSSEFraming(body)
+	if !bodyLooksLikeSSE && s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+		return nil, errOpenAICyberPolicyForwarded
+	}
 	if isEventStreamResponse(resp.Header) {
 		// A complete JSON document can arrive with text/event-stream; keep the
 		// JSON path when the body carries usage so the request is not recorded
@@ -2781,6 +2779,9 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 	bodyText := string(body)
 	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, terminalPayload) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		msg := extractOpenAISSEErrorMessage(terminalPayload)
 		if msg == "" {
 			msg = "Upstream compact response failed"

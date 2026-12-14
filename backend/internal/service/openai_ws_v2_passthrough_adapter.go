@@ -31,6 +31,7 @@ type openAIWSClientFrameConn struct {
 	// model identifier they supplied for the current turn.
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
+	sanitizeCyberPolicy  func([]byte) []byte
 	// Upstream reports its own catalog ETag; clients compare it with the ETag
 	// of the manifest the gateway served them.
 	rewriteModelsETag func([]byte) []byte
@@ -652,6 +653,9 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(payload); ok {
 			payload = stripped
 		}
+		if c.sanitizeCyberPolicy != nil {
+			payload = c.sanitizeCyberPolicy(payload)
+		}
 		if c.restoreResponseModel != nil {
 			payload = c.restoreResponseModel(payload)
 		}
@@ -907,6 +911,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			responseBody = handshakeErr.Body
 		}
 		dialErr := &openAIWSDialError{StatusCode: statusCode, ResponseHeaders: cloneHeader(handshakeHeaders), ResponseBody: responseBody, Err: err}
+		if s.relayOpenAICyberPolicyHTTPError(c, account, statusCode, responseBody, func(message []byte) error {
+			writeCtx, cancelWrite := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
+			defer cancelWrite()
+			return clientConn.Write(writeCtx, coderws.MessageText, message)
+		}) {
+			if hooks != nil && hooks.AfterTurn != nil {
+				hooks.AfterTurn(1, nil, errOpenAICyberPolicyForwarded)
+			}
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "cyber_policy", errOpenAICyberPolicyForwarded)
+		}
 		if s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried {
 			agentTaskRecoveryTried = true
 			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
@@ -1005,6 +1019,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 		restoreToolNames: func(payload []byte) []byte {
 			return restoreCodexToolNamesFromContext(c, payload)
+		},
+		sanitizeCyberPolicy: func(payload []byte) []byte {
+			return s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, payload)
 		},
 		rewriteModelsETag: func(payload []byte) []byte {
 			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)

@@ -36,6 +36,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
 	src/components/admin/channel/__tests__/PricingEntryCard.modelDefaultPrice.spec.ts \
 	src/components/admin/account/__tests__/AccountStatsModal.spec.ts \
+	src/views/admin/__tests__/AccountsView.traffic.spec.ts \
 	src/components/account/__tests__/EditAccountModal.grokUpstream.spec.ts \
 	src/components/account/__tests__/ModelWhitelistSelector.spec.ts
 

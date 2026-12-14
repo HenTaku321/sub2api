@@ -9,7 +9,26 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func TestUpdateSettingsCyberPolicyRedactionPartialPayload(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	for _, step := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"risk_control_enabled": false}, "true"},
+		{map[string]any{"cyber_policy_redaction_enabled": false}, "false"},
+		{map[string]any{"cyber_session_block_enabled": true}, "false"},
+		{map[string]any{"cyber_policy_redaction_enabled": true}, "true"},
+	} {
+		rec := doUpdateSettings(t, h, step.body, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, step.want, gjson.GetBytes(rec.Body.Bytes(), "data.cyber_policy_redaction_enabled").Raw)
+		require.Equal(t, step.want, repo.values[service.SettingKeyCyberPolicyRedactionEnabled])
+	}
+}
 
 // Saving settings is a whole-document PUT. A client that sends only the field it
 // cares about must not reset everything else: a payload as small as

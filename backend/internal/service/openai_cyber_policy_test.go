@@ -70,6 +70,8 @@ func TestDetectOpenAICyberPolicy(t *testing.T) {
 		{"top-level error", `{"error":{"code":"cyber_policy","message":"flagged"}}`, true, "flagged"},
 		{"response-wrapped", `{"response":{"error":{"code":"cyber_policy","message":"  bad  "}}}`, true, "bad"},
 		{"case-insensitive", `{"error":{"code":"Cyber_Policy"}}`, true, ""},
+		{"flat SSE error", `{"type":"error","code":"cyber_policy","message":"blocked"}`, true, "blocked"},
+		{"mixed envelope", `{"error":{"code":"server_error"},"response":{"error":{"code":"cyber_policy","message":"blocked"}}}`, true, "blocked"},
 		{"content_policy not cyber", `{"error":{"code":"content_policy","message":"x"}}`, false, ""},
 		{"safety message not cyber", `{"error":{"type":"safety_error","message":"high-risk cyber activity"}}`, false, ""},
 		{"empty", ``, false, ""},

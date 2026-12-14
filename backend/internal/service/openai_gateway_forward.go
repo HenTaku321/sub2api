@@ -989,6 +989,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if wsErr == nil {
 				break
 			}
+			if GetOpsCyberPolicy(c) != nil {
+				return nil, errOpenAICyberPolicyForwarded
+			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {
 				break
 			}
@@ -1199,6 +1202,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			// Policy errors take precedence over all same-account recovery paths.
+			if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+				return s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel)
+			}
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)

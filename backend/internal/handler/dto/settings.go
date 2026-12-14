@@ -338,9 +338,10 @@ type SystemSettings struct {
 	// 风控中心功能开关
 	RiskControlEnabled bool `json:"risk_control_enabled"`
 
-	// cyber 会话屏蔽开关 + TTL
+	// Cyber 会话屏蔽、白名单与客户端警告脱敏
 	CyberSessionBlockEnabled    bool   `json:"cyber_session_block_enabled"`
 	CyberPolicyUserAllowlist    string `json:"cyber_policy_user_allowlist"`
+	CyberPolicyRedactionEnabled bool   `json:"cyber_policy_redaction_enabled"`
 	CyberSessionBlockTTLSeconds int    `json:"cyber_session_block_ttl_seconds"`
 
 	// Affiliate (邀请返利) feature switch

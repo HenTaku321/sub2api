@@ -604,16 +604,25 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
-				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
-					cyberHit = true
-					MarkOpsCyberPolicy(c, CyberPolicyMark{
-						Code:           code,
-						Message:        msg,
-						Body:           truncateString(string(dataBytes), 4096),
-						UpstreamStatus: http.StatusOK,
-						UpstreamInTok:  usage.InputTokens,
-						UpstreamOutTok: usage.OutputTokens,
-					})
+				cyberHit = markOpenAICyberPolicyEvent(c, dataBytes, http.StatusOK, usage)
+				if cyberHit {
+					failedMessage = sanitizeOpenAICyberPolicyClientMessage(account, failedMessage, true)
+					dataBytes = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, dataBytes)
+					data = string(dataBytes)
+					line = "data: " + data
+					MarkResponseCommitted(c)
+					bareErrorAccountSideEffectsPending = false
+					if codexFailureTerminal && eventType == "error" {
+						// Do not wait for EOF or let a subsequent event replace this warning.
+						applyAttemptResponseHeaders()
+						if !clientDisconnected && flushBuffered() == nil {
+							_, _ = w.WriteString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), dataBytes, failedMessage))
+							flusher.Flush()
+						}
+						streamEarlyErr = errOpenAICyberPolicyForwarded
+						return
+					}
+					sawBareError = false
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
 				if !outputStarted && !cyberHit {
@@ -1175,6 +1184,10 @@ func (p *openAICompatSSEFrameParser) AddLine(line string) (openAICompatSSEFrame,
 	}
 	if data, ok := extractOpenAISSEDataLine(line); ok {
 		p.dataLines = append(p.dataLines, data)
+	} else if bareOpenAICyberWarning(line) {
+		p.eventType = ""
+		p.dataLines = nil
+		return openAICompatSSEFrame{EventType: "error", Data: strings.TrimSpace(line)}, true
 	}
 	return openAICompatSSEFrame{}, false
 }
@@ -1195,6 +1208,11 @@ func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {
 
 func openAICompatPayloadWithEventType(payload, eventType string) string {
 	eventType = strings.TrimSpace(eventType)
+	if eventType == "" && strings.Contains(payload, `"code"`) {
+		if hit, _, _ := detectOpenAICyberPolicy([]byte(payload)); hit {
+			eventType = "error"
+		}
+	}
 	if eventType == "" || strings.TrimSpace(payload) == "" || strings.TrimSpace(payload) == "[DONE]" {
 		return payload
 	}
@@ -1211,6 +1229,11 @@ func openAICompatPayloadWithEventType(payload, eventType string) string {
 func effectiveOpenAISSEEventType(payload []byte, eventType string) string {
 	if payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String()); payloadType != "" {
 		return payloadType
+	}
+	if eventType == "" && bytes.Contains(payload, []byte(`"code"`)) {
+		if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+			return "error"
+		}
 	}
 	return strings.TrimSpace(eventType)
 }
@@ -1871,6 +1894,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	// "event:" (e.g. compact tool output), causing those JSON bodies to be
 	// misrouted into handleSSEToJSON and lose their usage accounting.
 	bodyLooksLikeSSE := bodyHasSSEFraming(body)
+	if !bodyLooksLikeSSE && s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+		return nil, errOpenAICyberPolicyForwarded
+	}
 
 	// Detect SSE responses for ALL account types via Content-Type header.
 	// Some OpenAI-compatible upstreams (including other sub2api instances)
@@ -1991,6 +2017,9 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	bodyText := string(body)
 	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, terminalPayload) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		msg := extractOpenAISSEErrorMessage(terminalPayload)
 		if msg == "" {
 			msg = "Upstream compact response failed"
@@ -2084,7 +2113,14 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 func extractOpenAISSETerminalEvent(body string) (string, []byte, bool) {
 	var terminalType string
 	var terminalPayload []byte
+	var cyberHit bool
 	forEachOpenAISSEFrame(body, func(eventType string, data []byte) {
+		if cyberHit {
+			return
+		}
+		if eventType == "error" || eventType == "response.failed" {
+			cyberHit, _, _ = detectOpenAICyberPolicy(data)
+		}
 		switch eventType {
 		case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
 			terminalType = eventType
@@ -2124,6 +2160,9 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
 	if code == "" {
 		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
+	}
+	if hit, cyberCode, _ := detectOpenAICyberPolicy(source); hit {
+		code = cyberCode
 	}
 	if code == "" {
 		code = "upstream_error"
@@ -2168,7 +2207,7 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
-var openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment"}
+var openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment", "misalignment"}
 
 // stripOpenAISafetyReviewDetailsForClient removes the upstream safety-review body
 // from a client-visible response.failed / error event. A shared OAuth account can
@@ -2226,6 +2265,15 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	isFailedEvent := eventType == "response.failed"
 	if (!isFailedEvent && eventType != "error") || len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload, false
+	}
+	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+		updated, ok := stripOpenAISafetyReviewDetailsForClientEvent(payload, eventType)
+		if ok && !gjson.GetBytes(updated, "type").Exists() {
+			if typed, err := sjson.SetBytes(updated, "type", eventType); err == nil {
+				updated = typed
+			}
+		}
+		return updated, ok && !bytes.Equal(updated, payload)
 	}
 	updated := payload
 	// 容量降载码对 Codex CLI 是致命错误；事件既然要写给客户端（failover 已不可用），

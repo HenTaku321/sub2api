@@ -1042,6 +1042,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		lease, acquireErr := pool.Acquire(acquireCtx, req)
 		acquireCancel()
 		var dialErr *openAIWSDialError
+		if errors.As(acquireErr, &dialErr) && dialErr != nil && s.relayOpenAICyberPolicyHTTPError(c, account, dialErr.StatusCode, dialErr.ResponseBody, writeClientMessage) {
+			if hooks != nil && hooks.AfterTurn != nil {
+				hooks.AfterTurn(turn, nil, errOpenAICyberPolicyForwarded)
+			}
+			return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "cyber_policy", errOpenAICyberPolicyForwarded)
+		}
 		if acquireErr != nil && s.isAgentIdentityAccount(ctx, account) && errors.As(acquireErr, &dialErr) && isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried {
 			agentTaskRecoveryTried = true
 			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
@@ -1227,11 +1233,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if openAIWSMessageShouldParseUsage(eventType, upstreamMessage) {
 				parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 			}
-			if eventType == "error" || eventType == "response.failed" {
-				markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
-			}
-			terminateOnRelayedError := false
-			if eventType == "error" {
+			isFailure := eventType == "error" || eventType == "response.failed"
+			cyberHit := isFailure && markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+			terminateOnRelayedError := cyberHit && eventType == "error"
+			if eventType == "error" && !cyberHit {
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(upstreamMessage)
 				statusCode := openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage)
@@ -1339,7 +1344,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					terminateOnRelayedError = true
 				}
 			}
-			if !wroteDownstream && (eventType == "error" || eventType == "response.failed") {
+			if !wroteDownstream && isFailure && !cyberHit {
 				_, _, message := parseOpenAIWSErrorEventFields(upstreamMessage)
 				if failure := s.configuredOpenAIWSFailoverError(account, openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage), lease.HandshakeHeaders(), upstreamMessage, message); failure != nil {
 					if eventType == "response.failed" {
@@ -1392,8 +1397,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
 						clientMessage = stripped
 					}
+					if cyberHit {
+						clientMessage = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, clientMessage)
+					}
 				}
 				if err := writeClientMessage(clientMessage); err != nil {
+					if cyberHit {
+						return nil, errOpenAICyberPolicyForwarded
+					}
 					if isOpenAIWSClientDisconnectError(err) {
 						clientDisconnected = true
 						closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
@@ -1418,6 +1429,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			if isTerminalEvent || terminateOnRelayedError {
+				if cyberHit && eventType == "error" {
+					// A paired response.failed may still be queued on this lease.
+					return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "cyber_policy", errOpenAICyberPolicyForwarded)
+				}
 				terminalEvent := "error"
 				if isTerminalEvent {
 					terminalEvent = s.handleOpenAIWSTerminalTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
@@ -2107,7 +2122,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				continue
 			}
 			finalErr := relayErr
-			if unwrapped := errors.Unwrap(relayErr); unwrapped != nil {
+			if unwrapped := errors.Unwrap(relayErr); unwrapped != nil && !errors.Is(relayErr, errOpenAICyberPolicyForwarded) {
 				finalErr = unwrapped
 			}
 			if hooks != nil && hooks.AfterTurn != nil {

@@ -74,6 +74,11 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 	line := s.scanner.Text()
 	data, ok := extractOpenAISSEDataLine(line)
 	if !ok {
+		if bareOpenAICyberWarning(line) {
+			s.current = "data: " + strings.TrimSpace(line)
+			s.pending = []string{""}
+			return true
+		}
 		s.current = line
 		return true
 	}

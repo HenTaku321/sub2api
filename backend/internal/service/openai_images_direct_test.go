@@ -17,6 +17,61 @@ func directImagesTestAccount() *Account {
 		Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-account"}}
 }
 
+func TestForwardImagesCyberPolicyStopsRecovery(t *testing.T) {
+	const warning = `{"error":{"type":"rate_limit_error","code":"cyber_policy","message":"Policy blocked","misalignment":"private review"}}`
+	const streamWarning = "data: " + warning + "\n\n" + `data: {"type":"image_generation.completed","b64_json":"late output"}` + "\n\n"
+	for _, tc := range []struct {
+		name, model, payload string
+		status               int
+		stream, apiKey       bool
+	}{
+		{"endpoint_unavailable", "gpt-image-2", warning, 404, false, false},
+		{"api_key", "gpt-image-2", warning, 200, false, true},
+		{"api_key_sse", "gpt-image-2", streamWarning, 200, true, true},
+		{"direct", "gpt-image-2", warning, 200, false, false},
+		{"direct_sse", "gpt-image-2", streamWarning, 200, true, false},
+		{"direct_json_stream", "gpt-image-2", warning, 200, true, false},
+		{"responses", "gpt-image-1", warning, 200, false, false},
+		{"responses_buffered_sse", "gpt-image-1", streamWarning, 200, false, false},
+		{"responses_sse", "gpt-image-1", streamWarning, 200, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":%q,"prompt":"draw a cat","stream":%t}`, tc.model, tc.stream))
+			c, rec := newOpenAIImagesTestContext(t, body)
+			response := newOpenAIRejectedFieldTestResponse(tc.status, tc.payload)
+			if strings.HasPrefix(tc.payload, "data:") {
+				response.Header.Set("Content-Type", "text/event-stream")
+			}
+			upstream := &httpUpstreamRecorder{resp: response}
+			svc := newOpenAIImagesTestService(upstream)
+			account := directImagesTestAccount()
+			if tc.apiKey {
+				account = newOpenAIImagesAPIKeyAccount()
+				svc.cfg.Gateway.ImageStreamDataIntervalTimeout = 5
+			}
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			result, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, "")
+			require.ErrorIs(t, err, errOpenAICyberPolicyForwarded)
+			require.Nil(t, result)
+			require.Len(t, upstream.bodies, 1)
+			mark := GetOpsCyberPolicy(c)
+			require.NotNil(t, mark)
+			require.Equal(t, tc.status, mark.UpstreamStatus)
+			out := rec.Body.String()
+			require.Equal(t, 1, strings.Count(out, "Policy blocked"), out)
+			require.Contains(t, out, "cyber_policy")
+			require.NotContains(t, out, "private review")
+			require.NotContains(t, out, "late output")
+			if tc.stream {
+				require.Contains(t, out, "event: error")
+			} else {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+			}
+		})
+	}
+}
+
 func TestCodexDirectImagesRouting(t *testing.T) {
 	for _, model := range []string{"gpt-image-1.5", "gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare-2026-09-08", "gpt-image-2.5-sunburst-2026-09-08", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"} {
 		t.Run(model, func(t *testing.T) {

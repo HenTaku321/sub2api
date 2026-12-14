@@ -160,6 +160,9 @@ func TestForwardOpenAIWSV2_MarksCyberPolicyForFailureEventShapes(t *testing.T) {
 				require.NotNil(t, result)
 			}
 
+			require.Len(t, captureConn.writes, 1)
+			require.Contains(t, recorder.Body.String(), "cyber_policy")
+			require.Contains(t, recorder.Body.String(), extractOpenAISSEErrorMessage(tt.upstreamEvent))
 			mark := GetOpsCyberPolicy(c)
 			require.NotNil(t, mark)
 			require.Equal(t, "cyber_policy", mark.Code)
