@@ -57,7 +57,7 @@ jobs:
           go test -tags=unit
           ./internal/service ./internal/handler/admin ./internal/repository
           ./internal/handler ./internal/pkg/openai ./internal/pkg/apicompat
-          -run 'TestDuplicateAccount|TestAccountHandlerSyncUpstreamModels|Test.*ServiceTier|Test.*GPT63|Test.*AutoResetCredit|Test.*RPM|Test.*FillMissing|TestOpenAICodexPreservedHeaders|TestOpenAIBuildUpstreamRequest|Test.*Cyber'
+          -run 'TestDuplicateAccount|TestAccountHandlerSyncUpstreamModels|Test.*ServiceTier|Test.*GPT63|Test.*AutoResetCredit|Test.*RPM|Test.*FillMissing|TestOpenAICodexPreservedHeaders|TestOpenAIBuildUpstreamRequest|Test.*Cyber|TestImageStream|TestCodexDirectImages'
           -count=1 -timeout=10m
       - name: Account duplication and search database integration tests
         working-directory: backend

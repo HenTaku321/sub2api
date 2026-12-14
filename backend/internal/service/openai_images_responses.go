@@ -1370,6 +1370,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 		return OpenAIUsage{}, 0, nil, err
 	}
 
+	if markBufferedOpenAIImagesCyberPolicy(c, resp.StatusCode, body) {
+		return OpenAIUsage{}, 0, nil, errOpenAIImagesCyberPolicy
+	}
 	var usage OpenAIUsage
 	forEachOpenAISSEDataPayload(string(body), func(data []byte) {
 		s.parseOpenAIImagesSSEUsageBytes(data, &usage)
@@ -1480,6 +1483,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		}
 		s.parseOpenAIImagesSSEUsageBytes(dataBytes, &usage)
 		if !gjson.ValidBytes(dataBytes) {
+			return
+		}
+		if bytes.Contains(dataBytes, []byte(`"code"`)) && markOpenAICyberPolicyEvent(c, dataBytes, resp.StatusCode, &usage) {
+			processDataErr = errOpenAIImagesCyberPolicy
 			return
 		}
 		if meta, eventCreatedAt, ok := extractOpenAIResponsesImageMetaFromLifecycleEvent(dataBytes); ok {
@@ -1607,7 +1614,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		if len(line) == 0 {
 			return false, nil
 		}
-		sseData.AddLine(string(line), processData)
+		if bareOpenAICyberWarning(string(line)) {
+			processData(line)
+		} else {
+			sseData.AddLine(string(line), processData)
+		}
 		if processDataErr != nil {
 			return true, processDataErr
 		}

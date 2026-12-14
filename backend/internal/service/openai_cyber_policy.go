@@ -164,20 +164,23 @@ func writeOpenAICyberPolicyResponse(c *gin.Context, account *Account, status int
 	if !markOpenAICyberPolicyEvent(c, payload, status, nil) {
 		return false
 	}
-	mark := GetOpsCyberPolicy(c)
+	writeMarkedOpenAICyberPolicyResponse(c, account, GetOpsCyberPolicy(c))
+	return true
+}
+
+func writeMarkedOpenAICyberPolicyResponse(c *gin.Context, account *Account, mark *CyberPolicyMark) {
 	msg := openAICyberClientMessage(account, mark.Message)
-	setOpsUpstreamError(c, status, msg, truncateString(mark.Body, 2048))
+	setOpsUpstreamError(c, mark.UpstreamStatus, msg, truncateString(mark.Body, 2048))
 	MarkResponseCommitted(c)
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	if StopOpenAICompactSSEKeepaliveCommitted(c) || gatewaySSEStarted(c) {
 		writeOpenAICompactSSEFailureWithCode(c, http.StatusBadRequest, mark.Code, msg)
-		return true
+		return
 	}
 	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), nil)
 	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
 		"type": "invalid_request_error", "code": mark.Code, "message": msg,
 	}})
-	return true
 }
 
 // HTTP bridge and failed WebSocket handshakes share the same client event.
