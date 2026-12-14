@@ -98,6 +98,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		return fmt.Errorf("responses input_tokens: read upstream response: %w", err)
 	}
 
+	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		return errOpenAICyberPolicyForwarded
+	}
 	if resp.StatusCode >= 400 {
 		if isOpenAIResponsesInputTokensUnsupported(account, resp.StatusCode, respBody) {
 			writeOpenAIResponsesInputTokensFallback(c, account, prepared, resp.StatusCode, "upstream_unsupported")
@@ -342,6 +345,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("read input_tokens response: %w", err)
 	}
 
+	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeAnthropicError) {
+		return errOpenAICyberPolicyForwarded
+	}
 	if resp.StatusCode >= 400 {
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if account.Type == AccountTypeOAuth && isOpenAIOAuthInputTokensUnsupported(resp.StatusCode, respBody) {

@@ -20,6 +20,69 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestChatFallbackCyberPolicyStopsConversion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const warning = `{"error":{"code":"cyber_policy","message":"Policy blocked","misalignment":"private review"}}`
+	for _, endpoint := range []string{"/v1/responses", "/v1/messages"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", endpoint, stream), func(t *testing.T) {
+				body := []byte(fmt.Sprintf(`{"model":"gpt-5.4","input":"hello","stream":%t}`, stream))
+				if endpoint == "/v1/messages" {
+					body = []byte(fmt.Sprintf(`{"model":"gpt-5.4","max_tokens":1024,"messages":[{"role":"user","content":"hello"}],"stream":%t}`, stream))
+				}
+				payload := warning
+				if stream {
+					payload = strings.Join([]string{
+						`data: {"id":"chatcmpl_test","choices":[{"index":0,"delta":{"content":"hello"}}]}`,
+						"data: " + warning,
+						`data: {"id":"chatcmpl_test","choices":[{"index":0,"delta":{"content":"late output"},"finish_reason":"stop"}]}`,
+						"data: [DONE]", "",
+					}, "\n\n")
+				}
+				response := newOpenAIRejectedFieldTestResponse(http.StatusOK, payload)
+				if stream {
+					response.Header.Set("Content-Type", "text/event-stream")
+				}
+				upstream := &httpUpstreamRecorder{resp: response}
+				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				var result *OpenAIForwardResult
+				var err error
+				if endpoint == "/v1/messages" {
+					result, err = svc.ForwardAsAnthropic(context.Background(), c, forceChatMessagesFallbackAccount(), body, "", "gpt-5.4")
+				} else {
+					result, err = svc.Forward(context.Background(), c, forceChatResponsesFallbackAccount(), body)
+				}
+				require.ErrorIs(t, err, errOpenAICyberPolicyForwarded)
+				require.Nil(t, result)
+				require.Len(t, upstream.bodies, 1)
+				require.Equal(t, "/v1/chat/completions", upstream.lastReq.URL.Path)
+				mark := GetOpsCyberPolicy(c)
+				require.NotNil(t, mark)
+				require.Equal(t, http.StatusOK, mark.UpstreamStatus)
+				out := rec.Body.String()
+				require.Equal(t, 1, strings.Count(out, "Policy blocked"), out)
+				for _, unexpected := range []string{"private review", "late output", "response.completed", "message_stop", "[DONE]"} {
+					require.NotContains(t, out, unexpected)
+				}
+				if endpoint == "/v1/responses" {
+					require.Contains(t, out, "cyber_policy")
+				}
+				if !stream {
+					require.Equal(t, http.StatusBadRequest, rec.Code)
+				} else if endpoint == "/v1/messages" {
+					require.Contains(t, out, "event: error")
+				} else {
+					require.Contains(t, out, "event: response.failed")
+				}
+			})
+		}
+	}
+}
+
 func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {

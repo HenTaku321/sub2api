@@ -15,6 +15,53 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestOpenAICyberPolicyStopsTokenEstimationAndEmbeddingFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const warning = `{"error":{"code":"cyber_policy","message":"Policy blocked: input_tokens not found","misalignment":"private review"}}`
+	for _, tc := range []struct {
+		name, endpoint, body string
+		status               int
+	}{
+		{"input_tokens", "/v1/responses/input_tokens", `{"model":"gpt-5.4","input":"hello"}`, 404},
+		{"count_tokens", "/v1/messages/count_tokens", `{"model":"gpt-5.4","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}`, 404},
+		{"embeddings_rate_limit", "/v1/embeddings", `{"model":"text-embedding-3-small","input":"hello"}`, 429},
+		{"embeddings_error", "/v1/embeddings", `{"model":"text-embedding-3-small","input":"hello"}`, 503},
+		{"embeddings_json", "/v1/embeddings", `{"model":"text-embedding-3-small","input":"hello"}`, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := newOpenAIRejectedFieldTestResponse(tc.status, warning)
+			response.Header.Set("Retry-After", "20")
+			upstream := &httpUpstreamRecorder{resp: response}
+			svc := newOpenAIRejectedFieldTestService(upstream)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.endpoint, strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			var err error
+			switch tc.endpoint {
+			case "/v1/responses/input_tokens":
+				err = svc.ForwardResponsesInputTokens(c.Request.Context(), c, compatCyberOAuthAccount(), []byte(tc.body))
+			case "/v1/messages/count_tokens":
+				err = svc.ForwardCountTokensAsAnthropic(c.Request.Context(), c, compatCyberOAuthAccount(), []byte(tc.body), "")
+			case "/v1/embeddings":
+				var result *OpenAIForwardResult
+				result, err = svc.ForwardEmbeddings(c.Request.Context(), c, newOpenAIRejectedFieldTestAccount(), []byte(tc.body), "")
+				require.Nil(t, result)
+			}
+			require.ErrorIs(t, err, errOpenAICyberPolicyForwarded)
+			require.Len(t, upstream.bodies, 1)
+			mark := GetOpsCyberPolicy(c)
+			require.NotNil(t, mark)
+			require.Equal(t, tc.status, mark.UpstreamStatus)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Empty(t, rec.Header().Get("Retry-After"))
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "Policy blocked"))
+			require.NotContains(t, rec.Body.String(), "private review")
+			require.False(t, gjson.Get(rec.Body.String(), "input_tokens").Exists())
+		})
+	}
+}
+
 func TestOpenAICyberPolicyStopsAllResponsesRetries(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const warning = `{"error":{"code":"cyber_policy","message":"prompt_cache_breakpoint is not supported on this model. Policy blocked","misalignment":"private review"}}`
@@ -31,6 +78,9 @@ func TestOpenAICyberPolicyStopsAllResponsesRetries(t *testing.T) {
 			{"rate_limit", 429, warning, false},
 			{"proxy_error", 503, warning, false},
 			{"json_success_wrapper", 200, warning, false},
+			{"json_during_stream", 200, warning, true},
+			{"untyped_sse", 200, "data: " + warning + "\n\ndata: " + late + "\n\n", true},
+			{"untyped_buffered_sse", 200, "data: " + warning + "\n\ndata: " + late + "\n\n", false},
 			{"buffered_sse", 200, "data: " + event + "\n\ndata: " + late + "\n\n", false},
 			{"streaming_sse", 200, "data: " + event + "\n\ndata: " + late + "\n\n", true},
 		} {

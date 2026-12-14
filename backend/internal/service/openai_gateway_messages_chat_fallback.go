@@ -247,6 +247,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	}
 
 	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai messages chat fallback", requestID, startTime, emitChunk)
+	if mark := scan.CyberPolicy; mark != nil {
+		MarkResponseCommitted(c)
+		if !clientDisconnected {
+			writeStreamHeaders()
+			_, _ = c.Writer.WriteString(buildAnthropicStreamErrorSSE("invalid_request_error", openAICyberClientMessage(account, mark.Message)))
+			c.Writer.Flush()
+		}
+		return nil, errOpenAICyberPolicyForwarded
+	}
 	usage := scan.Usage
 
 	if scan.Err != nil {

@@ -277,6 +277,23 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		writeEvents(events)
 	})
 
+	if mark := scan.CyberPolicy; mark != nil {
+		MarkResponseCommitted(c)
+		writeEvents([]apicompat.ResponsesStreamEvent{{
+			Type:           "response.failed",
+			SequenceNumber: state.SequenceNumber,
+			Response: &apicompat.ResponsesResponse{
+				ID:        state.ResponseID,
+				Object:    "response",
+				CreatedAt: state.Created,
+				Model:     state.Model,
+				Status:    "failed",
+				Output:    []apicompat.ResponsesOutput{},
+				Error:     &apicompat.ResponsesError{Code: mark.Code, Message: openAICyberClientMessage(account, mark.Message)},
+			},
+		}})
+		return nil, errOpenAICyberPolicyForwarded
+	}
 	if scan.Err != nil {
 		return &OpenAIForwardResult{
 			RequestID:                     requestID,

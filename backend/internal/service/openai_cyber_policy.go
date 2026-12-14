@@ -119,6 +119,44 @@ func openAICyberClientMessage(account *Account, message string) string {
 	return "Request blocked by upstream cyber-security policy"
 }
 
+func markCCStreamCyberPolicy(c *gin.Context, payload string, status int, usage *OpenAIUsage) bool {
+	// Skip normal token deltas, but accept flat errors without an "error" envelope.
+	return strings.Contains(payload, `"code"`) && markOpenAICyberPolicyEvent(c, []byte(payload), status, usage)
+}
+
+// Some relays answer a streaming request with a single JSON error instead of
+// SSE. Only accept a complete, structured policy rejection as an extra frame.
+func bareOpenAICyberWarning(line string) bool {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"code"`) || !gjson.Valid(line) {
+		return false
+	}
+	hit, _, _ := detectOpenAICyberPolicy([]byte(line))
+	return hit
+}
+
+func extractOpenAIStreamDataLine(line string) (string, bool) {
+	if data, ok := extractOpenAISSEDataLine(line); ok {
+		return data, true
+	}
+	if bareOpenAICyberWarning(line) {
+		return strings.TrimSpace(line), true
+	}
+	return "", false
+}
+
+func writeOpenAICompatCyberPolicyResponse(c *gin.Context, account *Account, status int, body []byte, writeError compatErrorWriter) bool {
+	if !markOpenAICyberPolicyEvent(c, body, status, nil) {
+		return false
+	}
+	mark := GetOpsCyberPolicy(c)
+	msg := openAICyberClientMessage(account, mark.Message)
+	setOpsUpstreamError(c, status, msg, truncateString(mark.Body, 2048))
+	c.Writer.Header().Del("Retry-After")
+	writeError(c, http.StatusBadRequest, "invalid_request_error", msg)
+	return true
+}
+
 // A proxy may wrap a policy rejection in a retryable 429/5xx or a successful
 // SSE transport. Keep that status for ops only. Never expose review details,
 // retry headers or arbitrary upstream fields to a different downstream user.
@@ -130,7 +168,8 @@ func writeOpenAICyberPolicyResponse(c *gin.Context, account *Account, status int
 	msg := openAICyberClientMessage(account, mark.Message)
 	setOpsUpstreamError(c, status, msg, truncateString(mark.Body, 2048))
 	MarkResponseCommitted(c)
-	if openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
+	StopOpenAIImagesJSONKeepaliveCommitted(c)
+	if StopOpenAICompactSSEKeepaliveCommitted(c) || gatewaySSEStarted(c) {
 		writeOpenAICompactSSEFailureWithCode(c, http.StatusBadRequest, mark.Code, msg)
 		return true
 	}

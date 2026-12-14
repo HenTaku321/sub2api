@@ -383,7 +383,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	for scanner.Scan() {
 		line := scanner.Text()
 		refusalDetector.ObserveSSELine(line)
-		if payload, ok := extractOpenAISSEDataLine(line); ok {
+		if payload, ok := extractOpenAIStreamDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
@@ -392,7 +392,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u
 				}
-				if strings.Contains(payload, "\"error\"") && markOpenAICyberPolicyEvent(c, []byte(payload), resp.StatusCode, &usage) {
+				if markCCStreamCyberPolicy(c, payload, resp.StatusCode, &usage) {
 					MarkResponseCommitted(c)
 					if !clientDisconnected {
 						writeStreamHeaders()
@@ -564,7 +564,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
-	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeChatCompletionsError) {
 		return nil, errOpenAICyberPolicyForwarded
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))

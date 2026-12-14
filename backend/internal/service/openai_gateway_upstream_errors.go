@@ -813,10 +813,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)
 
-	if markOpenAICyberPolicyEvent(c, body, resp.StatusCode, nil) {
-		msg := openAICyberClientMessage(account, GetOpsCyberPolicy(c).Message)
-		setOpsUpstreamError(c, resp.StatusCode, msg, truncateString(string(body), 2048))
-		writeError(c, http.StatusBadRequest, "invalid_request_error", msg)
+	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, body, writeError) {
 		return nil, errOpenAICyberPolicyForwarded
 	}
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {

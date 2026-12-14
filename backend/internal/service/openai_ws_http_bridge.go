@@ -814,7 +814,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			pendingSSEEventType = ""
 			continue
 		}
-		data, ok := extractOpenAISSEDataLine(line)
+		data, ok := extractOpenAIStreamDataLine(line)
 		if !ok {
 			continue
 		}

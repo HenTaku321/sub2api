@@ -116,6 +116,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
+		if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
@@ -164,6 +167,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		return nil, fmt.Errorf("read upstream body: %w", err)
 	}
 
+	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		return nil, errOpenAICyberPolicyForwarded
+	}
 	writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
 
 	return &OpenAIForwardResult{

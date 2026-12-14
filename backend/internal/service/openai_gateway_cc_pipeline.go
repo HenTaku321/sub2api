@@ -301,6 +301,8 @@ type ccStreamScanState struct {
 	FirstTokenMs *int
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
+	// CyberPolicy 命中时立即停止读取，由调用方按客户端协议发送一次错误并跳过 finalize。
+	CyberPolicy *CyberPolicyMark
 	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
@@ -330,7 +332,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		// Ollama Cloud DeepSeek 出站：在解析成 chunk 之前把 reasoning/thinking 归一化
 		// 成 reasoning_content，让协议转换器看到与官方 DeepSeek 完全一致的形态。
 		line = applyRawChatCompletionsReasoningCompatSSELine(account, upstreamModel, line)
-		payload, ok := extractOpenAISSEDataLine(line)
+		payload, ok := extractOpenAIStreamDataLine(line)
 		if !ok {
 			continue
 		}
@@ -351,6 +353,10 @@ func (s *OpenAIGatewayService) scanCCStream(
 
 		if u := extractCCStreamUsage(payload); u != nil {
 			st.Usage = *u
+		}
+		if markCCStreamCyberPolicy(c, payload, resp.StatusCode, &st.Usage) {
+			st.CyberPolicy = GetOpsCyberPolicy(c)
+			return st
 		}
 
 		var chunk apicompat.ChatCompletionsChunk
@@ -405,6 +411,9 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
 	}
+	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeError) {
+		return nil, OpenAIUsage{}, errOpenAICyberPolicyForwarded
+	}
 
 	// Ollama Cloud DeepSeek 出站：在解析成结构体之前把 message/delta 里的
 	// reasoning/thinking 归一化成 reasoning_content，让协议转换器看到与官方
@@ -429,14 +438,16 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	return &ccResp, usage, nil
 }
 
-// writeOpenAIResponsesFallbackError 以 /v1/responses 回退路径的既有错误格式回写
-// （裸 error 对象；不调用 MarkResponseCommitted，与原内联写法保持一致）。
+// writeOpenAIResponsesFallbackError 以 /v1/responses 的错误格式回写。
 func writeOpenAIResponsesFallbackError(c *gin.Context, statusCode int, errType, message string) {
 	MarkResponseCommitted(c)
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	errBody := gin.H{"type": errType, "message": message}
+	if mark := GetOpsCyberPolicy(c); mark != nil {
+		if gatewaySSEStarted(c) {
+			writeOpenAICompactSSEFailureWithCode(c, statusCode, mark.Code, message)
+			return
+		}
+		errBody["code"] = mark.Code
+	}
+	c.JSON(statusCode, gin.H{"error": errBody})
 }

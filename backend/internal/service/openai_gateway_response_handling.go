@@ -1180,6 +1180,10 @@ func (p *openAICompatSSEFrameParser) AddLine(line string) (openAICompatSSEFrame,
 	}
 	if data, ok := extractOpenAISSEDataLine(line); ok {
 		p.dataLines = append(p.dataLines, data)
+	} else if bareOpenAICyberWarning(line) {
+		p.eventType = ""
+		p.dataLines = nil
+		return openAICompatSSEFrame{EventType: "error", Data: strings.TrimSpace(line)}, true
 	}
 	return openAICompatSSEFrame{}, false
 }
@@ -1200,6 +1204,11 @@ func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {
 
 func openAICompatPayloadWithEventType(payload, eventType string) string {
 	eventType = strings.TrimSpace(eventType)
+	if eventType == "" && strings.Contains(payload, `"code"`) {
+		if hit, _, _ := detectOpenAICyberPolicy([]byte(payload)); hit {
+			eventType = "error"
+		}
+	}
 	if eventType == "" || strings.TrimSpace(payload) == "" || strings.TrimSpace(payload) == "[DONE]" {
 		return payload
 	}
@@ -1216,6 +1225,11 @@ func openAICompatPayloadWithEventType(payload, eventType string) string {
 func effectiveOpenAISSEEventType(payload []byte, eventType string) string {
 	if payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String()); payloadType != "" {
 		return payloadType
+	}
+	if eventType == "" && bytes.Contains(payload, []byte(`"code"`)) {
+		if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+			return "error"
+		}
 	}
 	return strings.TrimSpace(eventType)
 }
@@ -2189,7 +2203,7 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
-var openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment"}
+var openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment", "misalignment"}
 
 // stripOpenAISafetyReviewDetailsForClient removes the upstream safety-review body
 // from a client-visible response.failed / error event. A shared OAuth account can
@@ -2248,6 +2262,15 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if (!isFailedEvent && eventType != "error") || len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload, false
 	}
+	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+		updated, ok := stripOpenAISafetyReviewDetailsForClientEvent(payload, eventType)
+		if ok && !gjson.GetBytes(updated, "type").Exists() {
+			if typed, err := sjson.SetBytes(updated, "type", eventType); err == nil {
+				updated = typed
+			}
+		}
+		return updated, ok && !bytes.Equal(updated, payload)
+	}
 	updated := payload
 	// 容量降载码对 Codex CLI 是致命错误；事件既然要写给客户端（failover 已不可用），
 	// 就改写为客户端可重试的错误码。error 帧与 response.failed 都要改：上游降载
@@ -2260,9 +2283,6 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 		return payload, false
 	}
 	updated = next
-	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
-		return updated, !bytes.Equal(updated, payload)
-	}
 	if !isFailedEvent {
 		return updated, !bytes.Equal(updated, payload)
 	}
