@@ -1061,6 +1061,18 @@ func accountNameSearch(search string) (dbpredicate.Account, error) {
 }
 
 func (r *accountRepository) accountListFilteredQuery(platform, accountType, status, search string, groupID int64, privacyMode string) (*dbent.AccountQuery, error) {
+	q := r.accountListBaseQuery(platform, accountType, status, groupID, privacyMode)
+	if search = strings.TrimSpace(search); search != "" {
+		nameFilter, err := accountNameSearch(search)
+		if err != nil {
+			return nil, err
+		}
+		q = q.Where(nameFilter)
+	}
+	return q, nil
+}
+
+func (r *accountRepository) accountListBaseQuery(platform, accountType, status string, groupID int64, privacyMode string) *dbent.AccountQuery {
 	q := r.client.Account.Query()
 
 	if platform != "" {
@@ -1130,13 +1142,6 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 			q = q.Where(dbaccount.StatusEQ(status))
 		}
 	}
-	if search = strings.TrimSpace(search); search != "" {
-		nameFilter, err := accountNameSearch(search)
-		if err != nil {
-			return nil, err
-		}
-		q = q.Where(nameFilter)
-	}
 	if groupID == service.AccountListGroupUngrouped {
 		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
 	} else if groupID > 0 {
@@ -1157,7 +1162,7 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 		}))
 	}
 
-	return q, nil
+	return q
 }
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, *pagination.PaginationResult, error) {
