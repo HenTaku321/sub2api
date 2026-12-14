@@ -792,11 +792,11 @@ func (s *OpenAIGatewayService) ForwardImages(
 		c.Header("Content-Type", "text/event-stream")
 		c.Writer.Header().Del("Retry-After")
 		payload := buildOpenAIImagesStreamErrorBodyFromUpstream(&OpenAIImagesUpstreamError{
-			ErrorType: "invalid_request_error", Code: mark.Code, Message: openAICyberClientMessage(account, mark.Message),
+			ErrorType: "invalid_request_error", Code: mark.Code, Message: s.openAICyberClientMessage(c, account, mark.Message),
 		})
 		_ = s.writeOpenAIImagesStreamEvent(c, c.Writer, "error", payload)
 	} else {
-		writeMarkedOpenAICyberPolicyResponse(c, account, mark)
+		s.writeMarkedOpenAICyberPolicyResponse(c, account, mark)
 	}
 	return nil, errOpenAICyberPolicyForwarded
 }
@@ -878,7 +878,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
-		if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))

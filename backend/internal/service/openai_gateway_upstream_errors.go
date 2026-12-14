@@ -563,7 +563,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
 
-	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+	if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
 		return nil, errOpenAICyberPolicyForwarded
 	}
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {
@@ -813,7 +813,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(context.Background(), account, body)
 
-	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, body, writeError) {
+	if s.writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, body, writeError) {
 		return nil, errOpenAICyberPolicyForwarded
 	}
 	if account != nil && account.Platform == PlatformGrok && isGrokContentPolicyRejection(resp.StatusCode, body) {

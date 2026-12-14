@@ -262,6 +262,9 @@ func markOpenAIWSClientVisibleFailure(c *gin.Context, eventType string, payload 
 	if message == "" {
 		message = "upstream websocket request failed"
 	}
+	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+		message = openAICyberFallbackMessage
+	}
 	MarkOpsStreamFailure(c, errType, code, message, status)
 }
 

@@ -98,7 +98,7 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		return fmt.Errorf("responses input_tokens: read upstream response: %w", err)
 	}
 
-	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+	if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 		return errOpenAICyberPolicyForwarded
 	}
 	if resp.StatusCode >= 400 {
@@ -345,7 +345,7 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("read input_tokens response: %w", err)
 	}
 
-	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeAnthropicError) {
+	if s.writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeAnthropicError) {
 		return errOpenAICyberPolicyForwarded
 	}
 	if resp.StatusCode >= 400 {

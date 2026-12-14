@@ -632,7 +632,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
-		if relayOpenAICyberPolicyHTTPError(c, account, resp.StatusCode, respBody, writeClientMessage) {
+		if s.relayOpenAICyberPolicyHTTPError(c, account, resp.StatusCode, respBody, writeClientMessage) {
 			return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "cyber_policy", errOpenAICyberPolicyForwarded)
 		}
 		if resp.StatusCode == http.StatusBadRequest &&
@@ -960,6 +960,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
 				clientMessage = stripped
+			}
+			if cyberHit {
+				clientMessage = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, clientMessage)
 			}
 		}
 		if !clientDisconnected && !suppressClientMessage {

@@ -1093,7 +1093,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	MarkResponseCommitted(c)
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
 
-	if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+	if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
 		return errOpenAICyberPolicyForwarded
 	}
 
@@ -2453,12 +2453,17 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				cyberHit = markOpenAICyberPolicyEvent(c, dataBytes, http.StatusOK, usage)
 				if cyberHit {
 					stopKeepalive()
+					failedMessage = sanitizeOpenAICyberPolicyClientMessage(account, failedMessage, true)
+					dataBytes = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, dataBytes)
 					MarkResponseCommitted(c)
 					bareErrorAccountSideEffectsPending = false
 					if codexFailureTerminal && eventType == "error" {
+						bareErrorPayload = dataBytes
 						ensureResponseFailedTerminal()
 						return resultWithUsage(), errOpenAICyberPolicyForwarded
 					}
+					trimmedData = strings.TrimSpace(string(dataBytes))
+					line = "data: " + string(dataBytes)
 					sawBareError = false
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
@@ -2696,7 +2701,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// so OAuth accounts also fall back to the body framing (same rule as
 	// handleNonStreamingResponse).
 	bodyLooksLikeSSE := bodyHasSSEFraming(body)
-	if !bodyLooksLikeSSE && writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+	if !bodyLooksLikeSSE && s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
 		return nil, errOpenAICyberPolicyForwarded
 	}
 	if isEventStreamResponse(resp.Header) {
@@ -2774,7 +2779,7 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 	bodyText := string(body)
 	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
-		if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, terminalPayload) {
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, terminalPayload) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
 		msg := extractOpenAISSEErrorMessage(terminalPayload)

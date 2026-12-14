@@ -40,3 +40,41 @@ func TestUpdateSettingsCyberAllowlistRoundTripAndImmediateRefresh(t *testing.T) 
 	require.NoError(t, svc.UpdateSettings(ctx, settings))
 	require.False(t, svc.IsCyberPolicyUserAllowlisted(ctx, 12))
 }
+
+func TestUpdateSettingsCyberPolicyRedactionRoundTripAndImmediateRefresh(t *testing.T) {
+	ctx := context.Background()
+	repo := &cyberAllowlistSettingsRepo{authSourceDefaultsRepoStub{values: map[string]string{}}}
+	svc := NewSettingService(repo, &config.Config{})
+	resetGatewayForwardingSettingsCacheForTest(t)
+	defer svc.refreshCachedSettings(&SystemSettings{})
+
+	require.True(t, svc.parseSettings(repo.values).CyberPolicyRedactionEnabled)
+	require.True(t, svc.IsCyberPolicyRedactionEnabled(ctx), "missing setting must default to redaction enabled")
+	settings := &SystemSettings{CyberPolicyRedactionEnabled: false}
+	require.NoError(t, svc.UpdateSettings(ctx, settings))
+	require.Equal(t, "false", repo.values[SettingKeyCyberPolicyRedactionEnabled])
+	require.False(t, svc.IsCyberPolicyRedactionEnabled(ctx), "setting update must invalidate runtime cache")
+
+	settings.CyberPolicyRedactionEnabled = true
+	require.NoError(t, svc.UpdateSettings(ctx, settings))
+	require.True(t, svc.IsCyberPolicyRedactionEnabled(ctx))
+}
+
+type cyberRedactionReadErrorRepo struct{ fakeSettingRepo }
+
+func (r *cyberRedactionReadErrorRepo) GetValue(ctx context.Context, key string) (string, error) {
+	if key == SettingKeyCyberPolicyRedactionEnabled {
+		return "false", context.DeadlineExceeded
+	}
+	return r.fakeSettingRepo.GetValue(ctx, key)
+}
+
+func TestCyberPolicyRedactionDefaultsOnForInvalidOrUnavailableSettings(t *testing.T) {
+	ctx := context.Background()
+	for _, repo := range []SettingRepository{
+		&cyberRedactionReadErrorRepo{},
+		&fakeSettingRepo{vals: map[string]string{SettingKeyCyberPolicyRedactionEnabled: "invalid"}},
+	} {
+		require.True(t, NewSettingService(repo, &config.Config{}).IsCyberPolicyRedactionEnabled(ctx))
+	}
+}

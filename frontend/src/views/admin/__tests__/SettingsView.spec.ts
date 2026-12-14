@@ -1460,6 +1460,30 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(showSuccess).toHaveBeenCalledWith("上游倍率自动探测设置已保存");
   });
 
+  it.each([
+    { stored: undefined, initial: true },
+    { stored: false, initial: false },
+  ])("loads Cyber warning redaction as $initial and saves the new value", async ({ stored, initial }) => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      ...(stored === undefined ? {} : { cyber_policy_redaction_enabled: stored }),
+      cyber_session_block_enabled: false,
+      risk_control_enabled: false,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get('[data-testid="cyber-policy-redaction-toggle"]');
+    expect((toggle.element as HTMLInputElement).checked).toBe(initial);
+    await toggle.setValue(!initial);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      cyber_policy_redaction_enabled: !initial,
+      cyber_session_block_enabled: false,
+      risk_control_enabled: false,
+    }));
+  });
+
   it("loads and saves configurable Grok cross-client model mapping", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

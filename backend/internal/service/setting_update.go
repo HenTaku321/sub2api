@@ -453,6 +453,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, err
 	}
 	updates[SettingKeyCyberPolicyUserAllowlist] = settings.CyberPolicyUserAllowlist
+	updates[SettingKeyCyberPolicyRedactionEnabled] = strconv.FormatBool(settings.CyberPolicyRedactionEnabled)
 	if settings.CyberSessionBlockTTLSeconds > 0 {
 		updates[SettingKeyCyberSessionBlockTTLSeconds] = strconv.Itoa(settings.CyberSessionBlockTTLSeconds)
 	}

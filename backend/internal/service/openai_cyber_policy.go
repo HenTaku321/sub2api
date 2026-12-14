@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // opsCyberPolicyKey 在 gin context 中携带 cyber_policy 命中标记。
@@ -112,11 +116,80 @@ func markOpenAICyberPolicyEvent(c *gin.Context, payload []byte, upstreamStatus i
 	return true
 }
 
-func openAICyberClientMessage(account *Account, message string) string {
-	if msg := sanitizeOpenAIPassthroughClientErrorText(account, message); msg != "" {
-		return msg
+const openAICyberFallbackMessage = "Request blocked by upstream cyber-security policy"
+
+func (s *OpenAIGatewayService) cyberPolicyRedactionEnabled(c *gin.Context) bool {
+	if s == nil || s.settingService == nil {
+		return true
 	}
-	return "Request blocked by upstream cyber-security policy"
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	return s.settingService.IsCyberPolicyRedactionEnabled(ctx)
+}
+
+func (s *OpenAIGatewayService) openAICyberClientMessage(c *gin.Context, account *Account, message string) string {
+	return sanitizeOpenAICyberPolicyClientMessage(account, message, s.cyberPolicyRedactionEnabled(c))
+}
+
+// The display setting only applies to account identity. Never echo gateway credentials.
+func sanitizeOpenAICyberPolicyClientMessage(account *Account, message string, redactIdentity bool) string {
+	text := sanitizeUpstreamErrorMessage(strings.TrimSpace(message))
+	if account != nil && text != "" {
+		for _, key := range SensitiveCredentialKeys {
+			if secret := strings.TrimSpace(account.GetCredential(key)); secret != "" {
+				text = strings.ReplaceAll(text, secret, "[redacted]")
+			}
+		}
+		if redactIdentity {
+			for _, key := range []string{"chatgpt_account_id", "chatgpt_user_id", "organization_id", "email"} {
+				if value := strings.TrimSpace(account.GetCredential(key)); len(value) >= 3 {
+					text = replaceCaseInsensitive(text, value, "[redacted]")
+				}
+			}
+		}
+		if base, err := url.Parse(strings.TrimSpace(account.GetCredential("base_url"))); err == nil {
+			if base.User != nil {
+				text = strings.ReplaceAll(text, base.User.String()+"@", "[redacted]@")
+				if password, ok := base.User.Password(); ok && password != "" {
+					text = strings.ReplaceAll(text, password, "[redacted]")
+				}
+			}
+			if redactIdentity {
+				text = replaceCaseInsensitive(text, base.Hostname(), "[upstream]")
+			}
+		}
+	}
+	if text == "" {
+		return openAICyberFallbackMessage
+	}
+	return text
+}
+
+// Only change the outgoing warning fields, leaving the original mark, usage and other frames intact.
+func (s *OpenAIGatewayService) sanitizeOpenAICyberPolicyPayloadForClient(c *gin.Context, account *Account, payload []byte) []byte {
+	if !bytes.Contains(payload, []byte(`"code"`)) {
+		return payload
+	}
+	if hit, _, _ := detectOpenAICyberPolicy(payload); !hit {
+		return payload
+	}
+	redact := s.cyberPolicyRedactionEnabled(c)
+	for _, path := range []string{"error.message", "response.error.message", "message"} {
+		value := gjson.GetBytes(payload, path)
+		if !value.Exists() {
+			continue
+		}
+		message := sanitizeOpenAICyberPolicyClientMessage(account, value.Str, redact)
+		if message == value.Str {
+			continue
+		}
+		if next, err := sjson.SetBytes(payload, path, message); err == nil {
+			payload = next
+		}
+	}
+	return payload
 }
 
 func markCCStreamCyberPolicy(c *gin.Context, payload string, status int, usage *OpenAIUsage) bool {
@@ -145,14 +218,22 @@ func extractOpenAIStreamDataLine(line string) (string, bool) {
 	return "", false
 }
 
-func writeOpenAICompatCyberPolicyResponse(c *gin.Context, account *Account, status int, body []byte, writeError compatErrorWriter) bool {
+func (s *OpenAIGatewayService) openAICyberHTTPMessage(c *gin.Context, account *Account, mark *CyberPolicyMark) string {
+	// Ops always uses the redacted text. The full evidence stays in CyberPolicyMark.
+	redacted := sanitizeOpenAICyberPolicyClientMessage(account, mark.Message, true)
+	setOpsUpstreamError(c, mark.UpstreamStatus, redacted, "")
+	c.Writer.Header().Del("Retry-After")
+	if s.cyberPolicyRedactionEnabled(c) {
+		return redacted
+	}
+	return sanitizeOpenAICyberPolicyClientMessage(account, mark.Message, false)
+}
+
+func (s *OpenAIGatewayService) writeOpenAICompatCyberPolicyResponse(c *gin.Context, account *Account, status int, body []byte, writeError compatErrorWriter) bool {
 	if !markOpenAICyberPolicyEvent(c, body, status, nil) {
 		return false
 	}
-	mark := GetOpsCyberPolicy(c)
-	msg := openAICyberClientMessage(account, mark.Message)
-	setOpsUpstreamError(c, status, msg, truncateString(mark.Body, 2048))
-	c.Writer.Header().Del("Retry-After")
+	msg := s.openAICyberHTTPMessage(c, account, GetOpsCyberPolicy(c))
 	writeError(c, http.StatusBadRequest, "invalid_request_error", msg)
 	return true
 }
@@ -160,17 +241,16 @@ func writeOpenAICompatCyberPolicyResponse(c *gin.Context, account *Account, stat
 // A proxy may wrap a policy rejection in a retryable 429/5xx or a successful
 // SSE transport. Keep that status for ops only. Never expose review details,
 // retry headers or arbitrary upstream fields to a different downstream user.
-func writeOpenAICyberPolicyResponse(c *gin.Context, account *Account, status int, payload []byte) bool {
+func (s *OpenAIGatewayService) writeOpenAICyberPolicyResponse(c *gin.Context, account *Account, status int, payload []byte) bool {
 	if !markOpenAICyberPolicyEvent(c, payload, status, nil) {
 		return false
 	}
-	writeMarkedOpenAICyberPolicyResponse(c, account, GetOpsCyberPolicy(c))
+	s.writeMarkedOpenAICyberPolicyResponse(c, account, GetOpsCyberPolicy(c))
 	return true
 }
 
-func writeMarkedOpenAICyberPolicyResponse(c *gin.Context, account *Account, mark *CyberPolicyMark) {
-	msg := openAICyberClientMessage(account, mark.Message)
-	setOpsUpstreamError(c, mark.UpstreamStatus, msg, truncateString(mark.Body, 2048))
+func (s *OpenAIGatewayService) writeMarkedOpenAICyberPolicyResponse(c *gin.Context, account *Account, mark *CyberPolicyMark) {
+	msg := s.openAICyberHTTPMessage(c, account, mark)
 	MarkResponseCommitted(c)
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	if StopOpenAICompactSSEKeepaliveCommitted(c) || gatewaySSEStarted(c) {
@@ -184,14 +264,14 @@ func writeMarkedOpenAICyberPolicyResponse(c *gin.Context, account *Account, mark
 }
 
 // HTTP bridge and failed WebSocket handshakes share the same client event.
-func relayOpenAICyberPolicyHTTPError(c *gin.Context, account *Account, status int, payload []byte, write func([]byte) error) bool {
+func (s *OpenAIGatewayService) relayOpenAICyberPolicyHTTPError(c *gin.Context, account *Account, status int, payload []byte, write func([]byte) error) bool {
 	if !markOpenAICyberPolicyEvent(c, payload, status, nil) {
 		return false
 	}
 	mark := GetOpsCyberPolicy(c)
 	event, _ := json.Marshal(gin.H{
 		"type": "error", "sequence_number": 0, "status": http.StatusBadRequest,
-		"error": gin.H{"type": "invalid_request_error", "code": mark.Code, "message": openAICyberClientMessage(account, mark.Message)},
+		"error": gin.H{"type": "invalid_request_error", "code": mark.Code, "message": s.openAICyberClientMessage(c, account, mark.Message)},
 	})
 	if write(event) == nil {
 		markOpenAIWSClientVisibleFailure(c, "error", event)

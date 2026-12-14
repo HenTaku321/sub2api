@@ -220,7 +220,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	})
 	if err != nil {
 		var agentDialErr *openAIWSDialError
-		if errors.As(err, &agentDialErr) && agentDialErr != nil && writeOpenAICyberPolicyResponse(c, account, agentDialErr.StatusCode, agentDialErr.ResponseBody) {
+		if errors.As(err, &agentDialErr) && agentDialErr != nil && s.writeOpenAICyberPolicyResponse(c, account, agentDialErr.StatusCode, agentDialErr.ResponseBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
 		if s.isAgentIdentityAccount(ctx, account) && errors.As(err, &agentDialErr) && isAgentIdentityTaskInvalidWSDialError(agentDialErr) && agentTaskRecoveryTried != nil && !*agentTaskRecoveryTried {
@@ -479,6 +479,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if clientDisconnected {
 			return
 		}
+		message = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, message)
 		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
 			message = stripped
 		}
@@ -681,7 +682,7 @@ readLoop:
 					flushBufferedStreamEvents(eventType)
 					emitStreamMessage(message, true)
 				} else {
-					writeOpenAICyberPolicyResponse(c, account, http.StatusOK, message)
+					s.writeOpenAICyberPolicyResponse(c, account, http.StatusOK, message)
 				}
 				return nil, errOpenAICyberPolicyForwarded
 			}
@@ -831,6 +832,7 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
+		finalResponse = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, finalResponse)
 		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
 	} else {
 		flushStreamWriter(true)

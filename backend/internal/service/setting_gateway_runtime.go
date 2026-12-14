@@ -152,13 +152,14 @@ type cachedCodexRestrictionPolicy struct {
 	expiresAt int64 // unix nano
 }
 
-// cachedCyberSessionBlockRuntime cyber 会话屏蔽开关、TTL 与用户白名单缓存（60s TTL）。
+// cachedCyberSessionBlockRuntime 缓存 Cyber 会话屏蔽、用户白名单与客户端警告脱敏设置。
 // GetCyberSessionBlockRuntime 在网关请求热路径上被调用，避免每次访问 DB。
 type cachedCyberSessionBlockRuntime struct {
-	allowlistedUsers map[int64]struct{}
-	enabled          bool
-	ttl              time.Duration
-	expiresAt        int64 // unix nano
+	allowlistedUsers  map[int64]struct{}
+	redactionDisabled bool // 仅显式 false 关闭脱敏，零值和读取失败时保持开启
+	enabled           bool
+	ttl               time.Duration
+	expiresAt         int64 // unix nano
 }
 
 const cyberSessionBlockRuntimeCacheTTL = 60 * time.Second
@@ -223,11 +224,17 @@ func (s *SettingService) GetCyberSessionBlockRuntime(ctx context.Context) (bool,
 				allowlistedUsers = previous.allowlistedUsers
 			}
 		}
+		redaction, redactionErr := s.settingRepo.GetValue(dbCtx, SettingKeyCyberPolicyRedactionEnabled)
+		if redactionErr != nil && !errors.Is(redactionErr, ErrSettingNotFound) {
+			slog.Warn("failed to load cyber warning redaction setting", "error", redactionErr)
+			cacheTTL = cyberSessionBlockRuntimeErrorTTL
+		}
 		entry := &cachedCyberSessionBlockRuntime{
-			allowlistedUsers: allowlistedUsers,
-			enabled:          enabled,
-			ttl:              ttl,
-			expiresAt:        time.Now().Add(cacheTTL).UnixNano(),
+			allowlistedUsers:  allowlistedUsers,
+			redactionDisabled: redactionErr == nil && strings.TrimSpace(redaction) == "false",
+			enabled:           enabled,
+			ttl:               ttl,
+			expiresAt:         time.Now().Add(cacheTTL).UnixNano(),
 		}
 		s.cyberSessionBlockRuntimeCache.Store(entry)
 		return entry, nil
@@ -236,6 +243,15 @@ func (s *SettingService) GetCyberSessionBlockRuntime(ctx context.Context) (bool,
 		return entry.enabled, entry.ttl
 	}
 	return false, time.Hour
+}
+
+func (s *SettingService) IsCyberPolicyRedactionEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return true
+	}
+	s.GetCyberSessionBlockRuntime(ctx)
+	cached, _ := s.cyberSessionBlockRuntimeCache.Load().(*cachedCyberSessionBlockRuntime)
+	return cached == nil || !cached.redactionDisabled
 }
 
 // GetAntigravityUserAgentVersion 返回 Antigravity 上游请求使用的版本号。

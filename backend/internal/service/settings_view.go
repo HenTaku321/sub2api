@@ -170,6 +170,7 @@ type SystemSettings struct {
 	RiskControlEnabled           bool
 	CyberSessionBlockEnabled     bool
 	CyberPolicyUserAllowlist     string
+	CyberPolicyRedactionEnabled  bool
 	CyberSessionBlockTTLSeconds  int
 	AffiliateEnabled             bool
 	AffiliateRebateRate          float64

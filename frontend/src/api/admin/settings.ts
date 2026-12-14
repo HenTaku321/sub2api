@@ -685,6 +685,7 @@ export interface SystemSettings {
 
   // Cyber session block
   cyber_policy_user_allowlist: string;
+  cyber_policy_redaction_enabled: boolean;
   cyber_session_block_enabled: boolean;
   cyber_session_block_ttl_seconds: number;
 
@@ -1009,6 +1010,7 @@ export interface UpdateSettingsRequest {
 
   // Cyber session block
   cyber_policy_user_allowlist?: string;
+  cyber_policy_redaction_enabled?: boolean;
   cyber_session_block_enabled?: boolean;
   cyber_session_block_ttl_seconds?: number;
 

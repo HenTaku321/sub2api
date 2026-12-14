@@ -1941,7 +1941,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
-		if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
 		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||

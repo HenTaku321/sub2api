@@ -7461,6 +7461,22 @@
                 class="input"
               />
             </div>
+
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.features.riskControl.cyberPolicyRedaction') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.riskControl.cyberPolicyRedactionHint') }}
+                </p>
+              </div>
+              <Toggle
+                v-model="form.cyber_policy_redaction_enabled"
+                data-testid="cyber-policy-redaction-toggle"
+                :aria-label="t('admin.settings.features.riskControl.cyberPolicyRedaction')"
+              />
+            </div>
           </div>
         </div>
 
@@ -9786,6 +9802,7 @@ const form = reactive<SettingsForm>({
   payment_enabled: false,
   risk_control_enabled: false,
   cyber_policy_user_allowlist: "",
+  cyber_policy_redaction_enabled: true,
   cyber_session_block_enabled: false,
   cyber_session_block_ttl_seconds: 3600,
   payment_min_amount: 1,
@@ -11669,6 +11686,7 @@ async function saveSettings() {
       payment_enabled: form.payment_enabled,
       risk_control_enabled: form.risk_control_enabled,
       cyber_policy_user_allowlist: form.cyber_policy_user_allowlist,
+      cyber_policy_redaction_enabled: form.cyber_policy_redaction_enabled,
       cyber_session_block_enabled: form.cyber_session_block_enabled,
       cyber_session_block_ttl_seconds:
         Number(form.cyber_session_block_ttl_seconds) || 3600,

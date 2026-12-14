@@ -251,7 +251,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		MarkResponseCommitted(c)
 		if !clientDisconnected {
 			writeStreamHeaders()
-			_, _ = c.Writer.WriteString(buildAnthropicStreamErrorSSE("invalid_request_error", openAICyberClientMessage(account, mark.Message)))
+			_, _ = c.Writer.WriteString(buildAnthropicStreamErrorSSE("invalid_request_error", s.openAICyberClientMessage(c, account, mark.Message)))
 			c.Writer.Flush()
 		}
 		return nil, errOpenAICyberPolicyForwarded

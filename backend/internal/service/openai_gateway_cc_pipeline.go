@@ -411,7 +411,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
 	}
-	if writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeError) {
+	if s.writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeError) {
 		return nil, OpenAIUsage{}, errOpenAICyberPolicyForwarded
 	}
 

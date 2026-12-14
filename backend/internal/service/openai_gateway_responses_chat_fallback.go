@@ -289,7 +289,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 				Model:     state.Model,
 				Status:    "failed",
 				Output:    []apicompat.ResponsesOutput{},
-				Error:     &apicompat.ResponsesError{Code: mark.Code, Message: openAICyberClientMessage(account, mark.Message)},
+				Error:     &apicompat.ResponsesError{Code: mark.Code, Message: s.openAICyberClientMessage(c, account, mark.Message)},
 			},
 		}})
 		return nil, errOpenAICyberPolicyForwarded

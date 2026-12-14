@@ -87,6 +87,8 @@ export default {
           riskControlUserAllowlist: '风控白名单',
           riskControlUserAllowlistHint: '输入任意邮箱关键词进行模糊搜索。 白名单中的用户不会触发封号或本地屏蔽，但仍然无法突破上游拦截。该功能通常用于可信的下游中转站。',
           cyberSessionBlockTTL: '屏蔽时长(秒)',
+          cyberPolicyRedaction: 'OpenAI Cyber 警告脱敏',
+          cyberPolicyRedactionHint: '默认隐藏 cyber_policy 警告中已配置的上游域名和账号标识。关闭后，客户端可看到这些信息。账号凭据和内部审查详情仍受保护。此开关不影响会话屏蔽或重试规则。',
         },
         affiliate: {
           title: '邀请返利',

@@ -606,6 +606,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
 				cyberHit = markOpenAICyberPolicyEvent(c, dataBytes, http.StatusOK, usage)
 				if cyberHit {
+					failedMessage = sanitizeOpenAICyberPolicyClientMessage(account, failedMessage, true)
+					dataBytes = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, dataBytes)
+					data = string(dataBytes)
+					line = "data: " + data
 					MarkResponseCommitted(c)
 					bareErrorAccountSideEffectsPending = false
 					if codexFailureTerminal && eventType == "error" {
@@ -1890,7 +1894,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	// "event:" (e.g. compact tool output), causing those JSON bodies to be
 	// misrouted into handleSSEToJSON and lose their usage accounting.
 	bodyLooksLikeSSE := bodyHasSSEFraming(body)
-	if !bodyLooksLikeSSE && writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
+	if !bodyLooksLikeSSE && s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, body) {
 		return nil, errOpenAICyberPolicyForwarded
 	}
 
@@ -2013,7 +2017,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	bodyText := string(body)
 	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
-		if writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, terminalPayload) {
+		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, terminalPayload) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
 		msg := extractOpenAISSEErrorMessage(terminalPayload)

@@ -1042,7 +1042,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		lease, acquireErr := pool.Acquire(acquireCtx, req)
 		acquireCancel()
 		var dialErr *openAIWSDialError
-		if errors.As(acquireErr, &dialErr) && dialErr != nil && relayOpenAICyberPolicyHTTPError(c, account, dialErr.StatusCode, dialErr.ResponseBody, writeClientMessage) {
+		if errors.As(acquireErr, &dialErr) && dialErr != nil && s.relayOpenAICyberPolicyHTTPError(c, account, dialErr.StatusCode, dialErr.ResponseBody, writeClientMessage) {
 			if hooks != nil && hooks.AfterTurn != nil {
 				hooks.AfterTurn(turn, nil, errOpenAICyberPolicyForwarded)
 			}
@@ -1396,6 +1396,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					}
 					if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
 						clientMessage = stripped
+					}
+					if cyberHit {
+						clientMessage = s.sanitizeOpenAICyberPolicyPayloadForClient(c, account, clientMessage)
 					}
 				}
 				if err := writeClientMessage(clientMessage); err != nil {
