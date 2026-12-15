@@ -35,3 +35,28 @@ jobs:
         if: always()
         working-directory: backend
         run: go build -o /tmp/sub2api ./cmd/server
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Lint accounts and rule components
+        run: pnpm exec eslint src/api/admin/upstreamErrorRules.ts src/components/admin/Upstream*.vue src/components/admin/__tests__/UpstreamErrorRulesModal.spec.ts src/views/admin/AccountsView.vue src/i18n/locales/{zh,en}/admin/accounts.ts
+      - name: Check rule editor and account regressions
+        if: always()
+        run: pnpm exec vitest run src/components/admin/__tests__/UpstreamErrorRulesModal.spec.ts src/components/admin/__tests__/ErrorPassthroughRulesModal.toggle.spec.ts src/views/admin/__tests__/AccountsView.lite.spec.ts
+      - name: Check locales, TypeScript and build UI
+        if: always()
+        run: pnpm run build

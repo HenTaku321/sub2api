@@ -127,6 +127,12 @@
                         </span>
                         <span class="flex-1 text-left">{{ t('admin.errorPassthrough.title') }}</span>
                       </button>
+                      <button class="account-tools-menu-item" @click="openUpstreamErrorRules">
+                        <span class="account-tools-menu-icon bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-300">
+                          <Icon name="refresh" size="sm" />
+                        </span>
+                        <span class="flex-1 text-left">{{ t('admin.accounts.upstreamRules.title') }}</span>
+                      </button>
                       <button class="account-tools-menu-item" @click="openTLSFingerprintProfiles">
                         <span class="account-tools-menu-icon bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-200">
                           <Icon name="lock" size="sm" />
@@ -525,6 +531,7 @@
         <span>{{ t('admin.accounts.dataExportIncludeProxies') }}</span>
       </label>
     </ConfirmDialog>
+    <UpstreamErrorRulesModal v-if="showUpstreamErrorRules" @close="showUpstreamErrorRules = false" />
     <ErrorPassthroughRulesModal :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
     <TLSFingerprintProfilesModal :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
     <TotpStepUpDialog :controller="accountExportStepUp" />
@@ -573,6 +580,7 @@ import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCel
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
+import UpstreamErrorRulesModal from '@/components/admin/UpstreamErrorRulesModal.vue'
 import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRulesModal.vue'
 import TLSFingerprintProfilesModal from '@/components/admin/TLSFingerprintProfilesModal.vue'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
@@ -656,6 +664,7 @@ const showReAuth = ref(false)
 const showTest = ref(false)
 const fingerprintOnly = ref(false)
 const showStats = ref(false)
+const showUpstreamErrorRules = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
 
@@ -1551,6 +1560,7 @@ const isAnyModalOpen = computed(() => {
     showTest.value ||
     showStats.value ||
     showSchedulePanel.value ||
+    showUpstreamErrorRules.value ||
     showErrorPassthrough.value ||
     showTLSFingerprintProfiles.value
   )
@@ -1714,6 +1724,11 @@ const openImportData = () => {
 const openExportDataDialogFromMenu = () => {
   closeAccountToolsDropdown()
   openExportDataDialog()
+}
+
+const openUpstreamErrorRules = () => {
+  closeAccountToolsDropdown()
+  showUpstreamErrorRules.value = true
 }
 
 const openErrorPassthrough = () => {
