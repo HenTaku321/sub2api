@@ -217,7 +217,7 @@ describe('AccountTestModal', () => {
 
     expect(global.fetch).toHaveBeenCalledTimes(1)
     const [, request] = (global.fetch as any).mock.calls[0]
-    expect(JSON.parse(request.body)).toMatchObject({
+    expect(JSON.parse(request.body)).toEqual({
       model_id: 'gpt-5.4',
       prompt: '',
       mode: 'compact'
@@ -245,9 +245,11 @@ describe('AccountTestModal', () => {
     expect(vm.openAITestModeOptions.map((option: {value: string}) => option.value)).toContain('fingerprint')
     vm.testMode = 'fingerprint'
     await flushPromises()
-    expect(wrapper.text()).toContain('fingerprint.cost 3')
-    await wrapper.get('input[type="checkbox"]').setValue(true)
+    const [warmup, concurrent] = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(warmup.element.checked).toBe(true)
+    expect(concurrent.element.checked).toBe(true)
     expect(wrapper.text()).toContain('fingerprint.cost 4')
+    await concurrent.setValue(false)
     expect(global.fetch).not.toHaveBeenCalled()
     await vm.startTest()
     await flushPromises()
@@ -270,7 +272,7 @@ describe('AccountTestModal', () => {
     expect(wrapper.text()).not.toContain('84.00%')
   })
 
-  it('Dubias 入口直接选择文本模型，并发进度按完成数更新，重新打开时恢复串行', async () => {
+  it('Dubias 入口默认勾选前置对话和并发采样，并发进度按完成数更新', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'gpt-image-2' }, { id: 'gpt-5.4' }])
     const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
     await wrapper.setProps({ show: true, fingerprintOnly: true })
@@ -281,9 +283,9 @@ describe('AccountTestModal', () => {
     expect(vm.modelOptionsForMode).toHaveLength(1)
     expect(wrapper.findAll('.select-stub')).toHaveLength(1)
     expect(global.fetch).not.toHaveBeenCalled()
-    const [warmup, concurrent] = wrapper.findAll('input[type="checkbox"]')
-    await warmup.setValue(true)
-    await concurrent.setValue(true)
+    const [warmup, concurrent] = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(warmup.element.checked).toBe(true)
+    expect(concurrent.element.checked).toBe(true)
     const response = createStreamResponse([
       'data: {"type":"fingerprint_sample","data":{"sample":0}}\n',
       'data: {"type":"fingerprint_progress","data":{"sample":3}}\n',
@@ -311,8 +313,7 @@ describe('AccountTestModal', () => {
     await wrapper.setProps({ show: true, fingerprintOnly: false })
     await flushPromises()
     expect(vm.testMode).toBe('default')
-    expect(vm.fingerprintConcurrent).toBe(false)
-    expect(vm.fingerprintWarmup).toBe(false)
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -341,9 +342,16 @@ describe('AccountTestModal', () => {
     await flushPromises()
     const vm = wrapper.vm as any
     vm.testMode = 'fingerprint'
+    await flushPromises()
+    const [warmup, concurrent] = wrapper.findAll('input[type="checkbox"]')
+    await warmup.setValue(false)
+    await concurrent.setValue(false)
+    expect(wrapper.text()).toContain('fingerprint.cost 3')
     await vm.startTest()
     await flushPromises()
-    expect(JSON.parse((global.fetch as any).mock.calls[0][1].body)).not.toHaveProperty('fingerprint_warmup')
+    expect(JSON.parse((global.fetch as any).mock.calls[0][1].body)).toEqual({
+      mode: 'fingerprint', model_id: 'gpt-5.4', prompt: ''
+    })
     expect(wrapper.text()).toContain('fingerprint.insufficient 2')
     expect(wrapper.text()).not.toContain('fingerprint.ranking')
     await vm.startTest()
@@ -355,5 +363,10 @@ describe('AccountTestModal', () => {
     await flushPromises()
     expect(vm.status).toBe('error')
     expect(wrapper.text()).toContain('fingerprint.interrupted')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true, fingerprintOnly: true })
+    await flushPromises()
+    expect(wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').map(box => box.element.checked)).toEqual([true, true])
+    wrapper.unmount()
   })
 })

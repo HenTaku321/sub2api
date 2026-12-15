@@ -434,8 +434,8 @@ const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
 const testMode = ref<'default' | 'compact' | 'fingerprint'>('default')
-const fingerprintWarmup = ref(false)
-const fingerprintConcurrent = ref(false)
+const fingerprintWarmup = ref(true)
+const fingerprintConcurrent = ref(true)
 let fingerprintCompleted = 0
 const fingerprintProgress = ref('')
 const fingerprintFamilies = new Set<string>()
@@ -775,8 +775,8 @@ watch(
     if (newVal && props.account) {
       testPrompt.value = ''
       testMode.value = props.fingerprintOnly ? 'fingerprint' : 'default'
-      fingerprintWarmup.value = false
-      fingerprintConcurrent.value = false
+      fingerprintWarmup.value = true
+      fingerprintConcurrent.value = true
       grokTestMode.value = 'text'
       resetState()
       await loadAvailableModels(() => stale)
