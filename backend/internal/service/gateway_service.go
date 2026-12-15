@@ -796,6 +796,7 @@ type GatewayFailureReason string
 // trigger account failover. Additive metadata keeps existing composite literals
 // source-compatible and preserves their legacy retry-next-account behavior.
 type UpstreamFailoverError struct {
+	UpstreamRule             *UpstreamErrorRuleMatch
 	StatusCode               int
 	ResponseBody             []byte        // 上游响应体，用于错误透传规则匹配
 	ResponseHeaders          http.Header   // 上游响应头，用于透传 cf-ray/cf-mitigated/content-type 等诊断信息
@@ -851,7 +852,7 @@ func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
 	if e == nil || e.Stage == GatewayFailureStageRequestCompatibility {
 		return false
 	}
-	if e.IsOpenAIImageSizeLimit() {
+	if e.UpstreamRule != nil || e.IsOpenAIImageSizeLimit() {
 		return false
 	}
 	return !e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount

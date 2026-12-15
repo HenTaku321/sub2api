@@ -399,6 +399,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			if hit, _, _ := detectOpenAICyberPolicy(probeBody); hit {
 				return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
+			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, probeBody); ruleErr != nil {
+				return nil, ruleErr
+			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {

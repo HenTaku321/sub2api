@@ -122,6 +122,14 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
 		return nil
 	}
+	if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+		return ruleErr
+	}
+	return s.failoverOpenAIHTTPErrorAfterRules(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel)
+}
+
+// Chat and Messages already checked rules before attempting protocol repair.
+func (s *OpenAIGatewayService) failoverOpenAIHTTPErrorAfterRules(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, respBody []byte, upstreamMsg, upstreamModel string) *UpstreamFailoverError {
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	tempUnscheduled := false
 	if c != nil && account != nil && account.Platform != PlatformGrok && !shouldFailover && !IsResponseCommitted(c) && s.rateLimitService != nil {
