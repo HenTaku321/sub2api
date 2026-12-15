@@ -1,12 +1,15 @@
-// Package dubias loads the bundled reference data for admin account tests.
+// Package dubias manages local reference data for admin account tests.
 package dubias
 
 import (
 	"context"
 	"embed"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/klauspost/compress/zstd"
@@ -15,47 +18,84 @@ import (
 //go:embed unified_bank.json shared_detector.bin.zst LICENSE
 var assets embed.FS
 
-var (
+var references store
+
+type store struct {
 	mu       sync.Mutex
 	detector *lmfpd.Detector
-)
+}
 
-// Load initializes the concurrency-safe detector on first use. The SDK's
-// offline loader only accepts a directory. Never fall back to network sources.
+// Load pins a read-only detector for one complete test. It never waits for HTTP.
 func Load(ctx context.Context) (*lmfpd.Detector, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	if detector != nil {
-		return detector, nil
+	return references.load(ctx)
+}
+
+// Checking for updates shouldn't load a large detector on unused installations.
+func (s *store) builtAt() (time.Time, error) {
+	s.mu.Lock()
+	d := s.detector
+	s.mu.Unlock()
+	if d != nil {
+		return time.Parse(time.RFC3339Nano, d.BuiltAt())
 	}
-	dir, err := os.MkdirTemp("", "sub2api-dubias-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
 	bank, err := assets.ReadFile("unified_bank.json")
 	if err != nil {
-		return nil, err
+		return time.Time{}, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "unified_bank.json"), bank, 0600); err != nil {
+	var meta manifest
+	err = json.Unmarshal(bank, &meta)
+	return meta.BuiltAt, err
+}
+
+func (s *store) load(ctx context.Context) (*lmfpd.Detector, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.detector != nil {
+		return s.detector, nil
+	}
+	bank, err := assets.ReadFile("unified_bank.json")
+	if err != nil {
 		return nil, err
 	}
 	compressed, err := assets.ReadFile("shared_detector.bin.zst")
 	if err != nil {
 		return nil, err
 	}
-	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(32<<20))
+	data, err := decompress(compressed)
+	if err != nil {
+		return nil, err
+	}
+	s.detector, err = loadLocal(ctx, bank, data)
+	return s.detector, err
+}
+
+func decompress(compressed []byte) ([]byte, error) {
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDetectorSize))
 	if err != nil {
 		return nil, err
 	}
 	defer dec.Close()
-	data, err := dec.DecodeAll(compressed, nil)
+	return dec.DecodeAll(compressed, nil)
+}
+
+// The SDK's offline loader accepts a directory and verifies that the model
+// IDs, sample counts and build timestamp all match the detector.
+func loadLocal(ctx context.Context, bank, data []byte) (d *lmfpd.Detector, err error) {
+	dir, err := os.MkdirTemp("", "sub2api-dubias-*")
 	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.WriteFile(filepath.Join(dir, "unified_bank.json"), bank, 0600); err != nil {
 		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "shared_detector.bin"), data, 0600); err != nil {
 		return nil, err
 	}
-	detector, err = lmfpd.Load(ctx, lmfpd.LoadOptions{Sources: []string{dir}})
-	return detector, err
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("invalid Dubias detector: %v", r)
+		}
+	}()
+	return lmfpd.Load(ctx, lmfpd.LoadOptions{Sources: []string{dir}})
 }
