@@ -8,10 +8,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -147,6 +150,119 @@ func TestAccountFingerprintRejectsUnsupportedOrCancelledTest(t *testing.T) {
 		require.Error(t, svc.TestAccountConnection(c, 1, tc.model, "", "fingerprint"))
 		require.Empty(t, upstream.requests)
 	}
+}
+
+func TestAccountFingerprintRandomWarmup(t *testing.T) {
+	_, first, _ := strings.Cut(fingerprintWarmupPrompt(), "\n")
+	_, second, _ := strings.Cut(fingerprintWarmupPrompt(), "\n")
+	require.NotEmpty(t, first)
+	require.NotEqual(t, first, second, "the body should vary independently of the first line")
+}
+
+type fingerprintConcurrentUpstream struct {
+	HTTPUpstream
+	request func(*http.Request, string) (*http.Response, error)
+}
+
+func (u fingerprintConcurrentUpstream) DoWithTLS(req *http.Request, proxy string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.request(req, proxy)
+}
+
+func TestAccountFingerprintConcurrent(t *testing.T) {
+	for _, tc := range []struct{ warmup, fail bool }{{}, {warmup: true}, {fail: true}} {
+		t.Run(fmt.Sprintf("warmup=%t/fail=%t", tc.warmup, tc.fail), func(t *testing.T) {
+			c, rec := newTestContext()
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			proxy := &Proxy{ID: 1, Protocol: "http", Host: "proxy.example", Port: 1234}
+			account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Proxy: proxy, ProxyID: &proxy.ID,
+				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example", credKeyHeaderOverrideEnabled: true, credKeyHeaderOverrides: map[string]any{"x-custom": "test-value"}},
+			}
+			svc, _ := newFingerprintTestService(account)
+			var started, canceled atomic.Int32
+			var warmup atomic.Pointer[string]
+			allStarted := make(chan struct{})
+			svc.httpUpstream = fingerprintConcurrentUpstream{request: func(req *http.Request, proxyURL string) (*http.Response, error) {
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				if proxyURL != proxy.URL() || getHeaderRaw(req.Header, "x-custom") != "test-value" {
+					t.Error("missing account transport settings")
+				}
+				input := gjson.GetBytes(body, "input").Array()
+				if tc.warmup && len(input) == 1 {
+					prompt := input[0].Get("content").String()
+					if !warmup.CompareAndSwap(nil, &prompt) {
+						t.Error("extra warmup")
+					}
+					return newJSONResponse(200, `{"output_text":"warmup finished"}`), nil
+				}
+				if tc.warmup {
+					prefix := warmup.Load()
+					if prefix == nil || len(input) != 3 || input[0].Get("content").String() != *prefix || input[1].Get("content").String() != "warmup finished" {
+						t.Error("sample did not reuse the completed warmup")
+					}
+				} else if len(input) != 1 {
+					t.Error("unexpected history")
+				}
+				n := started.Add(1)
+				if n == 3 {
+					close(allStarted)
+				}
+				// No request may finish until all three are in flight.
+				select {
+				case <-allStarted:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+				if tc.fail {
+					if n == 1 {
+						return newJSONResponse(429, ""), nil
+					}
+					<-req.Context().Done()
+					canceled.Add(1)
+					return nil, req.Context().Err()
+				}
+				return newJSONResponse(200, `{"output_text":"short reply"}`), nil
+			}}
+			err := svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", "fingerprint", AccountTestOptions{FingerprintWarmup: tc.warmup, FingerprintConcurrent: true})
+			require.EqualValues(t, 3, started.Load())
+			if tc.fail {
+				require.ErrorContains(t, err, "429")
+				require.EqualValues(t, 2, canceled.Load())
+				require.NotContains(t, rec.Body.String(), "fingerprint_result")
+				return
+			}
+			require.NoError(t, err)
+			var samples []int64
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				if data, ok := strings.CutPrefix(line, "data: "); ok {
+					require.True(t, gjson.Valid(data))
+					if gjson.Get(data, "type").String() == "fingerprint_sample" {
+						samples = append(samples, gjson.Get(data, "data.sample").Int())
+					}
+				}
+			}
+			if tc.warmup {
+				require.EqualValues(t, 0, samples[0])
+				samples = samples[1:]
+			}
+			require.ElementsMatch(t, []int64{1, 2, 3}, samples)
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "fingerprint_result"))
+		})
+	}
+}
+
+func TestAccountFingerprintFailedWarmupStopsConcurrentSamples(t *testing.T) {
+	c, rec := newTestContext()
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}}
+	svc, upstream := newFingerprintTestService(account, newJSONResponse(429, ""))
+	err := svc.TestAccountConnection(c, 1, "gpt-5.4", "", "fingerprint", AccountTestOptions{FingerprintWarmup: true, FingerprintConcurrent: true})
+	require.ErrorContains(t, err, "429")
+	require.Len(t, upstream.requests, 1)
+	require.NotContains(t, rec.Body.String(), "fingerprint_result")
 }
 
 func TestParseFingerprintReply(t *testing.T) {

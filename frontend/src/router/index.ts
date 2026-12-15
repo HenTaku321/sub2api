@@ -549,6 +549,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/dubias',
+    name: 'AdminDubias',
+    component: () => import('@/views/admin/DubiasView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Dubias',
+      titleKey: 'nav.dubias',
+      descriptionKey: 'admin.accounts.openai.fingerprint.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),

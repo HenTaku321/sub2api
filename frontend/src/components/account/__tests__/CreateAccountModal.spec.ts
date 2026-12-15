@@ -412,6 +412,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await flushPromises()
 
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.models_dev_force_models).toEqual(['gemini-4-neon'])
+    expect(syncUpstreamModelsMock).toHaveBeenCalledTimes(1)
     expect(syncUpstreamModelsMock).toHaveBeenCalledWith(42)
     wrapper.unmount()
   })

@@ -4429,6 +4429,7 @@ import {
   isValidWildcardPattern
 } from '@/composables/useModelWhitelist'
 import { adminAPI } from '@/api/admin'
+import { parseModelsDevForceMatchIDs, syncModelCapabilitiesAfterSave } from './modelCapabilitySync'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import {
@@ -5110,15 +5111,6 @@ const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const modelsDevForceMatchModelsText = ref('')
-const parseModelsDevForceMatchIDs = (raw: string): string[] =>
-  Array.from(
-    new Set(
-      raw
-        .split(/[\s,;]+/)
-        .map((modelID) => modelID.trim())
-        .filter(Boolean)
-    )
-  )
 const modelsDevForceMatchSelectedSet = computed(
   () => new Set(parseModelsDevForceMatchIDs(modelsDevForceMatchModelsText.value))
 )
@@ -6033,19 +6025,10 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       Object.values(modelMapping).some((target) =>
         typeof target === 'string' && target.trim() !== '' && !target.includes('*')
       )
-    const hasForcedModelsDevMatch = modelsDevForceMatchModelsText.value.trim().length > 0
+    const hasForcedModelsDevMatch = Array.isArray(createPayload.extra?.models_dev_force_models)
     if (upstreamModelsPreviewed.value || hasConcreteMappedTarget || hasForcedModelsDevMatch) {
-      try {
-        const result = await adminAPI.accounts.syncUpstreamModels(account.id)
-        const warnings = result.warnings ?? []
-        if (warnings.some(warning => warning.code === 'upstream_model_metadata_incomplete')) {
-          appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataIncomplete'))
-        } else if (warnings.some(warning => warning.code === 'upstream_model_metadata_partial')) {
-          appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataPartial'))
-        }
-      } catch {
-        appStore.showWarning(t('admin.accounts.syncUpstreamModelsFailed'))
-      }
+      const warning = await syncModelCapabilitiesAfterSave(account.id)
+      if (warning) appStore.showWarning(t(warning))
     }
     if (
       payload.type === 'apikey' &&
@@ -6313,10 +6296,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
 }
 
 const applyModelsDevForceMatchToExtra = (extra: Record<string, unknown>) => {
-  const modelIDs = Array.from(new Set(modelsDevForceMatchModelsText.value
-    .split(/[\s,;]+/)
-    .map((modelID) => modelID.trim())
-    .filter(Boolean)))
+  const modelIDs = [...modelsDevForceMatchSelectedSet.value]
   delete extra.models_dev_force_match
   if (modelIDs.length > 0) extra.models_dev_force_models = modelIDs
   else delete extra.models_dev_force_models

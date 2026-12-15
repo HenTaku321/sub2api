@@ -68,9 +68,10 @@ type TestEvent struct {
 // AccountTestOptions carries optional parameters for admin connectivity tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
 type AccountTestOptions struct {
-	ImageDataURL      string
-	AudioDataURL      string
-	FingerprintWarmup bool
+	ImageDataURL          string
+	AudioDataURL          string
+	FingerprintWarmup     bool
+	FingerprintConcurrent bool
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -1014,9 +1015,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
 	if mode == AccountTestModeFingerprint {
+		options := firstAccountTestOptions(opts)
 		return s.testOpenAIFingerprint(c, account, credentialAccount, openAIFingerprintTarget{
 			url: apiURL, token: authToken, model: upstreamTestModelID, chat: useChat,
-			warmup: firstAccountTestOptions(opts).FingerprintWarmup,
+			warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent,
 		})
 	}
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)

@@ -3581,6 +3581,7 @@
 
 <script setup lang="ts">
 import AccountRetrySettings from './AccountRetrySettings.vue'
+import { modelsDevForceMatchChanged, parseModelsDevForceMatchIDs, syncModelCapabilitiesAfterSave } from './modelCapabilitySync'
 import { accountRetryValidationError, applyAccountRetrySettings, loadAccountRetrySettings } from '@/utils/accountRetry'
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -4382,15 +4383,6 @@ const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const modelsDevForceMatchModelsText = ref('')
-const parseModelsDevForceMatchIDs = (raw: string): string[] =>
-  Array.from(
-    new Set(
-      raw
-        .split(/[\s,;]+/)
-        .map((modelID) => modelID.trim())
-        .filter(Boolean)
-    )
-  )
 const modelsDevForceMatchSelectedSet = computed(
   () => new Set(parseModelsDevForceMatchIDs(modelsDevForceMatchModelsText.value))
 )
@@ -5976,9 +5968,14 @@ const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Ac
 const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
   submitting.value = true
   try {
+    const syncCapabilities = modelsDevForceMatchChanged(props.account?.extra, updatePayload.extra as Record<string, unknown>)
     updatePayload.credentials = withAccountRetryCredentials((updatePayload.credentials as Record<string, unknown>) || (props.account?.credentials as Record<string, unknown>) || {})
     let updatedAccount = await adminAPI.accounts.update(accountID, withAntigravityConfirmFlag(updatePayload))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)
+    if (syncCapabilities) {
+      const warning = await syncModelCapabilitiesAfterSave(accountID)
+      if (warning) appStore.showWarning(t(warning))
+    }
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
     emit('updated', updatedAccount)
     handleClose()
@@ -6807,10 +6804,7 @@ const handleSubmit = async () => {
 
     const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
     const sharedExtra: Record<string, unknown> = { ...currentExtra }
-    const modelsDevForceMatchIDs = Array.from(new Set(modelsDevForceMatchModelsText.value
-      .split(/[\s,;]+/)
-      .map((modelID) => modelID.trim())
-      .filter(Boolean)))
+    const modelsDevForceMatchIDs = [...modelsDevForceMatchSelectedSet.value]
     delete sharedExtra.models_dev_force_match
     if (modelsDevForceMatchIDs.length > 0) sharedExtra.models_dev_force_models = modelsDevForceMatchIDs
     else delete sharedExtra.models_dev_force_models

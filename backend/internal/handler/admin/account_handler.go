@@ -1292,10 +1292,11 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID           string `json:"model_id"`
-	Prompt            string `json:"prompt"`
-	Mode              string `json:"mode"`
-	FingerprintWarmup bool   `json:"fingerprint_warmup"`
+	ModelID               string `json:"model_id"`
+	Prompt                string `json:"prompt"`
+	Mode                  string `json:"mode"`
+	FingerprintWarmup     bool   `json:"fingerprint_warmup"`
+	FingerprintConcurrent bool   `json:"fingerprint_concurrent"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1330,9 +1331,10 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	opts := service.AccountTestOptions{
-		FingerprintWarmup: req.FingerprintWarmup,
-		ImageDataURL:      req.ImageDataURL,
-		AudioDataURL:      req.AudioDataURL,
+		FingerprintWarmup:     req.FingerprintWarmup,
+		FingerprintConcurrent: req.FingerprintConcurrent,
+		ImageDataURL:          req.ImageDataURL,
+		AudioDataURL:          req.AudioDataURL,
 	}
 
 	// Use AccountTestService to test the account with SSE streaming

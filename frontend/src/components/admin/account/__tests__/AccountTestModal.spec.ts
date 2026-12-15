@@ -270,6 +270,63 @@ describe('AccountTestModal', () => {
     expect(wrapper.text()).not.toContain('84.00%')
   })
 
+  it('Dubias 入口直接选择文本模型，并发进度按完成数更新，重新打开时恢复串行', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-image-2' }, { id: 'gpt-5.4' }])
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
+    await wrapper.setProps({ show: true, fingerprintOnly: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.testMode).toBe('fingerprint')
+    expect(vm.selectedModelId).toBe('gpt-5.4')
+    expect(vm.modelOptionsForMode).toHaveLength(1)
+    expect(wrapper.findAll('.select-stub')).toHaveLength(1)
+    expect(global.fetch).not.toHaveBeenCalled()
+    const [warmup, concurrent] = wrapper.findAll('input[type="checkbox"]')
+    await warmup.setValue(true)
+    await concurrent.setValue(true)
+    const response = createStreamResponse([
+      'data: {"type":"fingerprint_sample","data":{"sample":0}}\n',
+      'data: {"type":"fingerprint_progress","data":{"sample":3}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":3}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":1}}\n'
+    ])
+    const reader = response.body!.getReader()
+    let finish!: () => void
+    const pending = new Promise(resolve => { finish = () => resolve({ done: true }) })
+    const read = vi.fn(async () => {
+      const chunk = await reader.read()
+      return chunk.done ? pending : chunk
+    })
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read }) } })
+    const run = vm.startTest()
+    await flushPromises()
+    expect(JSON.parse((global.fetch as any).mock.calls[0][1].body)).toEqual({
+      model_id: 'gpt-5.4', mode: 'fingerprint', prompt: '', fingerprint_warmup: true, fingerprint_concurrent: true
+    })
+    expect(wrapper.text()).toContain('fingerprint.progress 2')
+    expect(concurrent.attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ show: false })
+    finish()
+    await run
+    await wrapper.setProps({ show: true, fingerprintOnly: false })
+    await flushPromises()
+    expect(vm.testMode).toBe('default')
+    expect(vm.fingerprintConcurrent).toBe(false)
+    expect(vm.fingerprintWarmup).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('Dubias 只有图片模型时禁止开始检测', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-image-2' }])
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
+    await wrapper.setProps({ show: true, fingerprintOnly: true })
+    await flushPromises()
+    expect(wrapper.text()).toContain('fingerprint.noModels')
+    await (wrapper.vm as any).startTest()
+    expect(global.fetch).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('未开启前置对话时仅测试指纹，样本不足不显示排名，断流允许重试', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4', display_name: 'GPT-5.4' }])
     global.fetch = vi.fn()

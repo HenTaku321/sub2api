@@ -813,7 +813,12 @@ export default {
         testModeCompact: 'Compact probe',
         fingerprint: {
           title: 'Model fingerprint (Dubias)',
-          warmup: 'Start with a regular turn and reuse it to check caching',
+          description: 'Choose an OpenAI account and text model to compare cache usage and model matches across three samples.',
+          configure: 'Configure test',
+          noModels: 'No text models available. Check the account’s model configuration.',
+          warmup: 'Complete a randomized warmup turn and reuse it for all three samples',
+          concurrent: 'Run all three samples concurrently',
+          progress: 'Concurrent sampling · {count}/3 complete',
           cost: 'This sends {count} upstream requests and may incur charges.',
           hint: 'Three samples are scored locally. Probabilities apply only within the reference bank. Cache counts cover the whole request. Neither proves model substitution.',
           preliminary: 'Warmup',
@@ -929,7 +934,7 @@ export default {
       syncUpstreamModelsMetadataPartial:
         'Some model capabilities were updated; remaining models are still incomplete.',
       modelsDevForceMatch: 'Force models.dev capabilities',
-      modelsDevForceMatchHint: 'Sync reasoning levels and modalities from models.dev by upstream model ID. Sync models after saving.',
+      modelsDevForceMatchHint: 'Use reasoning levels and modalities from models.dev by upstream model ID. Saving changes to this list, including clearing it, automatically syncs model capabilities once.',
       modelsDevForceMatchModelsPlaceholder: 'Enter upstream model IDs (one per line, e.g. gemini-4-neon). Leave empty to disable.',
       modelsDevForceMatchSelectAll: 'Select all',
       modelsDevForceMatchClear: 'Clear',

@@ -104,7 +104,7 @@ const EditAccountModalStub = defineComponent({
 })
 
 const AccountTestModalStub = defineComponent({
-  props: { show: Boolean, account: { type: Object, default: null } },
+  props: { show: Boolean, account: { type: Object, default: null }, fingerprintOnly: Boolean },
   template: '<div data-test="test-account">{{ show ? account?.name : "" }}</div>'
 })
 
@@ -513,6 +513,24 @@ describe('admin AccountsView lite account list', () => {
       expect.objectContaining({ lite: '1' }),
       expect.objectContaining({ etag: null })
     )
+    wrapper.unmount()
+  })
+
+  it('opens Dubias from the account menu without loading full credentials or changing normal tests', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const menu = wrapper.getComponent(AccountActionMenu)
+    const modal = wrapper.getComponent(AccountTestModalStub)
+    menu.vm.$emit('test', listRow, true)
+    await flushPromises()
+    expect(modal.props('show')).toBe(true)
+    expect(modal.props('fingerprintOnly')).toBe(true)
+    expect(getById).not.toHaveBeenCalled()
+    modal.vm.$emit('close')
+    await flushPromises()
+    menu.vm.$emit('test', listRow)
+    await flushPromises()
+    expect(modal.props('fingerprintOnly')).toBe(false)
     wrapper.unmount()
   })
 

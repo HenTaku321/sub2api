@@ -7,8 +7,10 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, syncUpstreamModelsMock, showWarningMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
+  syncUpstreamModelsMock: vi.fn(),
+  showWarningMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   authIsSimpleMode: { value: true }
@@ -17,6 +19,7 @@ const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, auth
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError: vi.fn(),
+    showWarning: showWarningMock,
     showSuccess: vi.fn(),
     showInfo: vi.fn()
   })
@@ -34,6 +37,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       update: updateAccountMock,
+      syncUpstreamModels: syncUpstreamModelsMock,
       previewUpstreamGroup,
       checkMixedChannelRisk: checkMixedChannelRiskMock
     },
@@ -336,6 +340,8 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
 describe('EditAccountModal', () => {
   beforeEach(() => {
     authIsSimpleMode.value = true
+    syncUpstreamModelsMock.mockReset().mockResolvedValue({ models: [] })
+    showWarningMock.mockClear()
   })
 
   afterEach(() => vi.useRealTimers())
@@ -379,6 +385,70 @@ describe('EditAccountModal', () => {
       models_dev_force_models: ['gemini-4-neon', 'claude-4-sonnet'],
     })
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('models_dev_force_match')
+    expect(syncUpstreamModelsMock).toHaveBeenCalledTimes(1)
+    expect(syncUpstreamModelsMock).toHaveBeenCalledWith(account.id)
+    wrapper.unmount()
+  })
+
+  it('syncs once after clearing the last models.dev override has been saved', async () => {
+    const account = buildAccount()
+    account.extra = { models_dev_force_models: ['gemini-4-neon'] }
+    let finishSave!: () => void
+    updateAccountMock.mockReset().mockReturnValue(new Promise(resolve => {
+      finishSave = () => resolve({ ...account, extra: {} })
+    }))
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="models-dev-force-match-clear"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].extra).not.toHaveProperty('models_dev_force_models')
+    expect(syncUpstreamModelsMock).not.toHaveBeenCalled()
+    finishSave()
+    await flushPromises()
+    expect(syncUpstreamModelsMock).toHaveBeenCalledTimes(1)
+    expect(syncUpstreamModelsMock).toHaveBeenCalledWith(account.id)
+    wrapper.unmount()
+  })
+
+  it('skips capability sync for reordered or duplicated models.dev IDs', async () => {
+    const account = buildAccount()
+    account.extra = { models_dev_force_models: ['a', 'b'] }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="models-dev-force-match-models"]').setValue(' b; a, a\n')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+    expect(syncUpstreamModelsMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not sync models.dev overrides if the account update fails', async () => {
+    updateAccountMock.mockReset().mockRejectedValueOnce(new Error('save failed'))
+    const wrapper = mountModal()
+    await wrapper.get('[data-testid="models-dev-force-match-models"]').setValue('gpt-5.2')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(syncUpstreamModelsMock).not.toHaveBeenCalled()
+    expect(wrapper.emitted('updated')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keeps the saved account and warns if the automatic capability sync fails', async () => {
+    const account = buildAccount()
+    account.extra = { models_dev_force_models: ['a'] }
+    const saved = { ...account, extra: { models_dev_force_models: ['b'] } }
+    updateAccountMock.mockReset().mockResolvedValue(saved)
+    syncUpstreamModelsMock.mockRejectedValueOnce(new Error('sync failed'))
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="models-dev-force-match-models"]').setValue('b')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(syncUpstreamModelsMock).toHaveBeenCalledTimes(1)
+    expect(showWarningMock).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsFailed')
+    expect(wrapper.emitted('updated')).toEqual([[saved]])
+    expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
   })
 
@@ -410,6 +480,7 @@ describe('EditAccountModal', () => {
     await flushPromises()
 
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.models_dev_force_models).toEqual(['claude-4-sonnet'])
+    expect(syncUpstreamModelsMock).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

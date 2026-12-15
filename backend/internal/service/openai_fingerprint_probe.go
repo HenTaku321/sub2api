@@ -5,22 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/dubias"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
 const fingerprintSamples = 3
 
 type openAIFingerprintTarget struct {
-	url, token, model string
-	chat, warmup      bool
+	url, token, model        string
+	chat, warmup, concurrent bool
 }
 
 type fingerprintMessage struct {
@@ -43,11 +44,16 @@ type fingerprintSample struct {
 // from this same conversation, without copying earlier number sequences.
 func fingerprintWarmupPrompt() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Summarize the common theme of the following project updates in one short sentence. Report ID %s.\n", uuid.NewString())
-	for _, area := range []string{"Search", "Exports", "Analytics", "Billing", "Notifications", "Settings", "Dashboard", "Documentation"} {
-		for _, task := range []string{"keyboard navigation", "high contrast themes", "font scaling", "screen reader support", "focus indicators", "touch targets", "accessible labels", "reduced motion"} {
-			fmt.Fprintf(&b, "- %s: The team has completed the design review for %s and scheduled a usability test with volunteers.\n", area, task)
-		}
+	pick := func(options ...string) string { return options[rand.IntN(len(options))] }
+	project := pick("a library catalogue", "a museum guide", "a park directory", "a travel planner", "a recipe archive", "a learning portal")
+	audience := pick("the design team", "our volunteers", "the project lead", "a new contributor")
+	fmt.Fprintf(&b, "I am reviewing accessibility work for %s. Summarize the common theme of these notes for %s in one short sentence.\n", project, audience)
+	areas := []string{"Search", "Home page", "Filters", "Bookmarks", "Notifications", "Settings", "Dashboard", "Help center"}
+	tasks := []string{"keyboard navigation", "high contrast themes", "font scaling", "screen reader support", "focus indicators", "touch targets", "accessible labels", "reduced motion"}
+	for _, i := range rand.Perm(len(areas) * len(tasks)) {
+		stage := pick("reviewed the design for", "tested the changes to", "collected feedback on", "drafted improvements to", "documented the requirements for")
+		next := pick("scheduled a usability study", "shared a prototype with volunteers", "requested a second review", "updated the test plan", "prepared a follow-up survey")
+		fmt.Fprintf(&b, "- %s: The team %s %s and %s.\n", areas[i/len(tasks)], stage, tasks[i%len(tasks)], next)
 	}
 	return b.String()
 }
@@ -65,48 +71,58 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 	}
 
 	var history []fingerprintMessage
-	outputs := make([]lmfpd.Output, 0, len(challenges))
-	first := 1
 	if target.warmup {
-		first = 0
+		prompt := fingerprintWarmupPrompt()
+		warmup := fingerprintJob{messages: []fingerprintMessage{{Role: "user", Content: prompt}}}
+		err = s.runFingerprintBatch(c, account, credentials, target, []fingerprintJob{warmup}, func(result fingerprintReply) error {
+			if len(result.text) > 4096 {
+				return errors.New("Dubias warmup reply is too large")
+			}
+			history = append(warmup.messages, fingerprintMessage{Role: "assistant", Content: result.text})
+			s.sendEvent(c, TestEvent{Type: "fingerprint_sample", Data: result.sample})
+			return nil
+		})
+		if err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
 	}
-	for i := first; i <= len(challenges); i++ {
-		if err := ctx.Err(); err != nil {
+
+	// Each request carries the same completed warmup, never a sibling's reply.
+	jobs := make([]fingerprintJob, len(challenges))
+	outputs := make([]lmfpd.Output, len(challenges))
+	for i, challenge := range challenges {
+		messages := make([]fingerprintMessage, len(history), len(history)+1)
+		copy(messages, history)
+		jobs[i] = fingerprintJob{
+			sample:   fingerprintSample{Sample: i + 1, Expected: challenge.ExpectedCount},
+			messages: append(messages, fingerprintMessage{Role: "user", Content: challenge.Prompt}),
+		}
+	}
+	score := func(result fingerprintReply) error {
+		sample := result.sample
+		output := lmfpd.Output{Text: result.text, ExpectedCount: sample.Expected}
+		outputs[sample.Sample-1] = output
+		single, err := detector.Analyze([]lmfpd.Output{output}, false)
+		if err != nil {
 			return err
 		}
-		sample := fingerprintSample{Sample: i}
-		s.sendEvent(c, TestEvent{Type: "fingerprint_progress", Data: sample})
-		var prompt string
-		if i == 0 {
-			prompt = fingerprintWarmupPrompt()
-		} else {
-			prompt = challenges[i-1].Prompt
-			sample.Expected = challenges[i-1].ExpectedCount
-		}
-		messages := append(history, fingerprintMessage{Role: "user", Content: prompt})
-		text, err := s.requestFingerprintSample(c, account, credentials, target, messages, &sample)
-		if err != nil {
-			return s.sendErrorAndEnd(c, fmt.Sprintf("Dubias (%d/%d): %v", i, len(challenges), err))
-		}
-		if i == 0 {
-			if len(text) > 4096 {
-				return s.sendErrorAndEnd(c, "Dubias warmup reply is too large")
-			}
-			history = append(messages, fingerprintMessage{Role: "assistant", Content: text})
-		} else {
-			output := lmfpd.Output{Text: text, ExpectedCount: sample.Expected}
-			outputs = append(outputs, output)
-			single, err := detector.Analyze([]lmfpd.Output{output}, false)
-			if err != nil {
-				return s.sendErrorAndEnd(c, err.Error())
-			}
-			sample.Parsed = len(lmfpd.ParseNumbers(text))
-			if len(single.Results) > 0 {
-				sample.Candidate = single.PredictionName
-				sample.Family = single.FamilyPredictionName
-			}
+		sample.Parsed = len(lmfpd.ParseNumbers(result.text))
+		if len(single.Results) > 0 {
+			sample.Candidate = single.PredictionName
+			sample.Family = single.FamilyPredictionName
 		}
 		s.sendEvent(c, TestEvent{Type: "fingerprint_sample", Data: sample})
+		return nil
+	}
+	batchSize := 1
+	if target.concurrent {
+		batchSize = len(jobs)
+	}
+	for len(jobs) > 0 {
+		if err := s.runFingerprintBatch(c, account, credentials, target, jobs[:batchSize], score); err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+		jobs = jobs[batchSize:]
 	}
 	analysis, err := detector.Analyze(outputs, true)
 	if err != nil {
@@ -121,9 +137,74 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 	return nil
 }
 
-func (s *AccountTestService) requestFingerprintSample(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget, messages []fingerprintMessage, sample *fingerprintSample) (string, error) {
+type fingerprintJob struct {
+	sample   fingerprintSample
+	messages []fingerprintMessage
+}
+
+type fingerprintReply struct {
+	sample fingerprintSample
+	text   string
+	err    error
+}
+
+// Only the handler goroutine prepares requests, writes SSE and scores replies.
+// A buffered result per job lets all workers exit even on early cancellation.
+func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget, jobs []fingerprintJob, consume func(fingerprintReply) error) error {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
-	defer cancel()
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+	requests := make([]*http.Request, len(jobs))
+	for i, job := range jobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.sendEvent(c, TestEvent{Type: "fingerprint_progress", Data: job.sample})
+		req, err := s.newFingerprintRequest(c, ctx, account, credentials, target, job.messages)
+		if err != nil {
+			return err
+		}
+		requests[i] = req
+	}
+	results := make(chan fingerprintReply, len(jobs))
+	for i, req := range requests {
+		workers.Go(func() {
+			result := fingerprintReply{sample: jobs[i].sample}
+			result.text, result.err = s.requestFingerprintSample(req, account, &result.sample)
+			results <- result
+		})
+	}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for remaining := len(jobs); remaining > 0; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if _, err := c.Writer.WriteString(": keep-alive\n\n"); err != nil {
+				return err
+			}
+			c.Writer.Flush()
+		case result := <-results:
+			if result.err != nil {
+				if result.sample.Sample == 0 {
+					return fmt.Errorf("Dubias warmup: %w", result.err)
+				}
+				return fmt.Errorf("Dubias (%d/%d): %w", result.sample.Sample, fingerprintSamples, result.err)
+			}
+			if err := consume(result); err != nil {
+				return err
+			}
+			remaining--
+		}
+	}
+	return nil
+}
+
+func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.Context, account, credentials *Account, target openAIFingerprintTarget, messages []fingerprintMessage) (*http.Request, error) {
 	payload := gin.H{"model": target.model, "stream": true}
 	if target.chat {
 		payload["messages"] = messages
@@ -137,46 +218,20 @@ func (s *AccountTestService) requestFingerprintSample(c *gin.Context, account, c
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var req *http.Request
 	if target.chat {
-		req, err = newChatTestRequest(c, ctx, account, target.url, target.token, body)
-	} else {
-		req, err = s.newResponsesTestRequest(ctx, credentials, target.url, target.token, body)
+		return newChatTestRequest(c, ctx, account, target.url, target.token, body)
 	}
-	if err != nil {
-		return "", err
-	}
+	return s.newResponsesTestRequest(ctx, credentials, target.url, target.token, body)
+}
+
+func (s *AccountTestService) requestFingerprintSample(req *http.Request, account *Account, sample *fingerprintSample) (string, error) {
+	ctx := req.Context()
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	// The browser sees no model deltas. Keep the SSE connection alive during
-	// long generations, including the wait for response headers. Join the only
-	// writer before the caller sends another event.
-	stopped := make(chan struct{})
-	go func(w gin.ResponseWriter) {
-		defer close(stopped)
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if _, err := w.WriteString(": keep-alive\n\n"); err != nil {
-					cancel()
-					return
-				}
-				w.Flush()
-			}
-		}
-	}(c.Writer)
-	defer func() {
-		cancel()
-		<-stopped
-	}()
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
 	if err != nil {
 		if ctx.Err() != nil {

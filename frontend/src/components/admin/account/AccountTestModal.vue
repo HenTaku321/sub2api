@@ -1,7 +1,7 @@
 <template>
   <BaseDialog
     :show="show"
-    :title="t('admin.accounts.testAccountConnection')"
+    :title="fingerprintOnly ? t('admin.accounts.openai.fingerprint.title') : t('admin.accounts.testAccountConnection')"
     width="normal"
     @close="handleClose"
   >
@@ -71,18 +71,26 @@
       </div>
 
       <div v-if="isOpenAIAccount" class="space-y-1.5">
-        <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+        <label v-if="!fingerprintOnly" class="text-sm font-medium text-gray-700 dark:text-gray-300">
           {{ t('admin.accounts.openai.testMode') }}
         </label>
         <Select
+          v-if="!fingerprintOnly"
           v-model="testMode"
           :options="openAITestModeOptions"
           :disabled="status === 'connecting'"
         />
         <div v-if="isFingerprint" class="space-y-1.5 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
+          <p v-if="!loadingModels && !selectedModelId" class="text-sm text-amber-700 dark:text-amber-300">
+            {{ t('admin.accounts.openai.fingerprint.noModels') }}
+          </p>
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
             <input v-model="fingerprintWarmup" type="checkbox" :disabled="status === 'connecting'" />
             {{ t('admin.accounts.openai.fingerprint.warmup') }}
+          </label>
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input v-model="fingerprintConcurrent" type="checkbox" :disabled="status === 'connecting'" />
+            {{ t('admin.accounts.openai.fingerprint.concurrent') }}
           </label>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
             {{ t('admin.accounts.openai.fingerprint.cost', { count: fingerprintWarmup ? 4 : 3 }) }}
@@ -375,7 +383,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -385,6 +393,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
+import { supportsDubias } from '@/utils/dubias'
 import type { Account, ClaudeModel } from '@/types'
 
 const { t } = useI18n()
@@ -403,6 +412,7 @@ interface PreviewMedia {
 const props = defineProps<{
   show: boolean
   account: Account | null
+  fingerprintOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -425,6 +435,8 @@ const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
 const testMode = ref<'default' | 'compact' | 'fingerprint'>('default')
 const fingerprintWarmup = ref(false)
+const fingerprintConcurrent = ref(false)
+let fingerprintCompleted = 0
 const fingerprintProgress = ref('')
 const fingerprintFamilies = new Set<string>()
 let fingerprintResultReceived = false
@@ -442,7 +454,7 @@ const isGrokAccount = computed(() => props.account?.platform === 'grok')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
   { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
-  ...(supportsOpenAIImageTest.value ? [] : [
+  ...(supportsOpenAIImageTest.value || !props.account || !supportsDubias(props.account) ? [] : [
     { value: 'fingerprint', label: t('admin.accounts.openai.fingerprint.title') }
   ])
 ])
@@ -694,6 +706,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (status.value === 'connecting') return false
+  if (props.fingerprintOnly && !isFingerprint.value) return false
   if (isFingerprint.value && supportsOpenAIImageTest.value) return false
   if (isGrokAccount.value) {
     if (
@@ -754,30 +767,33 @@ const pickDefaultModelForMode = () => {
 }
 
 watch(
-  () => props.show,
-  async (newVal) => {
+  [() => props.show, () => props.account?.id, () => props.fingerprintOnly],
+  async ([newVal], _, onCleanup) => {
+    let stale = false
+    onCleanup(() => { stale = true })
+    abortStream()
     if (newVal && props.account) {
       testPrompt.value = ''
-      testMode.value = 'default'
+      testMode.value = props.fingerprintOnly ? 'fingerprint' : 'default'
       fingerprintWarmup.value = false
+      fingerprintConcurrent.value = false
       grokTestMode.value = 'text'
       resetState()
-      await loadAvailableModels()
+      await loadAvailableModels(() => stale)
+      if (stale) return
       if (isGrokAccount.value) {
         pickDefaultModelForMode()
         applyDefaultPromptForMode()
       }
-    } else {
-      abortStream()
     }
   }
 )
 
 watch(supportsOpenAIImageTest, (image) => {
-  if (image && isFingerprint.value) testMode.value = 'default'
+  if (image && isFingerprint.value && !props.fingerprintOnly) testMode.value = 'default'
 })
 
-watch([testMode, selectedModelId, fingerprintWarmup], () => {
+watch([testMode, selectedModelId, fingerprintWarmup, fingerprintConcurrent], () => {
   if (isOpenAIAccount.value && status.value !== 'connecting') resetState()
 })
 
@@ -789,19 +805,24 @@ watch(grokTestMode, () => {
   applyDefaultPromptForMode()
 })
 
-const loadAvailableModels = async () => {
-  if (!props.account) return
+const loadAvailableModels = async (isStale: () => boolean) => {
+  const account = props.account
+  if (!account) return
 
   loadingModels.value = true
+  availableModels.value = []
   selectedModelId.value = '' // Reset selection before loading
   try {
-    const models = await adminAPI.accounts.getAvailableModels(props.account.id)
-    availableModels.value = props.account.platform === 'gemini' || props.account.platform === 'antigravity'
-      ? sortTestModels(models)
-      : models
+    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    if (isStale()) return
+    availableModels.value = props.fingerprintOnly
+      ? models.filter(model => !model.id.trim().toLowerCase().startsWith('gpt-image-'))
+      : account.platform === 'gemini' || account.platform === 'antigravity'
+        ? sortTestModels(models)
+        : models
     // Default selection by platform
     if (availableModels.value.length > 0) {
-      if (props.account.platform === 'gemini') {
+      if (account.platform === 'gemini') {
         selectedModelId.value = availableModels.value[0].id
       } else {
         // Try to select Sonnet as default, otherwise use first model
@@ -810,18 +831,20 @@ const loadAvailableModels = async () => {
       }
     }
   } catch (error) {
+    if (isStale()) return
     console.error('Failed to load available models:', error)
     // Fallback to empty list
     availableModels.value = []
     selectedModelId.value = ''
   } finally {
-    loadingModels.value = false
+    if (!isStale()) loadingModels.value = false
   }
 }
 
 const resetState = () => {
   status.value = 'idle'
   fingerprintProgress.value = ''
+  fingerprintCompleted = 0
   fingerprintFamilies.clear()
   fingerprintResultReceived = false
   outputLines.value = []
@@ -844,6 +867,8 @@ const abortStream = () => {
     abortController = null
   }
 }
+
+onBeforeUnmount(abortStream)
 
 const addLine = (text: string, className: string = 'text-gray-300') => {
   outputLines.value.push({ text, class: className })
@@ -882,6 +907,7 @@ const startTest = async () => {
       prompt: string
       mode?: string
       fingerprint_warmup?: boolean
+      fingerprint_concurrent?: boolean
       image_data_url?: string
       audio_data_url?: string
     } = {
@@ -891,6 +917,7 @@ const startTest = async () => {
     if (isOpenAIAccount.value) {
       requestBody.mode = testMode.value
       if (isFingerprint.value && fingerprintWarmup.value) requestBody.fingerprint_warmup = true
+      if (isFingerprint.value && fingerprintConcurrent.value) requestBody.fingerprint_concurrent = true
     }
     if (isGrokAccount.value) {
       // Always send explicit Grok mode. search/tts/stt/realtime are standalone
@@ -1000,6 +1027,12 @@ const sampleLabel = (index: number) => index === 0
   ? t('admin.accounts.openai.fingerprint.preliminary')
   : t('admin.accounts.openai.fingerprint.sample', { index })
 
+const updateFingerprintProgress = (index: number) => {
+  fingerprintProgress.value = index > 0 && fingerprintConcurrent.value
+    ? t('admin.accounts.openai.fingerprint.progress', { count: fingerprintCompleted })
+    : sampleLabel(index)
+}
+
 const showFingerprintSample = (data: FingerprintSample) => {
   const missing = t('admin.accounts.openai.fingerprint.missing')
   const usage = t('admin.accounts.openai.fingerprint.usage', {
@@ -1008,6 +1041,8 @@ const showFingerprintSample = (data: FingerprintSample) => {
   })
   const parts = [sampleLabel(data.sample)]
   if (data.sample > 0) {
+    fingerprintCompleted++
+    updateFingerprintProgress(data.sample)
     if (data.family) fingerprintFamilies.add(data.family)
     parts.push(data.candidate || t('admin.accounts.openai.fingerprint.noCandidate'))
     parts.push(t('admin.accounts.openai.fingerprint.numbers', { parsed: data.parsed ?? 0, expected: data.expected }))
@@ -1081,7 +1116,7 @@ const handleEvent = (event: {
       break
 
     case 'fingerprint_progress':
-      if (event.data && 'sample' in event.data) fingerprintProgress.value = sampleLabel(event.data.sample)
+      if (event.data && 'sample' in event.data) updateFingerprintProgress(event.data.sample)
       break
 
     case 'fingerprint_sample':
