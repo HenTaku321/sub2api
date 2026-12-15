@@ -803,9 +803,10 @@ func ProvideOpsIngressRejectAggregator(opsRepo OpsRepository, opsService *OpsSer
 }
 
 // ProvideSettingService wires SettingService with group reader and proxy repo.
-func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config) *SettingService {
+func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config, redisClient *redis.Client) *SettingService {
 	svc := NewSettingService(settingRepo, cfg)
 	svc.scopedAdminKeyRepo = scopedKeys
+	svc.startUpstreamErrorRules(redisClient)
 	svc.SetDefaultSubscriptionGroupReader(groupRepo)
 	svc.SetProxyRepository(proxyRepo)
 	if err := svc.LoadForwardedClientIPSettings(context.Background()); err != nil {
@@ -1181,4 +1182,48 @@ func ProvideTrafficCollector(repo TrafficRepository) (*traffic.Collector, error)
 	}
 	collector.Start()
 	return collector, nil
+}
+
+// Pub/Sub carries only invalidations. Periodic refresh covers a missed message
+// while Redis is reconnecting. Requests read the last good snapshot directly.
+func (s *SettingService) startUpstreamErrorRules(client *redis.Client) {
+	const channel = "sub2api:settings:upstream_error_rules:invalidate"
+	ctx, cancel := context.WithCancel(context.Background())
+	var messages <-chan *redis.Message
+	var sub *redis.PubSub
+	if client != nil {
+		sub = client.Subscribe(ctx, channel)
+		messages = sub.Channel()
+		s.upstreamRules.publish = func(ctx context.Context) error { return client.Publish(ctx, channel, "refresh").Err() }
+	}
+	s.refreshUpstreamErrorRules(ctx)
+	done := make(chan struct{})
+	s.upstreamRules.stop = func() { cancel(); <-done }
+	go func() {
+		defer close(done)
+		if sub != nil {
+			defer sub.Close()
+		}
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-messages:
+				if !ok {
+					messages = nil
+					continue
+				}
+			case <-ticker.C:
+			}
+			s.refreshUpstreamErrorRules(ctx)
+		}
+	}()
+}
+
+func (s *SettingService) StopUpstreamErrorRules() {
+	if s != nil && s.upstreamRules.stop != nil {
+		s.upstreamRules.stop()
+	}
 }

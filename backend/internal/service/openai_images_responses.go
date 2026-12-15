@@ -1944,6 +1944,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
+		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+			return nil, ruleErr
+		}
 		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
 			(resp.StatusCode == http.StatusNotFound && !isOpenAICompatibleModelNotFoundBody(respBody))
 		if direct && parsed.IsEdits() && !isOpenAIImagesForceUnifiedGenerations(ctx) && endpointUnavailable {

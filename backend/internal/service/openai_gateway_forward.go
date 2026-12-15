@@ -1206,6 +1206,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
 				return s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel)
 			}
+			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+				return nil, ruleErr
+			}
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)

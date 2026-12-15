@@ -160,6 +160,8 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
+	var ruleBudget upstreamRuleBudget
+	defer ruleBudget.finish(c)
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -335,6 +337,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						)
 						return
 					}
+					if !ruleBudget.allow(reqLog, account.ID, failoverErr, switchCount, maxAccountSwitches) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
@@ -368,7 +374,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					h.gatewayService.RecordOpenAIAccountFailover(requestCtx, apiKey.GroupID, sessionHash, routingModel, account)
+					if failoverErr.UpstreamRule == nil {
+						h.gatewayService.RecordOpenAIAccountFailover(requestCtx, apiKey.GroupID, sessionHash, routingModel, account)
+					}
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -398,6 +406,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				return
 			}
 		}
+		ruleBudget.completed = err == nil
 		h.gatewayService.CommitOpenAIPriorityFailback(requestCtx, selection, result, err)
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
