@@ -168,8 +168,10 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 
 	var lastUpstreamErr *service.GeminiCachedContentUpstreamError
 	var ttlRejectedLimit time.Duration
+	var queueRoute accountWaitRouting
+	defer queueRoute.close()
 	for attempts := 0; attempts < geminiCachedContentCreateMaxAttempts; {
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", modelName, excluded, "", int64(0))
+		selection, err := queueRoute.selectGateway(h.gatewayService, c.Request.Context(), apiKey.GroupID, "", modelName, excluded, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
 				return
@@ -197,7 +199,10 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
 			return
 		}
-		accountReleaseFunc, ok := h.acquireGeminiCachedContentAccountSlot(c, reqLog, geminiConcurrency, selection)
+		accountReleaseFunc, ok := h.acquireGeminiCachedContentAccountSlot(c, reqLog, geminiConcurrency, selection, &queueRoute)
+		if queueRoute.pending != nil {
+			continue
+		}
 		if !ok {
 			return
 		}
@@ -621,8 +626,8 @@ func (h *GatewayHandler) resolveGeminiCachedContentBinding(c *gin.Context, reqLo
 	return record, rewritten, true
 }
 
-// acquireGeminiCachedContentAccountSlot 获取选中账号的并发槽（含等待计划）；返回 false 表示已写出错误响应。
-func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, reqLog *zap.Logger, helper *ConcurrencyHelper, selection *service.AccountSelectionResult) (func(), bool) {
+// acquireGeminiCachedContentAccountSlot 获取选中账号的并发槽。返回 false 时，若有待处理的新账号则重新准入，否则已写出错误响应。
+func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, reqLog *zap.Logger, helper *ConcurrencyHelper, selection *service.AccountSelectionResult, route *accountWaitRouting) (func(), bool) {
 	if selection.Acquired {
 		release := selection.ReleaseFunc
 		if release == nil {
@@ -636,17 +641,10 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 		googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
 		return nil, false
 	}
-	canWait, err := helper.IncrementAccountWaitCount(c.Request.Context(), account.ID, selection.WaitPlan.MaxWaiting)
-	if err != nil {
-		reqLog.Warn("gemini.cached_content.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-	} else if !canWait {
-		googleError(c, http.StatusTooManyRequests, "Too many pending requests, please retry later")
-		return nil, false
-	}
 	streamStarted := false
-	release, acquireErr := helper.AcquireAccountSlotWithWaitTimeout(c, account.ID, selection.WaitPlan.MaxConcurrency, selection.WaitPlan.Timeout, false, &streamStarted)
-	if err == nil {
-		helper.DecrementAccountWaitCount(c.Request.Context(), account.ID)
+	release, acquireErr := helper.waitForAccount(c, account.ID, selection.WaitPlan, false, &streamStarted, route)
+	if errors.Is(acquireErr, errAccountRescheduled) {
+		return nil, false
 	}
 	if acquireErr != nil {
 		reqLog.Warn("gemini.cached_content.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(acquireErr))

@@ -150,8 +150,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}()
 
 	// First attempt + up to 3 failover accounts (max 4 total).
+	var queueRoute accountWaitRouting
+	defer queueRoute.close()
 	for attempt := 0; attempt < 4; attempt++ {
-		selected, selectErr := h.gatewayService.SelectAccountWithLoadAwareness(
+		selected, selectErr := queueRoute.selectGateway(h.gatewayService,
 			c.Request.Context(), groupID, "", searchModel, failedAccounts, "", 0,
 		)
 		if selectErr != nil {
@@ -179,10 +181,14 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			return
 		}
 
-		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)
+		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected, &queueRoute)
+		if errors.Is(acquireErr, errAccountRescheduled) {
+			attempt--
+			continue
+		}
 		if !acquireOK {
 			// First hop: surface concurrency errors; later hops try another account.
-			if attempt == 0 && acquireErr != nil {
+			if (attempt == 0 && acquireErr != nil) || errors.Is(acquireErr, service.ErrAccountWaitQueueCleared) {
 				h.handleConcurrencyError(c, acquireErr, "account", false)
 				return
 			}
@@ -288,6 +294,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 func (h *GatewayHandler) acquireWebSearchAccountSlot(
 	c *gin.Context,
 	selected *service.AccountSelectionResult,
+	route *accountWaitRouting,
 ) (release func(), ok bool, acquireErr error) {
 	if selected == nil || selected.Account == nil {
 		return nil, false, nil
@@ -299,35 +306,12 @@ func (h *GatewayHandler) acquireWebSearchAccountSlot(
 		return nil, false, nil
 	}
 	account := selected.Account
-	accountWaitCounted := false
-	canWait, waitErr := h.concurrencyHelper.IncrementAccountWaitCount(c.Request.Context(), account.ID, selected.WaitPlan.MaxWaiting)
-	if waitErr != nil {
-		logger.L().Warn("gateway.web_search.account_wait_counter_increment_failed",
-			zap.Int64("account_id", account.ID),
-			zap.Error(waitErr),
-		)
-		// Best-effort wait without counter (same as first-hop legacy path).
-	} else if !canWait {
-		return nil, false, nil
-	} else {
-		accountWaitCounted = true
-	}
-	releaseWait := func() {
-		if accountWaitCounted {
-			h.concurrencyHelper.DecrementAccountWaitCount(c.Request.Context(), account.ID)
-			accountWaitCounted = false
-		}
-	}
 	streamStarted := false
-	slotRelease, err := h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
-		c,
-		account.ID,
-		selected.WaitPlan.MaxConcurrency,
-		selected.WaitPlan.Timeout,
-		false,
-		&streamStarted,
-	)
-	releaseWait()
+	slotRelease, err := h.concurrencyHelper.waitForAccount(c, account.ID, selected.WaitPlan, false, &streamStarted, route)
+	var queueFull *WaitQueueFullError
+	if errors.As(err, &queueFull) {
+		return nil, false, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}

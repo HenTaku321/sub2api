@@ -2446,7 +2446,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 			return selection, decision, nil
 		}
 	}
-	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
+	preserveStickyBinding := isAccountWaitProbe(ctx) || preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
 	if strings.TrimSpace(previousResponseID) == "" {
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)

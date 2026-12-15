@@ -412,6 +412,14 @@ export default {
       subscriptionExpires: 'Expires',
       // Capacity status tooltips
       capacity: {
+        queue: {
+          action: '{count} requests queued for {name}. Click to try other available accounts.',
+          reroute: 'Reroute queued requests',
+          confirm: 'Try moving the {count} requests queued for {name} to available accounts? Requests that require this account or have no available alternative will keep waiting. Running requests are unaffected.',
+          success: 'Notified {count} queued requests to try another account',
+          empty: 'No requests are waiting',
+          failed: 'Failed to notify queued requests'
+        },
         windowCost: {
           blocked: '5h window cost exceeded, account scheduling paused',
           stickyOnly: '5h window cost at threshold, only sticky sessions allowed',

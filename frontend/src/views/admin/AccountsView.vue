@@ -303,7 +303,11 @@
             <span :title="t('traffic.accountSortHint')">{{ column.label }}</span>
           </template>
           <template #cell-capacity="{ row }">
-            <AccountCapacityCell :account="row" />
+            <AccountCapacityCell
+              :account="row"
+              :rerouting="reroutingQueues.has(row.id)"
+              @reroute-queue="queueTarget = row"
+            />
           </template>
           <template #cell-status="{ row }">
             <div class="flex items-center gap-1.5">
@@ -504,6 +508,15 @@
       @updated="handleBulkUpdated"
     />
     <TempUnschedStatusModal :show="showTempUnsched" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
+    <ConfirmDialog
+      v-if="queueTarget"
+      :show="true"
+      :title="t('admin.accounts.capacity.queue.reroute')"
+      :message="t('admin.accounts.capacity.queue.confirm', { name: queueTarget.name, count: queueTarget.waiting_count })"
+      :confirm-text="t('admin.accounts.capacity.queue.reroute')"
+      @confirm="confirmRerouteWaitQueue"
+      @cancel="queueTarget = null"
+    />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.accounts.deleteAccount')" :message="t('admin.accounts.deleteConfirm', { name: deletingAcc?.name })" :confirm-text="t('common.delete')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
     <ConfirmDialog :show="showCreateShadowDialog" :title="t('admin.accounts.createSparkShadow')" :message="t('admin.accounts.createSparkShadowConfirm', { name: creatingShadowAcc?.name })" @confirm="confirmCreateSparkShadow" @cancel="showCreateShadowDialog = false" />
     <ConfirmDialog :show="showExportDataDialog" :title="t('admin.accounts.dataExport')" :message="t('admin.accounts.dataExportConfirmMessage')" :confirm-text="t('admin.accounts.dataExportConfirm')" :cancel-text="t('common.cancel')" @confirm="handleExportData" @cancel="showExportDataDialog = false">
@@ -636,6 +649,8 @@ const showBulkEdit = ref(false)
 const bulkEditTarget = ref<AccountBulkEditTarget | null>(null)
 const showTempUnsched = ref(false)
 const showDeleteDialog = ref(false)
+const queueTarget = ref<Account | null>(null)
+const reroutingQueues = reactive(new Set<number>())
 const showCreateShadowDialog = ref(false)
 const showReAuth = ref(false)
 const showTest = ref(false)
@@ -1530,6 +1545,7 @@ const isAnyModalOpen = computed(() => {
     showBulkEdit.value ||
     showTempUnsched.value ||
     showDeleteDialog.value ||
+    queueTarget.value !== null ||
     showReAuth.value ||
     showTest.value ||
     showStats.value ||
@@ -1553,6 +1569,7 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
   return (
     current.updated_at !== next.updated_at ||
     current.current_concurrency !== next.current_concurrency ||
+    current.waiting_count !== next.waiting_count ||
     current.current_window_cost !== next.current_window_cost ||
     current.active_sessions !== next.active_sessions ||
     current.schedulable !== next.schedulable ||
@@ -2347,6 +2364,7 @@ const accountMatchesCurrentFilters = (account: Account) => {
 const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Account => ({
   ...updatedAccount,
   current_concurrency: updatedAccount.current_concurrency ?? oldAccount.current_concurrency,
+  waiting_count: updatedAccount.waiting_count ?? oldAccount.waiting_count,
   current_window_cost: updatedAccount.current_window_cost ?? oldAccount.current_window_cost,
   active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions
 })
@@ -2569,6 +2587,35 @@ const handleRecoverState = async (a: Account) => {
     appStore.showError(error?.message || t('admin.accounts.recoverStateFailed'))
   }
 }
+
+let queueRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let queueViewDisposed = false
+const confirmRerouteWaitQueue = async () => {
+  const target = queueTarget.value
+  if (!target || reroutingQueues.has(target.id)) return
+  queueTarget.value = null
+  reroutingQueues.add(target.id)
+  try {
+    const { notified } = await adminAPI.accounts.rerouteWaitQueue(target.id)
+    if (queueViewDisposed) return
+    if (notified > 0) {
+      appStore.showSuccess(t('admin.accounts.capacity.queue.success', { count: notified }))
+      // Waiters consume notifications on their next poll (up to 2 seconds).
+      // One follow-up refresh covers all accounts, even with auto-refresh off.
+      clearTimeout(queueRefreshTimer)
+      queueRefreshTimer = setTimeout(() => void refreshAccountsIncrementally(), 2500)
+    } else {
+      appStore.showInfo(t('admin.accounts.capacity.queue.empty'))
+    }
+    autoRefreshETag.value = null
+    await refreshAccountsIncrementally()
+  } catch {
+    appStore.showError(t('admin.accounts.capacity.queue.failed'))
+  } finally {
+    reroutingQueues.delete(target.id)
+  }
+}
+
 const handleResetQuota = async (a: Account) => {
   try {
     const updated = await adminAPI.accounts.resetAccountQuota(a.id)
@@ -2754,6 +2801,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  queueViewDisposed = true
+  clearTimeout(queueRefreshTimer)
   cancelAutoRefreshRequest()
   accountTrafficController?.abort()
   accountTrafficRequest++

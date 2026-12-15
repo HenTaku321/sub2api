@@ -425,6 +425,11 @@ export async function clearRateLimit(id: number): Promise<Account> {
   return data
 }
 
+export async function rerouteWaitQueue(id: number): Promise<{ notified: number }> {
+  const { data } = await apiClient.post<{ notified: number }>(`/admin/accounts/${id}/reroute-wait-queue`)
+  return data
+}
+
 /**
  * Recover account runtime state in one call
  * @param id - Account ID
@@ -1189,6 +1194,7 @@ export const accountsAPI = {
   getTodayStats,
   getBatchTodayStats,
   clearRateLimit,
+  rerouteWaitQueue,
   recoverState,
   resetAccountQuota,
   getTempUnschedulableStatus,

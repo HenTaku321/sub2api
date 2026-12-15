@@ -256,6 +256,14 @@ export default {
       subscriptionExpires: '到期',
       // 容量状态提示
       capacity: {
+        queue: {
+          action: '「{name}」有 {count} 个请求排队，点击尝试切换到空闲账号',
+          reroute: '为排队请求切换账号',
+          confirm: '「{name}」有 {count} 个请求排队。尝试将它们转到可用账号？没有空位或必须使用原账号的请求会继续排队，正在执行的请求不受影响。',
+          success: '已通知 {count} 个排队请求尝试切换账号',
+          empty: '当前没有排队请求',
+          failed: '通知排队请求切换账号失败'
+        },
         windowCost: {
           blocked: '5h窗口费用超限，账号暂停调度',
           stickyOnly: '5h窗口费用达阈值，仅允许粘性会话',

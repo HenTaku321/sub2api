@@ -7,6 +7,21 @@
       </svg>
     </CapacityBadge>
 
+    <button
+      v-if="waitingCount > 0"
+      type="button"
+      data-test="reroute-account-wait-queue"
+      class="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-sky-50 px-1.5 py-px text-[10px] font-medium leading-tight text-sky-700 transition-colors hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:opacity-60 dark:bg-sky-400/10 dark:text-sky-300 dark:hover:bg-sky-400/20"
+      :disabled="rerouting"
+      :title="t('admin.accounts.capacity.queue.action', { name: account.name, count: waitingCount })"
+      :aria-label="t('admin.accounts.capacity.queue.action', { name: account.name, count: waitingCount })"
+      @click.stop="emit('reroute-queue')"
+    >
+      <Icon name="clock" size="xs" aria-hidden="true" />
+      <span class="font-mono tabular-nums">{{ waitingCount }}</span>
+      <Icon :name="rerouting ? 'refresh' : 'swap'" size="xs" class="ml-auto" :class="{ 'animate-spin': rerouting }" aria-hidden="true" />
+    </button>
+
     <!-- 5h窗口费用限制 -->
     <CapacityBadge v-if="showWindowCost" :color-class="windowCostClass" :tooltip="windowCostTooltip" :current="'$' + formatCost(currentWindowCost)" :max="'$' + formatCost(account.window_cost_limit)">
       <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -42,15 +57,19 @@ import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import CapacityBadge from '@/components/account/CapacityBadge.vue'
 import QuotaBadge from '@/components/account/QuotaBadge.vue'
+import Icon from '@/components/icons/Icon.vue'
 
 const props = defineProps<{
   account: Account
+  rerouting?: boolean
 }>()
+const emit = defineEmits<{ (e: 'reroute-queue'): void }>()
 
 const { t } = useI18n()
 
 // ====== 并发 ======
 const currentConcurrency = computed(() => props.account.current_concurrency || 0)
+const waitingCount = computed(() => props.account.waiting_count ?? 0)
 
 const concurrencyClass = computed(() => {
   const current = currentConcurrency.value
