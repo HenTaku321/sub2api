@@ -138,6 +138,13 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return false
 	}
 
+	// Image payload limits can legitimately differ between accounts serving the
+	// same model. Rotate without applying custom 400 handling, cooldowns, or
+	// account-disable side effects to the account that rejected this request.
+	if openAIImageSizeLimitMessage(statusCode, "", responseBody) != "" {
+		return false
+	}
+
 	if isOpenAIImageRateLimitError(statusCode, responseBody) {
 		if s != nil && s.rateLimitService != nil {
 			_ = s.rateLimitService.HandleOpenAIImageRateLimit(stateCtx, account, statusCode, headers, responseBody)

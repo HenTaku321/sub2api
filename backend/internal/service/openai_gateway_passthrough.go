@@ -772,7 +772,7 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
 		return true
 	}
-	if isOpenAIRequestBodyTooLargeError(statusCode, "", responseBody) {
+	if isOpenAIRequestBodyTooLargeError(statusCode, "", responseBody) || openAIImageSizeLimitMessage(statusCode, "", responseBody) != "" {
 		return true
 	}
 	if account != nil && account.ShouldRetryOnSameAccount(statusCode) {
@@ -975,22 +975,12 @@ func openAIPassthroughClientErrorCode(account *Account, body []byte) string {
 	return inner
 }
 
-// writeOpenAIPassthroughStructuredErrorEnvelope 在净化后的 OpenAI 错误信封内
-// 仅保留标准的 type/code/param/message 四个字段（不透传任意扩展字段与敏感响应头），
-// 同时兼容 compact SSE 桥接与响应头净化策略。
-func writeOpenAIPassthroughStructuredErrorEnvelope(
-	c *gin.Context,
-	downstreamStatus int,
-	upstreamHeaders http.Header,
-	body []byte,
+// openAIPassthroughClientErrorPayload 仅保留脱敏后的 type/code/param/message。
+func openAIPassthroughClientErrorPayload(
 	account *Account,
-	fallbackType string,
-	upstreamMsg string,
-	fallbackMessage string,
-) {
-	if c == nil {
-		return
-	}
+	body []byte,
+	fallbackType, upstreamMsg, fallbackMessage string,
+) map[string]string {
 	errType := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.type"))
 	if errType == "" {
 		errType = fallbackType
@@ -998,7 +988,7 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	if errType == "" {
 		errType = "upstream_error"
 	}
-	errorPayload := gin.H{"type": errType}
+	errorPayload := map[string]string{"type": errType}
 	code := openAIPassthroughClientErrorCode(account, body)
 	if code != "" {
 		errorPayload["code"] = code
@@ -1014,13 +1004,31 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 		message = "Upstream request failed"
 	}
 	errorPayload["message"] = message
+	return errorPayload
+}
+
+// writeOpenAIPassthroughStructuredErrorEnvelope 兼容 compact SSE 桥接与响应头净化策略。
+func writeOpenAIPassthroughStructuredErrorEnvelope(
+	c *gin.Context,
+	downstreamStatus int,
+	upstreamHeaders http.Header,
+	body []byte,
+	account *Account,
+	fallbackType string,
+	upstreamMsg string,
+	fallbackMessage string,
+) {
+	if c == nil {
+		return
+	}
+	errorPayload := openAIPassthroughClientErrorPayload(account, body, fallbackType, upstreamMsg, fallbackMessage)
 
 	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
 	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
 	// 否则本函数要保留的 error.code 恰好在 compact 流上丢失。
 	if (downstreamStatus < 200 || downstreamStatus >= 300) &&
 		openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
-		writeOpenAICompactSSEFailureWithCode(c, downstreamStatus, code, message)
+		writeOpenAICompactSSEFailureWithCode(c, downstreamStatus, errorPayload["code"], errorPayload["message"])
 		return
 	}
 

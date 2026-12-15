@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -260,6 +261,46 @@ func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
 	return !gjson.ValidBytes(upstreamBody) && match(string(upstreamBody))
 }
 
+// The first number after the limit must be a file size. A dimension error
+// can also mention the actual file size later in the same sentence.
+var openAIImageByteLimit = regexp.MustCompile(`(?i)\b(?:` +
+	`images? (?:file |payload )?(?:size )?(?:is |are )?` +
+	`(?:larger than|exceeds?|too large|must (?:not exceed|be (?:less|smaller) than))|` +
+	`max(?:imum)? image (?:file )?size` +
+	`)\b[^0-9\r\n]{0,64}\b[0-9]+(?:\.[0-9]+)?\s*(?:bytes?|[kmg]i?b)\b`)
+
+// Return the matching message so plain text and nested errors survive exhaustion.
+// A structured error may echo the request, so only inspect scalar message fields.
+func openAIImageSizeLimitMessage(statusCode int, upstreamMsg string, body []byte) string {
+	if statusCode != http.StatusBadRequest {
+		return ""
+	}
+	match := func(message string) string {
+		message = strings.TrimSpace(message)
+		if strings.HasPrefix(message, "{") || strings.HasPrefix(message, "[") || !openAIImageByteLimit.MatchString(message) {
+			return ""
+		}
+		if isOpenAIContextWindowError(upstreamMsg, body) {
+			return ""
+		}
+		return message
+	}
+	if msg := match(upstreamMsg); msg != "" {
+		return msg
+	}
+	if !gjson.ValidBytes(body) {
+		return match(string(body))
+	}
+	for _, path := range []string{"error.message", "response.error.message", "message", "detail", "error.detail"} {
+		if value := gjson.GetBytes(body, path); value.Type == gjson.String {
+			if msg := match(value.Str); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
+}
+
 func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool {
 	switch statusCode {
 	case 401, 402, 403, 405, http.StatusRequestTimeout, 429, 529:
@@ -282,7 +323,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
 		return true
 	}
-	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, upstreamBody) {
+	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, upstreamBody) || openAIImageSizeLimitMessage(statusCode, upstreamMsg, upstreamBody) != "" {
 		return true
 	}
 	// A missing model is account/provider availability, not a malformed client
@@ -336,6 +377,8 @@ const OpenAIRequestBodyTooLargeClientMessage = "Request payload is too large"
 
 const openAIRequestBodyTooLargeReason = GatewayFailureReason("openai_request_body_too_large")
 
+const openAIImageSizeLimitReason = GatewayFailureReason("openai_image_size_limit")
+
 func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstreamBody []byte) bool {
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
 }
@@ -387,6 +430,15 @@ func newOpenAIUpstreamFailoverError(
 		// retries are exhausted, but expose it as a retryable server_error.
 		failoverErr.ClientStatusCode = http.StatusServiceUnavailable
 		failoverErr.ClientMessage = openAICapacityShedClientMessage(upstreamMsg, responseBody)
+	} else if msg := openAIImageSizeLimitMessage(statusCode, upstreamMsg, responseBody); msg != "" {
+		// Only this request exceeds the account's limit. A retry with the
+		// same payload needs a different upstream, even for pool accounts.
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.Reason = openAIImageSizeLimitReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadRequest
+		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(msg)
 	}
 	return failoverErr
 }
@@ -433,6 +485,13 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	if oauth429Retry {
 		failoverErr.SameAccountRetryDeadline = s.openAIOAuth429RetryDeadline(account)
 		failoverErr.SameAccountRetryDelay = openAIOAuth429SameAccountRetryDelay(responseHeaders, failoverErr.SameAccountRetryDeadline)
+	}
+	if failoverErr.IsOpenAIImageSizeLimit() {
+		// Retain the original response for rule matching. Only the sanitized
+		// fields may reach the client once the last account has rejected it.
+		failoverErr.OpenAIClientError = openAIPassthroughClientErrorPayload(account, responseBody,
+			openAIUpstreamClientErrorFallbackType, failoverErr.ClientMessage, "Upstream rejected the image payload")
+		failoverErr.ClientMessage = failoverErr.OpenAIClientError["message"]
 	}
 	return failoverErr
 }
@@ -503,6 +562,12 @@ func openAICapacityShedClientMessage(upstreamMsg string, body []byte) string {
 // same request even though the selected account rejected its serialized size.
 func (e *UpstreamFailoverError) IsOpenAIRequestBodyTooLarge() bool {
 	return e != nil && e.Reason == openAIRequestBodyTooLargeReason
+}
+
+// IsOpenAIImageSizeLimit reports a 400 caused by the selected upstream's
+// per-image payload limit. Another account may accept the same request.
+func (e *UpstreamFailoverError) IsOpenAIImageSizeLimit() bool {
+	return e != nil && e.Reason == openAIImageSizeLimitReason
 }
 
 // IsOpenAICapacityShed reports whether typed client fields were derived from a
@@ -716,7 +781,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 
 	MarkResponseCommitted(c)
 
-	// 上游 400 是确定性的请求错误：同一份请求体换账号、重试多少次都会失败。归一成
+	// 能走到这里的 400 已排除图片大小等上游差异，按确定性请求错误处理。归一成
 	// 502 upstream_error 会让下游网关把它当成可重试的上游故障反复重放（#5479 实测
 	// 30 个失败请求被放大成 60 次上游调用），同时抹掉客户端定位问题所需的 code/param。
 	//

@@ -1137,9 +1137,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai.pool_mode_same_account_retry", retryFields...)
-							if failoverErr.AccountRetryConfigured {
-								service.SetAccountRetryTarget(c.Request.Context(), account.ID)
-							}
+							service.SetOpenAIAccountRetryTarget(c.Request.Context(), selection, failoverErr.AccountRetryConfigured)
 							if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 								return
 							}
@@ -1161,6 +1159,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
+					h.gatewayService.RecordOpenAIAccountFailover(c.Request.Context(), apiKey.GroupID, sessionHash, forwardModel, account)
 					failoverSwitchFields := []zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -1202,6 +1201,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 		}
+		h.gatewayService.CommitOpenAIPriorityFailback(c.Request.Context(), selection, result, err)
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
@@ -1788,9 +1788,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai_messages.pool_mode_same_account_retry", retryFields...)
-							if failoverErr.AccountRetryConfigured {
-								service.SetAccountRetryTarget(c.Request.Context(), account.ID)
-							}
+							service.SetOpenAIAccountRetryTarget(c.Request.Context(), selection, failoverErr.AccountRetryConfigured)
 							if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 								return
 							}
@@ -1812,6 +1810,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
+					h.gatewayService.RecordOpenAIAccountFailover(c.Request.Context(), apiKey.GroupID, sessionHash, currentRoutingModel, account)
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -1842,6 +1841,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				return
 			}
 		}
+		h.gatewayService.CommitOpenAIPriorityFailback(c.Request.Context(), selection, result, err)
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, result.FirstTokenMs)
 		} else {
@@ -1916,6 +1916,11 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr != nil {
 		applyRateLimitRetryAfter(c, failoverErr, h.cfg)
+	}
+	if failoverErr.IsOpenAIImageSizeLimit() {
+		service.SetOpsUpstreamError(c, http.StatusBadRequest, failoverErr.ClientMessage, "")
+		h.anthropicStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
+		return
 	}
 	if failoverErr != nil && failoverErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(failoverErr)
@@ -2830,7 +2835,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		// 调度器已抢槽路径无门时由选号内部完成 eager 绑定；门下选号内部
 		// 推迟绑定，这里在终检通过后补准入后绑定。
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindAdmittedSession(ctx, groupID, sessionHash, selection); err != nil {
 				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
@@ -2866,7 +2871,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		}
 		account = latest
 		selection.Account = latest
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
+		if err := h.gatewayService.BindAdmittedSession(ctx, groupID, sessionHash, selection); err != nil {
 			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
 		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
@@ -2892,7 +2897,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	}
 	account = latest
 	selection.Account = latest
-	if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
+	if err := h.gatewayService.BindAdmittedSession(ctx, groupID, sessionHash, selection); err != nil {
 		reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}
 	return wrapReleaseOnDone(ctx, accountReleaseFunc), openAISlotAcquireOK
@@ -3251,7 +3256,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	ctx = service.WithAccountRetryState(ctx)
 	wsAttemptMessage := append([]byte(nil), firstMessage...)
-	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
+	waitForWSSameAccountRetry := func(selection *service.AccountSelectionResult, failoverErr *service.UpstreamFailoverError) bool {
+		account := selection.Account
 		if account == nil || !wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 			return false
 		}
@@ -3260,7 +3266,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			// A configured delay can last hours. Re-enter selection afterwards
 			// to refresh credentials and eligibility without holding this slot.
 			releaseAccountSlot()
-			service.SetAccountRetryTarget(ctx, account.ID)
+			service.SetOpenAIAccountRetryTarget(ctx, selection, true)
 		}
 		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		reqLog.Warn("openai.websocket.same_account_retry",
@@ -3303,6 +3309,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
+		h.gatewayService.RecordOpenAIAccountFailover(ctx, apiKey.GroupID, sessionHash, wsForwardModel, account)
 		wsSwitchFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", account.ID),
 			zap.Int("upstream_status", failoverErr.StatusCode),
@@ -3495,7 +3502,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+		if err := h.gatewayService.BindAdmittedSession(ctx, apiKey.GroupID, sessionHash, selection); err != nil {
 			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
 
@@ -3758,6 +3765,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if scheduleModel == "" {
 					scheduleModel = turnRequestedModel
 				}
+				h.gatewayService.CommitOpenAIPriorityFailback(ctx, selection, result, turnErr)
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
@@ -3855,7 +3863,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.Int("retry_payload_bytes", len(retryPayload)),
 					)
 				}
-				if waitForWSSameAccountRetry(account, failoverErr) {
+				if waitForWSSameAccountRetry(selection, failoverErr) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
 					}
@@ -4177,7 +4185,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		// check a 413 rule can never match on the native /responses path,
 		// because the body-limit branch returns before the generic rule
 		// lookup further down.
-		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr.StatusCode, failoverErr.ResponseBody, streamStarted) {
+		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr, streamStarted) {
 			return
 		}
 		service.SetOpsUpstreamError(c, http.StatusRequestEntityTooLarge, service.OpenAIRequestBodyTooLargeClientMessage, "")
@@ -4188,6 +4196,19 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			service.OpenAIRequestBodyTooLargeClientMessage,
 			streamStarted,
 		)
+		return
+	}
+	if failoverErr.IsOpenAIImageSizeLimit() {
+		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr, streamStarted) {
+			return
+		}
+		service.SetOpsUpstreamError(c, http.StatusBadRequest, failoverErr.ClientMessage, "")
+		service.StopOpenAIImagesJSONKeepaliveCommitted(c)
+		if !streamStarted && !service.StopOpenAICompactSSEKeepaliveCommitted(c) && failoverErr.OpenAIClientError != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": failoverErr.OpenAIClientError})
+			return
+		}
+		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", failoverErr.OpenAIClientError["code"], failoverErr.ClientMessage, streamStarted, false)
 		return
 	}
 	if failoverErr.Reason == service.OpenAIHTTPContinuationUnsupportedReason {
@@ -4239,7 +4260,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 
 	// 先检查透传规则
-	if h.applyOpenAIFailoverPassthroughRule(c, statusCode, responseBody, streamStarted) {
+	if h.applyOpenAIFailoverPassthroughRule(c, failoverErr, streamStarted) {
 		return
 	}
 
@@ -4261,10 +4282,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 // body-too-large branch that otherwise returns a fixed 413.
 func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	c *gin.Context,
-	statusCode int,
-	responseBody []byte,
+	failoverErr *service.UpstreamFailoverError,
 	streamStarted bool,
 ) bool {
+	statusCode, responseBody := failoverErr.StatusCode, failoverErr.ResponseBody
 	if h.errorPassthroughService == nil || statusCode <= 0 || len(responseBody) == 0 {
 		return false
 	}
@@ -4278,9 +4299,13 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 		respCode = *rule.ResponseCode
 	}
 
-	msg := service.ExtractUpstreamErrorMessage(responseBody)
+	var msg string
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		msg = *rule.CustomMessage
+	} else if failoverErr.IsOpenAIImageSizeLimit() {
+		msg = failoverErr.ClientMessage
+	} else {
+		msg = service.ExtractUpstreamErrorMessage(responseBody)
 	}
 
 	if rule.SkipMonitoring {

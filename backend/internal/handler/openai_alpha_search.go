@@ -202,6 +202,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {
+			h.gatewayService.CommitOpenAIPriorityFailback(c.Request.Context(), selection, result, err)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), true, nil)
 			if result != nil {
 				h.recordAlphaSearchUsage(c, apiKey, account, subscription, channelMapping, requestedModel, body, result, subject.UserID)
@@ -252,9 +253,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 					zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 				}, failoverErr)
 				reqLog.Warn("openai_alpha_search.same_account_retry", retryFields...)
-				if failoverErr.AccountRetryConfigured {
-					service.SetAccountRetryTarget(c.Request.Context(), account.ID)
-				}
+				service.SetOpenAIAccountRetryTarget(c.Request.Context(), selection, failoverErr.AccountRetryConfigured)
 				if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 					return
 				}
@@ -276,6 +275,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			h.handleFailoverExhausted(c, failoverErr, false)
 			return
 		}
+		h.gatewayService.RecordOpenAIAccountFailover(c.Request.Context(), apiKey.GroupID, sessionHash, requestedModel, account)
 		switchFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", account.ID),
 			zap.Int("upstream_status", failoverErr.StatusCode),

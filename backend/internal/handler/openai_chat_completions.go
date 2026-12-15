@@ -453,9 +453,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry", retryFields...)
-							if failoverErr.AccountRetryConfigured {
-								service.SetAccountRetryTarget(c.Request.Context(), account.ID)
-							}
+							service.SetOpenAIAccountRetryTarget(c.Request.Context(), selection, failoverErr.AccountRetryConfigured)
 							if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
 								return
 							}
@@ -477,6 +475,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
+					h.gatewayService.RecordOpenAIAccountFailover(c.Request.Context(), apiKey.GroupID, sessionHash, forwardModel, account)
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -505,6 +504,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 		}
+		h.gatewayService.CommitOpenAIPriorityFailback(c.Request.Context(), selection, result, err)
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, result.FirstTokenMs)
 		} else {

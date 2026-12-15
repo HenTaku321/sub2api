@@ -275,6 +275,8 @@ type UpdateSettingsRequest struct {
 	PaymentVisibleMethodWxpayEnabled  *bool   `json:"payment_visible_method_wxpay_enabled"`
 
 	// OpenAI account scheduling
+	OpenAIPriorityFailbackEnabled                      *bool    `json:"openai_priority_failback_enabled"`
+	OpenAIPriorityFailbackCooldownMinutes              *int     `json:"openai_priority_failback_cooldown_minutes" binding:"omitempty,min=1,max=1440"`
 	OpenAILowUpstreamRatePriorityEnabled               *bool    `json:"openai_low_upstream_rate_priority_enabled"`
 	OpenAIOAuthSchedulingRateMultiplier                *float64 `json:"openai_oauth_scheduling_rate_multiplier"`
 	OpenAIAdvancedSchedulerEnabled                     *bool    `json:"openai_advanced_scheduler_enabled"`
@@ -1841,6 +1843,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.PaymentVisibleMethodWxpayEnabled
 		}(),
+		OpenAIPriorityFailbackEnabled: func() bool {
+			if req.OpenAIPriorityFailbackEnabled != nil {
+				return *req.OpenAIPriorityFailbackEnabled
+			}
+			return previousSettings.OpenAIPriorityFailbackEnabled
+		}(),
+		OpenAIPriorityFailbackCooldownMinutes: func() int {
+			if req.OpenAIPriorityFailbackCooldownMinutes != nil {
+				return *req.OpenAIPriorityFailbackCooldownMinutes
+			}
+			return previousSettings.OpenAIPriorityFailbackCooldownMinutes
+		}(),
 		OpenAILowUpstreamRatePriorityEnabled: func() bool {
 			if req.OpenAILowUpstreamRatePriorityEnabled != nil {
 				return *req.OpenAILowUpstreamRatePriorityEnabled
@@ -2373,6 +2387,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentVisibleMethodAlipayEnabled:                      updatedSettings.PaymentVisibleMethodAlipayEnabled,
 		PaymentVisibleMethodWxpayEnabled:                       updatedSettings.PaymentVisibleMethodWxpayEnabled,
 		OpenAILowUpstreamRatePriorityEnabled:                   updatedSettings.OpenAILowUpstreamRatePriorityEnabled,
+		OpenAIPriorityFailbackEnabled:                          updatedSettings.OpenAIPriorityFailbackEnabled,
+		OpenAIPriorityFailbackCooldownMinutes:                  updatedSettings.OpenAIPriorityFailbackCooldownMinutes,
 		OpenAIOAuthSchedulingRateMultiplier:                    updatedSettings.OpenAIOAuthSchedulingRateMultiplier,
 		OpenAIAdvancedSchedulerEnabled:                         updatedSettings.OpenAIAdvancedSchedulerEnabled,
 		OpenAIAdvancedSchedulerStickyWeightedEnabled:           updatedSettings.OpenAIAdvancedSchedulerStickyWeightedEnabled,

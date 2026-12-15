@@ -5056,6 +5056,44 @@
                 </div>
               </div>
 
+              <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-5 dark:border-dark-700">
+                <div>
+                  <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.openaiExperimentalScheduler.failbackTitle") }}
+                  </label>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.openaiExperimentalScheduler.failbackDescription") }}
+                  </p>
+                </div>
+                <Toggle
+                  v-model="form.openai_priority_failback_enabled"
+                  data-testid="openai-priority-failback-toggle"
+                />
+              </div>
+
+              <div
+                v-if="form.openai_priority_failback_enabled"
+                class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <label
+                  class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                  for="openai-priority-failback-cooldown"
+                >
+                  {{ t("admin.settings.openaiExperimentalScheduler.failbackCooldown") }}
+                </label>
+                <input
+                  id="openai-priority-failback-cooldown"
+                  v-model.number="form.openai_priority_failback_cooldown_minutes"
+                  class="input sm:w-32"
+                  data-testid="openai-priority-failback-cooldown"
+                  type="number"
+                  min="1"
+                  max="1440"
+                  step="1"
+                  required
+                />
+              </div>
+
               <div
                 v-if="!form.openai_advanced_scheduler_enabled"
                 class="flex items-center justify-between border-t border-gray-100 pt-5 dark:border-dark-700"
@@ -9723,6 +9761,8 @@ type SettingsForm = Omit<
   github_oauth_client_secret: string;
   google_oauth_client_secret: string;
   force_email_on_third_party_signup: boolean;
+  openai_priority_failback_enabled: boolean;
+  openai_priority_failback_cooldown_minutes: number;
   openai_low_upstream_rate_priority_enabled: boolean;
   openai_oauth_scheduling_rate_multiplier: number | "" | null;
   openai_advanced_scheduler_enabled: boolean;
@@ -9981,6 +10021,8 @@ const form = reactive<SettingsForm>({
   max_claude_code_version: "",
   // 分组隔离
   allow_ungrouped_key_scheduling: false,
+  openai_priority_failback_enabled: false,
+  openai_priority_failback_cooldown_minutes: 5,
   openai_low_upstream_rate_priority_enabled: false,
   openai_oauth_scheduling_rate_multiplier: 1,
   openai_advanced_scheduler_enabled: false,
@@ -11449,6 +11491,13 @@ async function saveSettings() {
     form.claude_oauth_system_prompt_blocks =
       claudeOAuthSystemPromptBlocksJSON;
 
+    const failbackMinutes = form.openai_priority_failback_cooldown_minutes;
+    const validFailbackMinutes = Number.isInteger(failbackMinutes) && failbackMinutes >= 1 && failbackMinutes <= 1440;
+    if (form.openai_priority_failback_enabled && !validFailbackMinutes) {
+      appStore.showError(t("admin.settings.openaiExperimentalScheduler.failbackInvalid"));
+      return;
+    }
+
     const oauthSchedulingRate = form.openai_oauth_scheduling_rate_multiplier;
     if (
       oauthSchedulingRate !== "" &&
@@ -11724,6 +11773,8 @@ async function saveSettings() {
       payment_alipay_force_qrcode: form.payment_alipay_force_qrcode,
       payment_alipay_mobile_precreate_deep_link:
         form.payment_alipay_mobile_precreate_deep_link,
+      openai_priority_failback_enabled: form.openai_priority_failback_enabled,
+      openai_priority_failback_cooldown_minutes: validFailbackMinutes ? failbackMinutes : undefined,
       openai_low_upstream_rate_priority_enabled:
         form.openai_low_upstream_rate_priority_enabled,
       openai_oauth_scheduling_rate_multiplier:

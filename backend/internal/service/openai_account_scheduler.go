@@ -24,6 +24,7 @@ const (
 	openAIAccountScheduleLayerPreviousResponse = "previous_response_id"
 	openAIAccountScheduleLayerGuardianParent   = "guardian_parent"
 	openAIAccountScheduleLayerSessionSticky    = "session_hash"
+	openAIAccountScheduleLayerPriorityFailback = "priority_failback"
 	openAIAccountScheduleLayerLoadBalance      = "load_balance"
 	openAIAdvancedSchedulerSettingKey          = "openai_advanced_scheduler_enabled"
 )
@@ -45,6 +46,7 @@ const (
 )
 
 type cachedOpenAIAdvancedSchedulerSetting struct {
+	priorityFailbackCooldown       time.Duration
 	lowUpstreamRatePriorityEnabled bool
 	oauthSchedulingRateMultiplier  *float64
 	enabled                        bool
@@ -56,6 +58,7 @@ type cachedOpenAIAdvancedSchedulerSetting struct {
 }
 
 type openAIAdvancedSchedulerRuntimeSettings struct {
+	priorityFailbackCooldown       time.Duration
 	lowUpstreamRatePriorityEnabled bool
 	oauthSchedulingRateMultiplier  *float64
 	enabled                        bool
@@ -76,6 +79,7 @@ type OpenAIAccountScheduleRequest struct {
 	GuardianParentAccountID int64
 	StickyPreviousAccountID int64
 	StickyWeighted          bool
+	guardPriorityFailback   bool
 	SubscriptionPriority    bool
 	RetryAccountID          int64
 	PreserveStickyBinding   bool
@@ -474,6 +478,13 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			decision.SelectedAccountType = selection.Account.Type
 			return selection, decision, nil
 		}
+	}
+
+	if selection := s.tryPriorityFailback(ctx, &req); selection != nil {
+		decision.Layer = openAIAccountScheduleLayerPriorityFailback
+		decision.SelectedAccountID = selection.Account.ID
+		decision.SelectedAccountType = selection.Account.Type
+		return selection, decision, nil
 	}
 
 	if !req.StickyWeighted {
@@ -1103,6 +1114,16 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 		if len(primary) == 0 {
 			primary = buildOpenAIWeightedSelectionOrder(ranked, req)
 		}
+		// 冷却期间，即使 TopK 把当前账号排除，也应先尝试当前可用槽位。
+		// 仅限同一订阅/compact 池，等优先级仍沿用原有加权顺序。
+		if req.guardPriorityFailback && len(primary) > 0 && primary[0].account.ID != req.StickyAccountID {
+			for _, current := range pool {
+				if current.account.ID == req.StickyAccountID && primary[0].account.Priority < current.account.Priority {
+					primary = append([]openAIAccountCandidateScore{current}, primary...)
+					break
+				}
+			}
+		}
 		if !plan.includeOverflowFallback || groupTopK >= len(pool) {
 			return primary
 		}
@@ -1252,7 +1273,9 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 				continue
 			}
 		}
-		if req.SessionHash != "" && !req.PreserveStickyBinding {
+		if req.guardPriorityFailback && !req.PreserveStickyBinding && fresh.ID == req.StickyAccountID {
+			_ = s.service.refreshStickySessionTTL(ctx, req.GroupID, req.SessionHash, s.service.openAIWSSessionStickyTTL())
+		} else if req.SessionHash != "" && !req.PreserveStickyBinding {
 			_ = s.service.bindOpenAIStickySessionDuringSelection(ctx, req.GroupID, req.SessionHash, fresh.ID)
 		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
@@ -1946,6 +1969,7 @@ func (s *OpenAIGatewayService) openAIAdvancedSchedulerRuntimeSettings(ctx contex
 	if cached, ok := openAIAdvancedSchedulerSettingCache.Load().(*cachedOpenAIAdvancedSchedulerSetting); ok && cached != nil {
 		if time.Now().UnixNano() < cached.expiresAt {
 			return openAIAdvancedSchedulerRuntimeSettings{
+				priorityFailbackCooldown:       cached.priorityFailbackCooldown,
 				lowUpstreamRatePriorityEnabled: cached.lowUpstreamRatePriorityEnabled,
 				oauthSchedulingRateMultiplier:  cached.oauthSchedulingRateMultiplier,
 				enabled:                        cached.enabled,
@@ -1961,6 +1985,7 @@ func (s *OpenAIGatewayService) openAIAdvancedSchedulerRuntimeSettings(ctx contex
 		if cached, ok := openAIAdvancedSchedulerSettingCache.Load().(*cachedOpenAIAdvancedSchedulerSetting); ok && cached != nil {
 			if time.Now().UnixNano() < cached.expiresAt {
 				return openAIAdvancedSchedulerRuntimeSettings{
+					priorityFailbackCooldown:       cached.priorityFailbackCooldown,
 					lowUpstreamRatePriorityEnabled: cached.lowUpstreamRatePriorityEnabled,
 					oauthSchedulingRateMultiplier:  cached.oauthSchedulingRateMultiplier,
 					enabled:                        cached.enabled,
@@ -1972,6 +1997,7 @@ func (s *OpenAIGatewayService) openAIAdvancedSchedulerRuntimeSettings(ctx contex
 			}
 		}
 
+		var priorityFailbackCooldown time.Duration
 		lowUpstreamRatePriorityEnabled := false
 		oauthSchedulingRateMultiplier := parseOpenAIOAuthSchedulingRateMultiplier(nil)
 		enabled := false
@@ -1983,35 +2009,30 @@ func (s *OpenAIGatewayService) openAIAdvancedSchedulerRuntimeSettings(ctx contex
 			dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAdvancedSchedulerSettingDBTimeout)
 			defer cancel()
 
-			if values, err := repo.GetMultiple(dbCtx, openAIAdvancedSchedulerRuntimeSettingKeys()); err == nil {
-				lowUpstreamRatePriorityEnabled = strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAILowUpstreamRatePriorityEnabled]), "true")
-				oauthSchedulingRateMultiplier = parseOpenAIOAuthSchedulingRateMultiplier(values)
-				enabled = strings.EqualFold(strings.TrimSpace(values[openAIAdvancedSchedulerSettingKey]), "true")
-				stickyWeightedEnabled = strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled]), "true")
-				subscriptionPriorityEnabled = strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled]), "true")
-				lbTopKOverride = parsePositiveIntOverride(values[SettingKeyOpenAIAdvancedSchedulerLBTopK])
-				weightOverrides = parseOpenAIAdvancedSchedulerWeightOverrides(values)
-			} else {
+			values, err := repo.GetMultiple(dbCtx, openAIAdvancedSchedulerRuntimeSettingKeys())
+			if err != nil {
 				// 批量读取失败时逐键降级，覆盖全部键（含 TopK/权重），避免只加载布尔开关
 				// 而静默丢弃管理员配置的覆盖值；降级状态会被缓存一个 TTL，必须留痕。
 				slog.Warn("openai_advanced_scheduler_settings_batch_load_failed", "error", err)
-				fallbackValues := make(map[string]string)
+				values = make(map[string]string)
 				for _, key := range openAIAdvancedSchedulerRuntimeSettingKeys() {
 					if value, valueErr := repo.GetValue(dbCtx, key); valueErr == nil {
-						fallbackValues[key] = value
+						values[key] = value
 					}
 				}
-				lowUpstreamRatePriorityEnabled = strings.EqualFold(strings.TrimSpace(fallbackValues[SettingKeyOpenAILowUpstreamRatePriorityEnabled]), "true")
-				oauthSchedulingRateMultiplier = parseOpenAIOAuthSchedulingRateMultiplier(fallbackValues)
-				enabled = strings.EqualFold(strings.TrimSpace(fallbackValues[openAIAdvancedSchedulerSettingKey]), "true")
-				stickyWeightedEnabled = strings.EqualFold(strings.TrimSpace(fallbackValues[SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled]), "true")
-				subscriptionPriorityEnabled = strings.EqualFold(strings.TrimSpace(fallbackValues[SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled]), "true")
-				lbTopKOverride = parsePositiveIntOverride(fallbackValues[SettingKeyOpenAIAdvancedSchedulerLBTopK])
-				weightOverrides = parseOpenAIAdvancedSchedulerWeightOverrides(fallbackValues)
 			}
+			priorityFailbackCooldown = openAIPriorityFailbackCooldown(strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAIPriorityFailbackEnabled]), "true"), parseOpenAIPriorityFailbackMinutes(values[SettingKeyOpenAIPriorityFailbackCooldownMinutes]))
+			lowUpstreamRatePriorityEnabled = strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAILowUpstreamRatePriorityEnabled]), "true")
+			oauthSchedulingRateMultiplier = parseOpenAIOAuthSchedulingRateMultiplier(values)
+			enabled = strings.EqualFold(strings.TrimSpace(values[openAIAdvancedSchedulerSettingKey]), "true")
+			stickyWeightedEnabled = strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled]), "true")
+			subscriptionPriorityEnabled = strings.EqualFold(strings.TrimSpace(values[SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled]), "true")
+			lbTopKOverride = parsePositiveIntOverride(values[SettingKeyOpenAIAdvancedSchedulerLBTopK])
+			weightOverrides = parseOpenAIAdvancedSchedulerWeightOverrides(values)
 		}
 
 		openAIAdvancedSchedulerSettingCache.Store(&cachedOpenAIAdvancedSchedulerSetting{
+			priorityFailbackCooldown:       priorityFailbackCooldown,
 			lowUpstreamRatePriorityEnabled: lowUpstreamRatePriorityEnabled,
 			oauthSchedulingRateMultiplier:  oauthSchedulingRateMultiplier,
 			enabled:                        enabled,
@@ -2022,6 +2043,7 @@ func (s *OpenAIGatewayService) openAIAdvancedSchedulerRuntimeSettings(ctx contex
 			expiresAt:                      time.Now().Add(openAIAdvancedSchedulerSettingCacheTTL).UnixNano(),
 		})
 		return openAIAdvancedSchedulerRuntimeSettings{
+			priorityFailbackCooldown:       priorityFailbackCooldown,
 			lowUpstreamRatePriorityEnabled: lowUpstreamRatePriorityEnabled,
 			oauthSchedulingRateMultiplier:  oauthSchedulingRateMultiplier,
 			enabled:                        enabled,
@@ -2061,6 +2083,8 @@ func (s *OpenAIGatewayService) isOpenAIAdvancedSchedulerSubscriptionPriorityEnab
 
 func openAIAdvancedSchedulerRuntimeSettingKeys() []string {
 	keys := []string{
+		SettingKeyOpenAIPriorityFailbackEnabled,
+		SettingKeyOpenAIPriorityFailbackCooldownMinutes,
 		SettingKeyOpenAILowUpstreamRatePriorityEnabled,
 		SettingKeyOpenAIOAuthSchedulingRateMultiplier,
 		openAIAdvancedSchedulerSettingKey,
@@ -2426,7 +2450,8 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	decision := OpenAIAccountScheduleDecision{}
 	// Strict continuation ownership is resolved by the existing previous-response
 	// layer below; a retry target must not bypass that layer's affinity checks.
-	if retryID := takeAccountRetryTarget(ctx); retryID > 0 && (strings.TrimSpace(previousResponseID) == "" || previousResponseCanMove) {
+	retry := takeAccountRetryAttempt(ctx)
+	if retryID := retry.accountID; retryID > 0 && (strings.TrimSpace(previousResponseID) == "" || previousResponseCanMove) {
 		retryScheduler := &defaultOpenAIAccountScheduler{service: s, stats: newOpenAIAccountRuntimeStats()}
 		selection, _, err := retryScheduler.selectBySessionHash(ctx, OpenAIAccountScheduleRequest{
 			GroupID: groupID, Platform: platform, SessionHash: sessionHash,
@@ -2440,6 +2465,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 			return nil, decision, err
 		}
 		if selection != nil && selection.Account != nil {
+			selection.priorityFailback = retry.failback
 			decision.Layer = "same_account_retry"
 			decision.SelectedAccountID = selection.Account.ID
 			decision.SelectedAccountType = selection.Account.Type
@@ -2519,6 +2545,20 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 			if attempted && pinSelection != nil && pinSelection.Account != nil {
 				return pinSelection, decision, nil
 			}
+		}
+		legacyScheduler := &defaultOpenAIAccountScheduler{service: s}
+		if selection := legacyScheduler.tryPriorityFailback(ctx, &OpenAIAccountScheduleRequest{
+			GroupID: groupID, Platform: platform, SessionHash: sessionHash,
+			PreviousResponseID: previousResponseID, GuardianParentAccountID: guardianParentAccountID,
+			PreserveStickyBinding: preserveStickyBinding, UseUpstreamTokenCost: useUpstreamTokenCost,
+			RequestedModel: requestedModel, RequiredTransport: requiredTransport,
+			RequiredCapability: requiredCapability, RequiredImageCapability: requiredImageCapability,
+			RequireCompact: requireCompact, ExcludedIDs: excludedIDs,
+			RequirePrivacySet: s.openAIGroupRequiresPrivacySet(ctx, groupID),
+		}); selection != nil {
+			decision.Layer = openAIAccountScheduleLayerPriorityFailback
+			applyLegacySelectionDecision(&decision, selection)
+			return selection, decision, nil
 		}
 		legacySessionHash := sessionHash
 		if preserveStickyBinding {

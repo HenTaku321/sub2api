@@ -1560,6 +1560,53 @@ describe("admin SettingsView payment visible method controls", () => {
     });
   });
 
+  it.each([false, true])("configures priority failback in both scheduling modes (advanced=%s)", async (advanced) => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      openai_advanced_scheduler_enabled: advanced,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    const field = '[data-testid="openai-priority-failback-cooldown"]';
+    expect(wrapper.find(field).exists()).toBe(false);
+    await wrapper.get('[data-testid="openai-priority-failback-toggle"]').setValue(true);
+    const input = wrapper.get<HTMLInputElement>(field);
+    expect(input.element.value).toBe("5");
+    for (const value of ["", "0", "1.5", "1441"]) {
+      await input.setValue(value);
+      await wrapper.find("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).not.toHaveBeenCalled();
+    }
+    await input.setValue("15");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      openai_priority_failback_enabled: true,
+      openai_priority_failback_cooldown_minutes: 15,
+      openai_advanced_scheduler_enabled: advanced,
+    }));
+  });
+
+  it("preserves the configured cooldown when disabling priority failback", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      openai_priority_failback_enabled: true,
+      openai_priority_failback_cooldown_minutes: 45,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    const input = wrapper.get<HTMLInputElement>('[data-testid="openai-priority-failback-cooldown"]');
+    expect(input.element.value).toBe("45");
+    await wrapper.get('[data-testid="openai-priority-failback-toggle"]').setValue(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      openai_priority_failback_enabled: false,
+      openai_priority_failback_cooldown_minutes: 45,
+    }));
+  });
+
   it.each([false, true])("clears the OAuth rate without losing zero (weighted=%s)", async (weighted) => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

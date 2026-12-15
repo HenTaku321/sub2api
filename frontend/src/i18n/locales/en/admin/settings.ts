@@ -1304,6 +1304,10 @@ export default {
         sourceRequiredError: 'Select a payment source before enabling {title}.'
       },
       openaiExperimentalScheduler: {
+        failbackTitle: 'Automatic OpenAI priority failback',
+        failbackDescription: 'After the cooldown, the next eligible request tries an available account with a lower priority number. The session switches only on success. Busy accounts are skipped, and using the backup does not restart the cooldown.',
+        failbackCooldown: 'Failback cooldown (minutes, 1–1440)',
+        failbackInvalid: 'Enter a whole number of minutes between 1 and 1440.',
         title: 'OpenAI experimental scheduler policy',
         description: "Disabled by default. When enabled, this only changes the gateway's experimental account-selection policy for OpenAI traffic; it does not indicate an upstream OpenAI capability.",
         lowRatePriorityTitle: 'Prefer lower rates',

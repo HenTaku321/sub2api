@@ -51,6 +51,11 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 
 func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream, configure ...func([]service.Account)) *OpenAIGatewayHandler {
 	t.Helper()
+	return newOpenAIResponsesFailoverHandlerWithCache(t, upstream, nil, nil, configure...)
+}
+
+func newOpenAIResponsesFailoverHandlerWithCache(t *testing.T, upstream service.HTTPUpstream, cache service.GatewayCache, rateLimit *service.RateLimitService, configure ...func([]service.Account)) *OpenAIGatewayHandler {
+	t.Helper()
 	accounts := []service.Account{
 		{
 			ID:          1,
@@ -87,12 +92,12 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 		nil,
 		nil,
 		nil,
-		nil,
+		cache,
 		cfg,
 		nil,
 		nil,
 		nil,
-		nil,
+		rateLimit,
 		nil,
 		upstream,
 		nil,

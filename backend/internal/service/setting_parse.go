@@ -239,6 +239,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		// 分组隔离（默认不允许未分组 Key 调度）
 		SettingKeyAllowUngroupedKeyScheduling:                        "false",
 		SettingKeyOpenAILowUpstreamRatePriorityEnabled:               "false",
+		SettingKeyOpenAIPriorityFailbackEnabled:                      "false",
+		SettingKeyOpenAIPriorityFailbackCooldownMinutes:              strconv.Itoa(defaultOpenAIPriorityFailbackMinutes),
 		SettingKeyOpenAIOAuthSchedulingRateMultiplier:                "1",
 		SettingKeyEnableAnthropicCacheTTL1hInjection:                 "false",
 		SettingKeyRewriteMessageCacheControl:                         strconv.FormatBool(s.defaultRewriteMessageCacheControl()),
@@ -930,6 +932,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.PaymentVisibleMethodAlipayEnabled = settings[SettingPaymentVisibleMethodAlipayEnabled] == "true"
 	result.PaymentVisibleMethodWxpayEnabled = settings[SettingPaymentVisibleMethodWxpayEnabled] == "true"
 	result.OpenAILowUpstreamRatePriorityEnabled = settings[SettingKeyOpenAILowUpstreamRatePriorityEnabled] == "true"
+	result.OpenAIPriorityFailbackEnabled = settings[SettingKeyOpenAIPriorityFailbackEnabled] == "true"
+	result.OpenAIPriorityFailbackCooldownMinutes = parseOpenAIPriorityFailbackMinutes(settings[SettingKeyOpenAIPriorityFailbackCooldownMinutes])
 	result.OpenAIOAuthSchedulingRateMultiplier = parseOpenAIOAuthSchedulingRateMultiplier(settings)
 	result.OpenAIAdvancedSchedulerEnabled = settings[openAIAdvancedSchedulerSettingKey] == "true"
 	result.OpenAIAdvancedSchedulerStickyWeightedEnabled = settings[SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled] == "true"
@@ -1095,6 +1099,12 @@ func formatOpenAIAdvancedSchedulerFloat(value float64) string {
 }
 
 func (s *SettingService) normalizeOpenAIAdvancedSchedulerOverrides(settings *SystemSettings) error {
+	if settings.OpenAIPriorityFailbackCooldownMinutes == 0 {
+		settings.OpenAIPriorityFailbackCooldownMinutes = defaultOpenAIPriorityFailbackMinutes
+	}
+	if settings.OpenAIPriorityFailbackCooldownMinutes < 1 || settings.OpenAIPriorityFailbackCooldownMinutes > maxOpenAIPriorityFailbackMinutes {
+		return infraerrors.BadRequest("INVALID_OPENAI_PRIORITY_FAILBACK_COOLDOWN", "OpenAI priority failback cooldown must be between 1 and 1440 minutes")
+	}
 	if rate := settings.OpenAIOAuthSchedulingRateMultiplier; rate != nil && (*rate < 0 || math.IsNaN(*rate) || math.IsInf(*rate, 0)) {
 		return infraerrors.BadRequest("INVALID_OPENAI_OAUTH_SCHEDULING_RATE_MULTIPLIER", "OpenAI OAuth scheduling rate multiplier must be a finite non-negative number")
 	}

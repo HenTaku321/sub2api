@@ -36,6 +36,18 @@ func buildOpenAIResponsesSessionWindowKey(groupID int64, sessionHash string) str
 	return fmt.Sprintf("%s%d:%s", openAIResponsesSessionWindowPrefix, groupID, sessionHash)
 }
 
+// 只有换号才重置计时。普通请求使用 SET NX，在多实例间只放行一个回切请求。
+func (c *gatewayCache) ReserveOpenAIPriorityFailback(ctx context.Context, groupID int64, sessionHash, model string, cooldown time.Duration, restart bool) (bool, error) {
+	if sessionHash == "" || cooldown <= 0 {
+		return false, errors.New("invalid priority failback window")
+	}
+	key := fmt.Sprintf("openai_priority_failback:%d:%s:%x", groupID, sessionHash, sha256.Sum256([]byte(model)))
+	if restart {
+		return false, c.rdb.Set(ctx, key, 1, cooldown).Err()
+	}
+	return c.rdb.SetNX(ctx, key, 1, cooldown).Result()
+}
+
 func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
 	key := buildSessionKey(groupID, sessionHash)
 	accountID, err := c.rdb.Get(ctx, key).Int64()

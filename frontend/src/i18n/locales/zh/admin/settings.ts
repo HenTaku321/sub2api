@@ -1298,6 +1298,10 @@ export default {
         sourceRequiredError: '{title} 已启用，请先选择支付来源。'
       },
       openaiExperimentalScheduler: {
+        failbackTitle: 'OpenAI 优先级自动回切',
+        failbackDescription: '切到备用账号后，冷却结束时用下一次允许换号的请求尝试优先级数值更小的可用账号。成功后才切换会话绑定，忙时不排队。持续使用备用账号不会重置冷却时间。',
+        failbackCooldown: '回切冷却时间（分钟，1–1440）',
+        failbackInvalid: '回切冷却时间必须是 1 到 1440 之间的整数。',
         title: 'OpenAI 实验调度策略',
         description: '默认关闭。开启后仅影响本网关在 OpenAI 账号间的实验性调度选择逻辑，不代表上游 OpenAI 官方能力。',
         lowRatePriorityTitle: '低倍率优先',
