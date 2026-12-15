@@ -86,19 +86,19 @@
             <span v-else class="font-medium text-gray-900 dark:text-white">{{ row.model }}</span>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
-              class="break-all pl-3 text-[11px]"
+              class="flex cursor-help items-center gap-1 text-[11px]"
               :class="isLikelyModelVariant(row) ? 'text-amber-600 dark:text-amber-400' : 'text-orange-600 dark:text-orange-400'"
               :title="modelAuditTitle(row)"
             >
-              <span class="mr-1">↳ {{ t('usage.upstreamResponseModel') }}:</span>{{ row.upstream_response_model }}
-              <span
-                class="ml-1 inline-flex rounded px-1 py-px text-[10px] font-medium ring-1 ring-inset"
-                :class="isLikelyModelVariant(row)
-                  ? 'bg-amber-50 text-amber-700 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30'
-                  : 'bg-orange-50 text-orange-700 ring-orange-200 dark:bg-orange-500/10 dark:text-orange-300 dark:ring-orange-500/30'"
-              >
-                {{ isLikelyModelVariant(row) ? t('usage.modelVariant') : t('usage.modelMismatch') }}
-              </span>
+              <Icon
+                :name="isLikelyModelVariant(row) ? 'infoCircle' : 'exclamationTriangle'"
+                size="xs"
+                :stroke-width="2"
+                class="shrink-0"
+                role="img"
+                :aria-label="modelAuditLabel(row)"
+              />
+              {{ row.upstream_response_model }}
             </div>
           </div>
         </template>
@@ -677,7 +677,11 @@ const isLikelyModelVariant = (row: AdminUsageLog): boolean => {
   return sent !== '' && response !== '' && normalizeModelVariant(sent) === normalizeModelVariant(response)
 }
 
+const modelAuditLabel = (row: AdminUsageLog): string =>
+  isLikelyModelVariant(row) ? t('usage.modelVariant') : t('usage.modelMismatch')
+
 const modelAuditTitle = (row: AdminUsageLog): string => [
+  modelAuditLabel(row),
   `${t('usage.requestedModel')}: ${row.model || '-'}`,
   `${t('usage.sentUpstreamModel')}: ${sentUpstreamModel(row) || '-'}`,
   `${t('usage.upstreamResponseModel')}: ${row.upstream_response_model || '-'}`,
