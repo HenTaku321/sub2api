@@ -58,7 +58,14 @@ func (set *upstreamErrorRuleSet) snapshot() []UpstreamErrorRule {
 }
 
 func defaultUpstreamErrorRules() []UpstreamErrorRule {
-	return []UpstreamErrorRule{{ID: "conversation-turn-limit", Name: "会话轮数达到上限", Enabled: true, Scope: "global", Keywords: []string{"model turns", "当前会话模型已回复"}, Action: "switch"}}
+	return []UpstreamErrorRule{{
+		ID:       "conversation-turn-limit",
+		Name:     "会话轮数达到上限",
+		Enabled:  true,
+		Scope:    "global",
+		Keywords: []string{"model turns", "当前会话模型已回复"},
+		Action:   "switch",
+	}}
 }
 
 func compileUpstreamErrorRules(input []UpstreamErrorRule) (*upstreamErrorRuleSet, error) {
@@ -178,7 +185,7 @@ func (set *upstreamErrorRuleSet) match(groupID, accountID int64, body []byte) (*
 			return nil, ""
 		}
 	}
-	if isOpenAIContextWindowError(code, nil) {
+	if isOpenAIContextWindowError(code, body) {
 		return nil, ""
 	}
 	var lowered []string

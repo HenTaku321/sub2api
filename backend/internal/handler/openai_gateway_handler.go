@@ -878,13 +878,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
 			}
-			lastFailoverErr = &service.UpstreamFailoverError{
-				StatusCode:       http.StatusBadRequest,
-				Stage:            service.GatewayFailureStageInference,
-				Scope:            service.GatewayFailureScopeRequest,
-				Reason:           service.OpenAIHTTPContinuationUnsupportedReason,
-				ClientStatusCode: http.StatusBadRequest,
-				ClientMessage:    "previous_response_id requires an OpenAI API-key account for HTTP requests",
+			// A local compatibility skip must not replace the last upstream rejection.
+			if lastFailoverErr == nil || lastFailoverErr.UpstreamRule == nil {
+				lastFailoverErr = &service.UpstreamFailoverError{
+					StatusCode:       http.StatusBadRequest,
+					Stage:            service.GatewayFailureStageInference,
+					Scope:            service.GatewayFailureScopeRequest,
+					Reason:           service.OpenAIHTTPContinuationUnsupportedReason,
+					ClientStatusCode: http.StatusBadRequest,
+					ClientMessage:    "previous_response_id requires an OpenAI API-key account for HTTP requests",
+				}
 			}
 			reqLog.Debug("openai.account_skipped_http_continuation_unsupported",
 				zap.Int64("account_id", account.ID),

@@ -78,3 +78,68 @@ func TestUpstreamErrorRuleBudgets(t *testing.T) {
 	require.True(t, b.allow(zap.NewNop(), 3, failure, 2, 3))
 	require.False(t, b.allow(zap.NewNop(), 4, failure, 3, 3))
 }
+
+func TestUpstreamErrorRuleCompatibleEndpoints(t *testing.T) {
+	const text = `{"model":"gpt-5.1","messages":[{"role":"user","content":"hello"}],"max_tokens":32}`
+	const image = `{"model":"gpt-image-1","prompt":"draw a cat","size":"1024x1024"}`
+	for _, tc := range []struct {
+		path, body       string
+		raw, oauth, stop bool
+	}{
+		{"/v1/chat/completions", text, false, false, false},
+		{"/v1/chat/completions", text, true, false, true},
+		{"/v1/messages", text, false, false, false},
+		{"/v1/messages", text, true, false, true},
+		{"/v1/images/generations", image, false, true, false},
+		{"/v1/images/generations", image, false, false, true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			settings := service.NewSettingService(&contentModerationHandlerSettingRepo{}, nil)
+			rule := service.UpstreamErrorRule{ID: "group", Name: "Group limit", Enabled: true, Scope: "group", ScopeIDs: []int64{3132}, ErrorCode: "conversation_limit", Action: "switch"}
+			if tc.stop {
+				rule.Action = "return"
+			}
+			_, err := settings.SetUpstreamErrorRules(context.Background(), []service.UpstreamErrorRule{rule})
+			require.NoError(t, err)
+			reject := func(message string) *http.Response {
+				return &http.Response{StatusCode: 400, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"` + message + `","code":"conversation_limit"}}`))}
+			}
+			upstream := newAstraProCapturedUpstream(reject("first"), reject("second"))
+			h := newOpenAIResponsesFailoverHandlerWithSettings(t, upstream, nil, nil, settings, func(accounts []service.Account) {
+				for i := range accounts {
+					if !tc.oauth {
+						accounts[i].Type = service.AccountTypeAPIKey
+						accounts[i].Credentials = map[string]any{"api_key": "example-key"}
+					}
+					accounts[i].Extra = map[string]any{"openai_responses_supported": !tc.raw}
+				}
+			})
+			c, rec := newAstraProFailoverContext(t, tc.body)
+			c.Request.URL.Path = tc.path
+			key := c.MustGet("api_key").(*service.APIKey)
+			key.Group.AllowMessagesDispatch = true
+			key.Group.AllowImageGeneration = true
+			switch tc.path {
+			case "/v1/messages":
+				h.Messages(c)
+			case "/v1/chat/completions":
+				h.ChatCompletions(c)
+			default:
+				h.Images(c)
+			}
+			_, ids, _ := upstream.snapshot()
+			expectedIDs := []int64{1, 2}
+			message := "second"
+			if tc.stop {
+				expectedIDs = []int64{1}
+				message = "first"
+			}
+			require.Equal(t, expectedIDs, ids, rec.Body.String())
+			require.Equal(t, 400, rec.Code, rec.Body.String())
+			require.Equal(t, message, gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+			if tc.path == "/v1/messages" {
+				require.Equal(t, "error", gjson.GetBytes(rec.Body.Bytes(), "type").String())
+			}
+		})
+	}
+}

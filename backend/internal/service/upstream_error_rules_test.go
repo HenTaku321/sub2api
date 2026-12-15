@@ -30,6 +30,7 @@ func TestUpstreamErrorRulePreview(t *testing.T) {
 		{400, `{"error":{"message":"model turns","code":"cyber_policy"}}`, false},
 		{400, `{"error":{"message":"model turns","code":"context_length_exceeded"}}`, false},
 		{400, "100 model turns exceed maximum context length", false},
+		{400, `{"error":{"code":"other","message":"model turns"},"response":{"error":{"code":"context_too_large"}}}`, false},
 		{200, "model turns", false}, {429, "model turns", false}, {400, "other", false},
 	} {
 		m, err := PreviewUpstreamErrorRules(input, 1, 2, tc.status, []byte(tc.body))

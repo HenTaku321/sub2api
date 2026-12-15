@@ -32,7 +32,14 @@ func (b *upstreamRuleBudget) allow(log *zap.Logger, accountID int64, failure *se
 	default:
 		b.counts[rule.ID]++
 	}
-	b.last = log.With(zap.String("rule_id", rule.ID), zap.String("rule_name", rule.Name), zap.Int64("account_id", accountID), zap.Int("upstream_status", failure.StatusCode), zap.Int("rule_switches", b.counts[rule.ID]), zap.String("decision", decision))
+	b.last = log.With(
+		zap.String("rule_id", rule.ID),
+		zap.String("rule_name", rule.Name),
+		zap.Int64("account_id", accountID),
+		zap.Int("upstream_status", failure.StatusCode),
+		zap.Int("rule_switches", b.counts[rule.ID]),
+		zap.String("decision", decision),
+	)
 	b.last.Info("openai.upstream_error_rule_matched")
 	return decision == "switch"
 }
@@ -44,7 +51,7 @@ func (b *upstreamRuleBudget) finish(c *gin.Context) {
 	outcome := "error"
 	if b.completed {
 		outcome = "completed"
-	} else if failoverClientGone(c) {
+	} else if c.Request != nil && c.Request.Context().Err() != nil {
 		outcome = "canceled"
 	}
 	b.last.Info("openai.upstream_error_rule_result", zap.String("outcome", outcome), zap.Int("client_status", c.Writer.Status()))
