@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAccountWaitQueueClearStopsPolling(t *testing.T) {
+func TestAccountWaitQueuePinnedStaysQueued(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -22,14 +22,21 @@ func TestAccountWaitQueueClearStopsPolling(t *testing.T) {
 	active, err := svc.AcquireAccountSlot(ctx, 42, 1)
 	require.NoError(t, err)
 	require.True(t, active.Acquired)
-	defer active.ReleaseFunc()
+	t.Cleanup(active.ReleaseFunc)
 	helper := NewConcurrencyHelper(svc, SSEPingFormatNone, 0)
 	plan := &service.AccountWaitPlan{AccountID: 42, MaxConcurrency: 1, MaxWaiting: 1, Timeout: 5 * time.Second}
 	c, rec := newHelperTestContext(http.MethodPost, "/v1/messages")
+	route := &accountWaitRouting{pinned: true}
+	calls := 0
+	_, _, err = route.selectNext(ctx, nil, func(context.Context, map[int64]struct{}) (*service.AccountSelectionResult, service.OpenAIAccountScheduleDecision, error) {
+		calls++
+		return &service.AccountSelectionResult{Account: &service.Account{ID: 42}, WaitPlan: plan}, service.OpenAIAccountScheduleDecision{}, nil
+	})
+	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() {
 		started := false
-		release, waitErr := helper.AcquireAccountSlotWithWaitPlan(c, 42, plan, false, &started)
+		release, waitErr := helper.waitForAccount(c, 42, plan, false, &started, route)
 		if release != nil {
 			release()
 		}
@@ -42,29 +49,22 @@ func TestAccountWaitQueueClearStopsPolling(t *testing.T) {
 	other, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
 	_, err = helper.AcquireAccountSlotWithWaitPlan(other, 42, plan, false, new(bool))
 	require.ErrorAs(t, err, new(*WaitQueueFullError))
-	cleared, err := svc.ClearAccountWaitQueue(ctx, 42)
+	notified, err := svc.RerouteAccountWaitQueue(ctx, 42)
 	require.NoError(t, err)
-	require.Equal(t, 1, cleared)
+	require.Equal(t, 1, notified)
+	require.Eventually(t, func() bool { return !server.Exists("wait:reroute:account:42") }, time.Second, 5*time.Millisecond)
+	count, err := svc.GetAccountWaitingCount(ctx, 42)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	active.ReleaseFunc()
 	select {
 	case err := <-done:
-		require.ErrorIs(t, err, service.ErrAccountWaitQueueCleared)
-		(&GatewayHandler{}).handleConcurrencyError(c, err, "account", false)
-		require.Equal(t, http.StatusTooManyRequests, rec.Code)
-		require.Contains(t, rec.Body.String(), "gateway_queue_cleared")
+		require.NoError(t, err)
+		require.Equal(t, 1, calls, "pinned waiter must not reselect even on admin notification")
+		require.Empty(t, rec.Body.String())
 	case <-time.After(3 * time.Second):
-		t.Fatal("cleared waiter still polling")
+		t.Fatal("waiter failed to acquire the original slot")
 	}
-}
-
-func TestAccountWaitQueueClearAfterStreamStarted(t *testing.T) {
-	c, rec := newHelperTestContext(http.MethodPost, "/v1/messages")
-	c.Header("Content-Type", "text/event-stream")
-	_, err := c.Writer.WriteString(string(SSEPingFormatClaude))
-	require.NoError(t, err)
-	c.Writer.Flush()
-	(&GatewayHandler{}).handleConcurrencyError(c, service.ErrAccountWaitQueueCleared, "account", true)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "gateway_queue_cleared")
 }
 
 func TestAccountWaitQueueDisconnectReleasesTicket(t *testing.T) {
@@ -102,7 +102,7 @@ func TestAccountWaitQueueDisconnectReleasesTicket(t *testing.T) {
 	count, err := svc.GetAccountWaitingCount(ctx, 42)
 	require.NoError(t, err)
 	require.Zero(t, count)
-	cleared, err := svc.ClearAccountWaitQueue(ctx, 42)
+	notified, err := svc.RerouteAccountWaitQueue(ctx, 42)
 	require.NoError(t, err)
-	require.Zero(t, cleared)
+	require.Zero(t, notified)
 }

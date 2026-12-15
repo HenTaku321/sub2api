@@ -237,6 +237,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	schedChannelMapping := channelMapping
 	schedReqModel := reqModel
 
+	queueRoute := accountWaitRouting{pinned: strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != ""}
+	defer queueRoute.close()
 	for {
 		if failoverClientGone(c) {
 			return
@@ -250,7 +252,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				selectCtx = maskedCtx
 			}
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, selectionSessionHash, schedReqModel, fs.FailedAccountIDs, "", int64(0))
+		selection, err := queueRoute.selectGateway(h.gatewayService, selectCtx, schedAPIKey.GroupID, selectionSessionHash, schedReqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.responses.account_select_aborted_client_disconnected", zap.Error(err))
@@ -408,7 +410,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
-			accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitPlan(c, account.ID, selection.WaitPlan, reqStream, &streamStarted)
+			accountReleaseFunc, err = h.concurrencyHelper.waitForAccount(c, account.ID, selection.WaitPlan, reqStream, &streamStarted, &queueRoute)
+			if errors.Is(err, errAccountRescheduled) {
+				continue
+			}
 			if err != nil {
 				reqLog.Warn("gateway.responses.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				h.handleConcurrencyError(c, err, "account", streamStarted)
@@ -434,8 +439,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 		account = latest
 		selection.Account = latest
-		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
+		if selection.ProfitGateActive() || selection.ReroutedFromID > 0 {
+			if err := h.gatewayService.BindAdmittedSession(admissionCtx, apiKey.GroupID, selectionSessionHash, selection); err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}

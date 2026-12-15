@@ -186,12 +186,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
 
+	var queueRoute accountWaitRouting
+	defer queueRoute.close()
 	for {
 		if failoverClientGone(c) {
 			return
 		}
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
-		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
+		selection, scheduleDecision, err := queueRoute.selectCapability(h.gatewayService,
 			selectionCtx,
 			apiKey.GroupID,
 			"",
@@ -302,7 +304,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 
-		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog, &queueRoute)
+		if slotResult == openAISlotAcquireRescheduled {
+			continue
+		}
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号；否决次数达上限则按无可用账号终止。
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {

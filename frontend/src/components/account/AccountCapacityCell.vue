@@ -10,15 +10,16 @@
     <button
       v-if="waitingCount > 0"
       type="button"
-      data-test="clear-account-wait-queue"
-      class="inline-flex items-center justify-between gap-1 whitespace-nowrap rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-red-100 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50 dark:bg-amber-900/30 dark:text-amber-300 dark:hover:bg-red-900/40 dark:hover:text-red-300"
-      :disabled="clearing"
-      :title="t('admin.accounts.capacity.queue.clear')"
+      data-test="reroute-account-wait-queue"
+      class="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-sky-50 px-1.5 py-px text-[10px] font-medium leading-tight text-sky-700 transition-colors hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:opacity-60 dark:bg-sky-400/10 dark:text-sky-300 dark:hover:bg-sky-400/20"
+      :disabled="rerouting"
+      :title="t('admin.accounts.capacity.queue.action', { name: account.name, count: waitingCount })"
       :aria-label="t('admin.accounts.capacity.queue.action', { name: account.name, count: waitingCount })"
-      @click.stop="emit('clear-queue')"
+      @click.stop="emit('reroute-queue')"
     >
-      {{ t('admin.accounts.capacity.queue.waiting', { count: waitingCount }) }}
-      <Icon :name="clearing ? 'refresh' : 'x'" size="xs" :class="{ 'animate-spin': clearing }" aria-hidden="true" />
+      <Icon name="clock" size="xs" aria-hidden="true" />
+      <span class="font-mono tabular-nums">{{ waitingCount }}</span>
+      <Icon :name="rerouting ? 'refresh' : 'swap'" size="xs" class="ml-auto" :class="{ 'animate-spin': rerouting }" aria-hidden="true" />
     </button>
 
     <!-- 5h窗口费用限制 -->
@@ -60,9 +61,9 @@ import Icon from '@/components/icons/Icon.vue'
 
 const props = defineProps<{
   account: Account
-  clearing?: boolean
+  rerouting?: boolean
 }>()
-const emit = defineEmits<{ (e: 'clear-queue'): void }>()
+const emit = defineEmits<{ (e: 'reroute-queue'): void }>()
 
 const { t } = useI18n()
 

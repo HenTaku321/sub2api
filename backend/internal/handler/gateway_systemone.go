@@ -122,11 +122,13 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 	defer inflightRelease()
 
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	var queueRoute accountWaitRouting
+	defer queueRoute.close()
 	for {
 		if failoverClientGone(c) {
 			return
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", model, fs.FailedAccountIDs, "", subject.UserID)
+		selection, err := queueRoute.selectGateway(h.gatewayService, c.Request.Context(), apiKey.GroupID, "", model, fs.FailedAccountIDs, "", subject.UserID)
 		if err == nil && (selection == nil || selection.Account == nil) {
 			err = service.ErrNoAvailableAccounts
 		}
@@ -172,7 +174,10 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
-			accountRelease, err = h.concurrencyHelper.AcquireAccountSlotWithWaitPlan(c, account.ID, selection.WaitPlan, false, &streamStarted)
+			accountRelease, err = h.concurrencyHelper.waitForAccount(c, account.ID, selection.WaitPlan, false, &streamStarted, &queueRoute)
+			if errors.Is(err, errAccountRescheduled) {
+				continue
+			}
 			if err != nil {
 				reqLog.Warn("systemone.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				h.handleConcurrencyError(c, err, "account", false)

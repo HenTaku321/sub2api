@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -413,16 +414,20 @@ func (h *ConcurrencyHelper) waitForSlotWithPing(c *gin.Context, slotType string,
 
 // waitForSlotWithPingTimeout waits for a concurrency slot with a custom timeout.
 func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (func(), error) {
-	return h.waitForSlot(c, slotType, id, maxConcurrency, timeout, isStream, streamStarted, tryImmediate, 0)
+	return h.waitForSlot(c, slotType, id, maxConcurrency, timeout, isStream, streamStarted, tryImmediate, 0, nil)
 }
 
 // AcquireAccountSlotWithWaitPlan keeps registration, polling and cleanup together
 // for every HTTP entry point, including those that stream heartbeats.
 func (h *ConcurrencyHelper) AcquireAccountSlotWithWaitPlan(c *gin.Context, accountID int64, plan *service.AccountWaitPlan, isStream bool, streamStarted *bool) (func(), error) {
-	return h.waitForSlot(c, "account", accountID, plan.MaxConcurrency, plan.Timeout, isStream, streamStarted, true, plan.MaxWaiting)
+	return h.waitForAccount(c, accountID, plan, isStream, streamStarted, nil)
 }
 
-func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool, maxWaiting int) (func(), error) {
+func (h *ConcurrencyHelper) waitForAccount(c *gin.Context, accountID int64, plan *service.AccountWaitPlan, isStream bool, streamStarted *bool, routing *accountWaitRouting) (func(), error) {
+	return h.waitForSlot(c, "account", accountID, plan.MaxConcurrency, plan.Timeout, isStream, streamStarted, true, plan.MaxWaiting, routing)
+}
+
+func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool, maxWaiting int, routing *accountWaitRouting) (func(), error) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
@@ -437,19 +442,46 @@ func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int6
 			return nil, err
 		}
 		if waiter == nil {
+			if routing.tryReroute(ctx, id) {
+				return nil, errAccountRescheduled
+			}
 			return nil, &WaitQueueFullError{SlotType: slotType}
 		}
 		defer waiter.Close()
 	}
-	acquireSlot := func() (*service.AcquireResult, error) {
-		if waiter != nil {
-			return waiter.TryAcquire(ctx, maxConcurrency)
+	// Keep cheap slot polls separate from full scheduler passes. Look for a
+	// vacant alternative on entry, on admin notification and at most once per
+	// backoff interval after that, plus the last poll before timeout.
+	deadline, _ := ctx.Deadline()
+	var nextProbe time.Time
+	acquireSlot := func(lastPoll bool) (*service.AcquireResult, error) {
+		if waiter == nil {
+			return h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
 		}
-		return h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
+		result, err := waiter.TryAcquire(ctx, maxConcurrency)
+		notified := errors.Is(err, service.ErrAccountWaitReroute)
+		if !notified && (err != nil || result.Acquired) {
+			return result, err
+		}
+		if notified || lastPoll || time.Now().After(nextProbe) {
+			if routing.tryReroute(ctx, id) {
+				return nil, errAccountRescheduled
+			}
+			nextProbe = time.Now().Add(maxBackoff)
+		}
+		if notified {
+			// The notification consumed one poll. Retry the original ticket now
+			// in case it has capacity, including for state-bound requests.
+			result, err = waiter.TryAcquire(ctx, maxConcurrency)
+			if errors.Is(err, service.ErrAccountWaitReroute) {
+				return &service.AcquireResult{}, nil
+			}
+		}
+		return result, err
 	}
 
 	if tryImmediate {
-		result, err := acquireSlot()
+		result, err := acquireSlot(false)
 		if err != nil {
 			return nil, err
 		}
@@ -510,8 +542,11 @@ func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int6
 			flusher.Flush()
 
 		case <-timer.C:
-			// Try to acquire slot
-			result, err := acquireSlot()
+			// Leave at least one initial poll interval for a final lookup so
+			// a short wait plan doesn't run out of time mid-selection.
+			backoff = nextBackoff(backoff)
+			remaining := time.Until(deadline)
+			result, err := acquireSlot(remaining > initialBackoff && remaining <= backoff+initialBackoff)
 			if err != nil {
 				return nil, err
 			}
@@ -519,7 +554,6 @@ func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int6
 			if result.Acquired {
 				return result.ReleaseFunc, nil
 			}
-			backoff = nextBackoff(backoff)
 			timer.Reset(backoff)
 		}
 	}

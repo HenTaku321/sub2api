@@ -646,6 +646,7 @@ type AccountWaitPlan struct {
 	MaxConcurrency int
 	Timeout        time.Duration
 	MaxWaiting     int
+	Pinned         bool // Same-account retries must wait for this specific account.
 }
 
 type AccountSelectionResult struct {
@@ -653,6 +654,8 @@ type AccountSelectionResult struct {
 	Acquired    bool
 	ReleaseFunc func()
 	WaitPlan    *AccountWaitPlan // nil means no wait allowed
+	// ReroutedFromID identifies the old queue for a conditional sticky rebind after admission.
+	ReroutedFromID int64
 	// 试切的账号只有在上游成功后才能接管会话，同号重试共享本次试切。
 	priorityFailback *openAIPriorityFailback
 	// stickySessionHit 标记账号来自会话粘性绑定命中，供非高级调度路径回填决策标签。
@@ -1112,7 +1115,7 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 // only after the terminal post-slot check, otherwise a rejected candidate could
 // overwrite a healthy pre-existing sticky binding.
 func (s *GatewayService) bindGatewayStickySessionDuringSelection(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
-	if gatewayProfitControlGateActive(ctx) {
+	if gatewayProfitControlGateActive(ctx) || isAccountWaitProbe(ctx) {
 		return nil
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)

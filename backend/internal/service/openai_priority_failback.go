@@ -201,35 +201,3 @@ func (s *defaultOpenAIAccountScheduler) tryPriorityFailback(ctx context.Context,
 	sel.priorityFailback = &openAIPriorityFailback{groupID: req.GroupID, hash: req.SessionHash, fromID: stickyID}
 	return sel
 }
-
-// BindAdmittedSession defers the sticky update until a priority trial succeeds.
-func (s *OpenAIGatewayService) BindAdmittedSession(ctx context.Context, groupID *int64, hash string, sel *AccountSelectionResult) error {
-	if sel.priorityFailback != nil {
-		return nil
-	}
-	return s.BindStickySessionAfterProfitAdmission(ctx, groupID, hash, sel.Account.ID)
-}
-
-func (s *OpenAIGatewayService) bindOpenAIStickySessionUnlessRebound(ctx context.Context, groupID *int64, hash string, accountID, previousID int64) error {
-	if s == nil || s.cache == nil || hash == "" || preserveOpenAIGuardianParentBinding(ctx, hash) {
-		return nil
-	}
-	cache, ok := s.cache.(GatewayStickySessionCompareCache)
-	if !ok {
-		return s.BindStickySessionAfterProfitAdmission(ctx, groupID, hash, accountID)
-	}
-	old := []int64{previousID}
-	ttl := s.openAIWSSessionStickyTTL()
-	bound, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), s.openAISessionCacheKey(hash), accountID, old, ttl)
-	if err != nil || !bound || !s.openAISessionHashDualWriteOldEnabled() {
-		return err
-	}
-	if key := s.openAILegacySessionCacheKey(ctx, hash); key != "" {
-		written, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), key, accountID, old, s.openAIStickyLegacyTTL(ttl))
-		if written {
-			openAIStickyLegacyDualWriteTotal.Add(1)
-		}
-		return err
-	}
-	return nil
-}

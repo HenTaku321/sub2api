@@ -9,7 +9,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 const {
   listAccounts,
   listWithEtag,
-  clearWaitQueue,
+  rerouteWaitQueue,
   getById,
   getBatchTodayStats,
   getBatchUsage,
@@ -24,7 +24,7 @@ const {
 } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
-  clearWaitQueue: vi.fn(),
+  rerouteWaitQueue: vi.fn(),
   getById: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getBatchUsage: vi.fn(),
@@ -44,7 +44,7 @@ vi.mock('@/api/admin', () => ({
       list: listAccounts,
       getById,
       listWithEtag,
-      clearWaitQueue,
+      rerouteWaitQueue,
       getBatchTodayStats,
       getBatchUsage,
       getUpstreamBillingProbeSettings,
@@ -180,7 +180,7 @@ describe('admin AccountsView lite account list', () => {
     localStorage.clear()
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
-    clearWaitQueue.mockReset()
+    rerouteWaitQueue.mockReset()
     getById.mockReset().mockResolvedValue(fullAccount)
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
@@ -425,37 +425,43 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
-  it('confirms clearing one queue and refreshes even when only the queue depth changes', async () => {
+  it('keeps waiters visible until the server confirms a move', async () => {
+    vi.useFakeTimers()
     const row = { ...listRow, current_concurrency: 2, waiting_count: 3 }
     listAccounts.mockResolvedValue({ items: [row], total: 1, pages: 1 })
-    clearWaitQueue.mockResolvedValue({ cleared: 2 })
-    listWithEtag.mockResolvedValue({ notModified: false, etag: 'empty', data: { items: [{ ...row, waiting_count: 0 }], total: 1, pages: 1 } })
+    rerouteWaitQueue.mockResolvedValue({ notified: 2 })
+    listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'waiting', data: { items: [row], total: 1, pages: 1 } })
+    listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'empty', data: { items: [{ ...row, waiting_count: 0 }], total: 1, pages: 1 } })
     const wrapper = mountView()
     await flushPromises()
-    const button = '[data-test="clear-account-wait-queue"]'
-    const dialog = () => wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.clear')!
+    const button = '[data-test="reroute-account-wait-queue"]'
+    const dialog = () => wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.reroute')!
     await wrapper.get(button).trigger('click')
     expect(dialog().props('show')).toBe(true)
     dialog().vm.$emit('cancel')
     await flushPromises()
-    expect(clearWaitQueue).not.toHaveBeenCalled()
+    expect(rerouteWaitQueue).not.toHaveBeenCalled()
     await wrapper.get(button).trigger('click')
     dialog().vm.$emit('confirm')
     await flushPromises()
-    expect(clearWaitQueue).toHaveBeenCalledTimes(1)
-    expect(clearWaitQueue).toHaveBeenCalledWith(row.id)
+    expect(rerouteWaitQueue).toHaveBeenCalledTimes(1)
+    expect(rerouteWaitQueue).toHaveBeenCalledWith(row.id)
+    expect(wrapper.get(button).text()).toContain('3')
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(listWithEtag).toHaveBeenCalledTimes(2)
     expect(wrapper.find(button).exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('keeps the queue action available after a failed clear', async () => {
+  it('keeps the queue action available after a failed reroute', async () => {
     listAccounts.mockResolvedValue({ items: [{ ...listRow, waiting_count: 2 }], total: 1, pages: 1 })
-    clearWaitQueue.mockRejectedValue(new Error('offline'))
+    rerouteWaitQueue.mockRejectedValue(new Error('offline'))
     const wrapper = mountView()
     await flushPromises()
-    const button = '[data-test="clear-account-wait-queue"]'
+    const button = '[data-test="reroute-account-wait-queue"]'
     await wrapper.get(button).trigger('click')
-    const dialog = wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.clear')!
+    const dialog = wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.reroute')!
     dialog.vm.$emit('confirm')
     await flushPromises()
     expect(showError).toHaveBeenCalledWith('admin.accounts.capacity.queue.failed')
@@ -463,7 +469,7 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
-  it('ignores an older auto-refresh response arriving after the queue was cleared', async () => {
+  it('ignores an older auto-refresh response arriving after the queue was rerouted', async () => {
     vi.useFakeTimers()
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
@@ -472,14 +478,14 @@ describe('admin AccountsView lite account list', () => {
     let finish!: (value: unknown) => void
     listWithEtag.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'empty', data: { items: [{ ...row, waiting_count: 0 }], total: 1, pages: 1 } })
-    clearWaitQueue.mockResolvedValue({ cleared: 2 })
+    rerouteWaitQueue.mockResolvedValue({ notified: 2 })
     const wrapper = mountView()
     await flushPromises()
     await vi.advanceTimersByTimeAsync(6000)
     expect(listWithEtag).toHaveBeenCalledTimes(1)
-    const button = '[data-test="clear-account-wait-queue"]'
+    const button = '[data-test="reroute-account-wait-queue"]'
     await wrapper.get(button).trigger('click')
-    const dialog = wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.clear')!
+    const dialog = wrapper.findAllComponents(ConfirmDialog).find(d => d.props('title') === 'admin.accounts.capacity.queue.reroute')!
     dialog.vm.$emit('confirm')
     await flushPromises()
     expect(listWithEtag).toHaveBeenCalledTimes(2)
@@ -487,6 +493,8 @@ describe('admin AccountsView lite account list', () => {
     await flushPromises()
     expect(wrapper.find(button).exists()).toBe(false)
     wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(listWithEtag).toHaveBeenCalledTimes(2)
   })
 
   it('keeps lite=1 on automatic ETag refreshes', async () => {

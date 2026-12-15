@@ -257,13 +257,12 @@ export default {
       // 容量状态提示
       capacity: {
         queue: {
-          waiting: '排队 {count}',
-          action: '清空「{name}」的等待队列，当前排队 {count} 个请求',
-          clear: '清空等待队列',
-          confirm: '确认清空「{name}」的等待队列？列表上次刷新时有 {count} 个请求排队。确认时仍在排队的请求将收到重试提示，正在执行的请求不受影响。',
-          success: '已取消 {count} 个排队请求',
-          empty: '等待队列已为空',
-          failed: '清空等待队列失败'
+          action: '「{name}」有 {count} 个请求排队，点击尝试切换到空闲账号',
+          reroute: '为排队请求切换账号',
+          confirm: '「{name}」有 {count} 个请求排队。尝试将它们转到可用账号？没有空位或必须使用原账号的请求会继续排队，正在执行的请求不受影响。',
+          success: '已通知 {count} 个排队请求尝试切换账号',
+          empty: '当前没有排队请求',
+          failed: '通知排队请求切换账号失败'
         },
         windowCost: {
           blocked: '5h窗口费用超限，账号暂停调度',

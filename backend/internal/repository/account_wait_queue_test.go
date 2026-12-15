@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAccountWaitQueueClearAcrossInstances(t *testing.T) {
+func TestAccountWaitQueueRerouteAcrossInstances(t *testing.T) {
 	server := miniredis.RunT(t)
 	instance := func() *service.ConcurrencyService {
 		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
@@ -38,21 +38,27 @@ func TestAccountWaitQueueClearAcrossInstances(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, blocked.Acquired)
 
-	cleared, err := admin.ClearAccountWaitQueue(ctx, 10)
+	notified, err := admin.RerouteAccountWaitQueue(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, 2, cleared)
+	require.Equal(t, 2, notified)
 	counts, err := admin.GetAccountWaitingCountBatch(ctx, []int64{10, 11})
 	require.NoError(t, err)
-	require.Equal(t, map[int64]int{10: 0, 11: 1}, counts)
+	require.Equal(t, map[int64]int{10: 2, 11: 1}, counts)
 	active, err := admin.GetAccountConcurrencyBatch(ctx, []int64{10})
 	require.NoError(t, err)
 	require.Equal(t, 1, active[10])
 
+	_, err = first.TryAcquire(ctx, 1)
+	require.ErrorIs(t, err, service.ErrAccountWaitReroute)
+	blocked, err = first.TryAcquire(ctx, 1)
+	require.NoError(t, err, "notification is consumed only once")
+	require.False(t, blocked.Acquired)
+	second.Close()
 	next := enqueue(10)
-	second.Close() // late disconnect must not subtract from the new queue
+	blocked, err = next.TryAcquire(ctx, 1)
+	require.NoError(t, err, "new arrivals do not receive an earlier notification")
+	require.False(t, blocked.Acquired)
 	running.ReleaseFunc()
-	_, err = first.TryAcquire(ctx, 1) // even a free slot cannot revive a cleared ticket
-	require.ErrorIs(t, err, service.ErrAccountWaitQueueCleared)
 	first.Close()
 	count, err := gateway.GetAccountWaitingCount(ctx, 10)
 	require.NoError(t, err)
@@ -62,9 +68,9 @@ func TestAccountWaitQueueClearAcrossInstances(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, admitted.Acquired)
 	defer admitted.ReleaseFunc()
-	cleared, err = admin.ClearAccountWaitQueue(ctx, 10)
+	notified, err = admin.RerouteAccountWaitQueue(ctx, 10)
 	require.NoError(t, err)
-	require.Zero(t, cleared, "admission removes the ticket before Close")
+	require.Zero(t, notified, "admission removes the ticket before Close")
 	next.Close()
 	loads, err := gateway.GetAccountsLoadBatchFresh(ctx, []service.AccountWithConcurrency{{ID: 10, MaxConcurrency: 1}})
 	require.NoError(t, err)

@@ -44,6 +44,7 @@ const (
 	// 账号级等待队列计数器格式: wait:account:{accountID}
 	accountWaitKeyPrefix        = "wait:account:"
 	accountWaitTicketsKeyPrefix = "wait:tickets:account:"
+	accountWaitRerouteKeyPrefix = "wait:reroute:account:"
 
 	// 默认槽位过期时间（分钟），可通过配置覆盖
 	defaultSlotTTLMinutes = 15
@@ -66,7 +67,7 @@ var (
 	// acquireScript 使用有序集合计数并在未达上限时添加槽位
 	// 使用 Redis TIME 命令获取服务器时间，避免多实例时钟不同步问题
 	// KEYS[1] = 普通槽位键，KEYS[2] = 对应 Live 槽位键
-	// 仅排队抢槽时传 KEYS[3] 等待票据集合、KEYS[4] 等待计数。
+	// 仅排队抢槽时传 KEYS[3] 等待票据集合、KEYS[4] 等待计数、KEYS[5] 调度通知。
 	// ARGV[1] = maxConcurrency
 	// ARGV[2] = TTL（秒）
 	// ARGV[3] = requestID
@@ -97,9 +98,12 @@ var (
 			redis.call('EXPIRE', key, ttl)
 			return {1, now}
 		end
-		-- 与管理员清空操作串行化。已获槽的重试走上面的幂等分支。
+		-- 已获槽的重试走上面的幂等分支。通知只消费一次，原票据保留到切换成功。
 		if KEYS[3] and not redis.call('ZSCORE', KEYS[3], requestID) then
 			return {-1, now}
+		end
+		if KEYS[5] and redis.call('ZREM', KEYS[5], requestID) == 1 then
+			return {-2, now}
 		end
 
 		-- 检查是否达到并发上限
@@ -309,15 +313,19 @@ var (
 		return {1, now}
 	`)
 
-	// A late timeout after a clear must not decrement the next queue.
+	// Snapshot only tickets already waiting. A later arrival cannot consume a
+	// notification, and a waiter with no alternative keeps its queue position.
+	rerouteAccountWaitScript = redis.NewScript(`
+		local ttl = redis.call('PTTL', KEYS[1])
+		if ttl <= 0 then return 0 end
+		local count = redis.call('ZUNIONSTORE', KEYS[2], 1, KEYS[1])
+		redis.call('PEXPIRE', KEYS[2], ttl)
+		return count
+	`)
+
 	removeAccountWaitScript = redis.NewScript(`
-		local removed
-		if ARGV[1] == 'clear' then
-			removed = redis.call('ZCARD', KEYS[2])
-			redis.call('DEL', KEYS[2])
-		else
-			removed = redis.call('ZREM', KEYS[2], ARGV[2])
-		end
+		redis.call('ZREM', KEYS[3], ARGV[1])
+		local removed = redis.call('ZREM', KEYS[2], ARGV[1])
 		if removed > 0 then
 			local current = tonumber(redis.call('GET', KEYS[1]) or 0)
 			if current > 0 then redis.call('DECRBY', KEYS[1], math.min(removed, current)) end
@@ -454,6 +462,10 @@ func accountWaitKey(accountID int64) string {
 
 func accountWaitTicketsKey(accountID int64) string {
 	return accountWaitTicketsKeyPrefix + strconv.FormatInt(accountID, 10)
+}
+
+func accountWaitRerouteKey(accountID int64) string {
+	return accountWaitRerouteKeyPrefix + strconv.FormatInt(accountID, 10)
 }
 
 // redisUnixSeconds 统一使用 Redis 服务器时间，避免多实例本地时钟漂移导致索引提前/延后过期。
@@ -681,7 +693,7 @@ func (c *concurrencyCache) AcquireQueuedAccountSlot(ctx context.Context, account
 func (c *concurrencyCache) acquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string, queued bool) (bool, error) {
 	keys := []string{accountSlotKey(accountID), liveAccountSlotKey(accountID)}
 	if queued {
-		keys = append(keys, accountWaitTicketsKey(accountID), accountWaitKey(accountID))
+		keys = append(keys, accountWaitTicketsKey(accountID), accountWaitKey(accountID), accountWaitRerouteKey(accountID))
 	}
 	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
 	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, keys, maxConcurrency, c.slotTTLSeconds, requestID)
@@ -690,6 +702,9 @@ func (c *concurrencyCache) acquireAccountSlot(ctx context.Context, accountID int
 	}
 	if result == -1 {
 		return false, service.ErrAccountWaitQueueCleared
+	}
+	if result == -2 {
+		return false, service.ErrAccountWaitReroute
 	}
 	if result == 1 {
 		// 成功占槽后标记活跃账号，后台清理即可从索引定位候选账号。
@@ -981,21 +996,17 @@ func (c *concurrencyCache) EnqueueAccountWait(ctx context.Context, accountID int
 }
 
 func (c *concurrencyCache) CancelAccountWait(ctx context.Context, accountID int64, ticket string) error {
-	_, err := c.removeAccountWait(ctx, accountID, "cancel", ticket)
-	return err
-}
-
-func (c *concurrencyCache) ClearAccountWaitQueue(ctx context.Context, accountID int64) (int, error) {
-	return c.removeAccountWait(ctx, accountID, "clear", "")
-}
-
-func (c *concurrencyCache) removeAccountWait(ctx context.Context, accountID int64, action, ticket string) (int, error) {
-	keys := []string{accountWaitKey(accountID), accountWaitTicketsKey(accountID)}
-	removed, err := removeAccountWaitScript.Run(ctx, c.rdb, keys, action, ticket).Int()
+	keys := []string{accountWaitKey(accountID), accountWaitTicketsKey(accountID), accountWaitRerouteKey(accountID)}
+	removed, err := removeAccountWaitScript.Run(ctx, c.rdb, keys, ticket).Int()
 	if err == nil && removed > 0 {
 		c.refreshAccountActiveIndex(ctx, accountID)
 	}
-	return removed, err
+	return err
+}
+
+func (c *concurrencyCache) RerouteAccountWaitQueue(ctx context.Context, accountID int64) (int, error) {
+	keys := []string{accountWaitTicketsKey(accountID), accountWaitRerouteKey(accountID)}
+	return rerouteAccountWaitScript.Run(ctx, c.rdb, keys).Int()
 }
 
 func (c *concurrencyCache) GetAccountWaitingCountBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {

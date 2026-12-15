@@ -596,14 +596,16 @@ describe('admin UsageTable tooltip', () => {
 		{
 			name: 'possible version variant',
 			responseModel: 'gpt-5.5-2026-08-01',
-			expectedBadge: 'Possible version variant',
+			expectedLabel: 'Possible version variant',
+			expectedIcon: 'infoCircle',
 		},
 		{
 			name: 'different upstream model',
 			responseModel: 'gpt-5.4',
-			expectedBadge: 'Different model',
+			expectedLabel: 'Different model',
+			expectedIcon: 'exclamationTriangle',
 		},
-	])('shows a compact upstream response audit marker for $name', ({ responseModel, expectedBadge }) => {
+	])('shows a compact upstream response audit marker for $name', ({ responseModel, expectedLabel, expectedIcon }) => {
 		const wrapper = mount(UsageTable, {
 			props: {
 				data: [{
@@ -631,7 +633,17 @@ describe('admin UsageTable tooltip', () => {
 		expect(text).toContain('gpt-5.6-sol')
 		expect(text).toContain('gpt-5.5')
 		expect(text).toContain(responseModel)
-		expect(text).toContain(expectedBadge)
+		expect(text).not.toContain(expectedLabel)
+		expect(text).not.toContain('Upstream response')
+		const marker = wrapper.get('[role="img"][aria-label]')
+		expect(marker.attributes('name')).toBe(expectedIcon)
+		expect(marker.attributes('aria-label')).toBe(expectedLabel)
+		expect(marker.element.parentElement?.title).toBe([
+			expectedLabel,
+			'Requested: gpt-5.6-sol',
+			'Sent upstream: gpt-5.5',
+			`Upstream response: ${responseModel}`,
+		].join('\n'))
 	})
 
   it.each([

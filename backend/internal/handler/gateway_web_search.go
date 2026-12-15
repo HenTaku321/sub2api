@@ -150,8 +150,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}()
 
 	// First attempt + up to 3 failover accounts (max 4 total).
+	var queueRoute accountWaitRouting
+	defer queueRoute.close()
 	for attempt := 0; attempt < 4; attempt++ {
-		selected, selectErr := h.gatewayService.SelectAccountWithLoadAwareness(
+		selected, selectErr := queueRoute.selectGateway(h.gatewayService,
 			c.Request.Context(), groupID, "", searchModel, failedAccounts, "", 0,
 		)
 		if selectErr != nil {
@@ -179,7 +181,11 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			return
 		}
 
-		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected)
+		release, acquireOK, acquireErr := h.acquireWebSearchAccountSlot(c, selected, &queueRoute)
+		if errors.Is(acquireErr, errAccountRescheduled) {
+			attempt--
+			continue
+		}
 		if !acquireOK {
 			// First hop: surface concurrency errors; later hops try another account.
 			if (attempt == 0 && acquireErr != nil) || errors.Is(acquireErr, service.ErrAccountWaitQueueCleared) {
@@ -288,6 +294,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 func (h *GatewayHandler) acquireWebSearchAccountSlot(
 	c *gin.Context,
 	selected *service.AccountSelectionResult,
+	route *accountWaitRouting,
 ) (release func(), ok bool, acquireErr error) {
 	if selected == nil || selected.Account == nil {
 		return nil, false, nil
@@ -300,7 +307,7 @@ func (h *GatewayHandler) acquireWebSearchAccountSlot(
 	}
 	account := selected.Account
 	streamStarted := false
-	slotRelease, err := h.concurrencyHelper.AcquireAccountSlotWithWaitPlan(c, account.ID, selected.WaitPlan, false, &streamStarted)
+	slotRelease, err := h.concurrencyHelper.waitForAccount(c, account.ID, selected.WaitPlan, false, &streamStarted, route)
 	var queueFull *WaitQueueFullError
 	if errors.As(err, &queueFull) {
 		return nil, false, nil

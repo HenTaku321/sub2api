@@ -586,12 +586,14 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
 	c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 
+	queueRoute := accountWaitRouting{pinned: cachedContentBinding != nil}
+	defer queueRoute.close()
 	for {
 		excludedAccountIDs := fs.FailedAccountIDs
 		if cachedContentExclusions != nil {
 			excludedAccountIDs = mergeAccountIDSets(cachedContentExclusions, fs.FailedAccountIDs)
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, excludedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
+		selection, err := queueRoute.selectGateway(h.gatewayService, c.Request.Context(), apiKey.GroupID, sessionKey, modelName, excludedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
 		if err == nil && cachedContentBinding != nil && selection.Account.ID != cachedContentBinding.AccountID {
 			if selection.Acquired && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
@@ -681,7 +683,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
 				return
 			}
-			accountReleaseFunc, err = geminiConcurrency.AcquireAccountSlotWithWaitPlan(c, account.ID, selection.WaitPlan, stream, &streamStarted)
+			accountReleaseFunc, err = geminiConcurrency.waitForAccount(c, account.ID, selection.WaitPlan, stream, &streamStarted, &queueRoute)
+			if errors.Is(err, errAccountRescheduled) {
+				continue
+			}
 			if err != nil {
 				reqLog.Warn("gemini.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				googleConcurrencyError(c, err, "account")
@@ -713,8 +718,8 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		selection.Account = latest
 		// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已抢槽
 		// 的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。
-		if selection.ProfitGateActive() || !selection.Acquired {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionKey, account.ID); err != nil {
+		if selection.ProfitGateActive() || !selection.Acquired || selection.ReroutedFromID > 0 {
+			if err := h.gatewayService.BindAdmittedSession(admissionCtx, apiKey.GroupID, sessionKey, selection); err != nil {
 				reqLog.Warn("gemini.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}

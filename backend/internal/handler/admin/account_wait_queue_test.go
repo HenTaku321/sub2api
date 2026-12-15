@@ -15,7 +15,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestAccountWaitQueueAdminClearAndList(t *testing.T) {
+func TestAccountWaitQueueAdminRerouteAndList(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -25,7 +25,7 @@ func TestAccountWaitQueueAdminClearAndList(t *testing.T) {
 	h := &AccountHandler{adminService: admin, concurrencyService: svc}
 	r := gin.New()
 	r.GET("/accounts", h.List)
-	r.POST("/accounts/:id/clear-wait-queue", h.ClearWaitQueue)
+	r.POST("/accounts/:id/reroute-wait-queue", h.RerouteWaitQueue)
 	request := func(method, path, etag string, status int) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, nil)
@@ -38,7 +38,7 @@ func TestAccountWaitQueueAdminClearAndList(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, w)
 	defer w.Close()
-	request(http.MethodPost, "/accounts/0/clear-wait-queue", "", http.StatusBadRequest)
+	request(http.MethodPost, "/accounts/0/reroute-wait-queue", "", http.StatusBadRequest)
 	var etag string
 	for _, url := range []string{"/accounts", "/accounts?lite=1"} {
 		before := request(http.MethodGet, url, "", http.StatusOK)
@@ -46,15 +46,17 @@ func TestAccountWaitQueueAdminClearAndList(t *testing.T) {
 		etag = before.Header().Get("ETag")
 		require.NotEmpty(t, etag)
 	}
-	for _, want := range []string{"1", "0"} {
-		result := request(http.MethodPost, "/accounts/3/clear-wait-queue", "", http.StatusOK)
-		require.Equal(t, want, gjson.Get(result.Body.String(), "data.cleared").Raw)
-	}
+	result := request(http.MethodPost, "/accounts/3/reroute-wait-queue", "", http.StatusOK)
+	require.Equal(t, "1", gjson.Get(result.Body.String(), "data.notified").Raw)
+	_, err = w.TryAcquire(context.Background(), 1)
+	require.ErrorIs(t, err, service.ErrAccountWaitReroute)
+	request(http.MethodGet, "/accounts?lite=1", etag, http.StatusNotModified)
+	w.Close()
+	result = request(http.MethodPost, "/accounts/3/reroute-wait-queue", "", http.StatusOK)
+	require.Equal(t, "0", gjson.Get(result.Body.String(), "data.notified").Raw)
 	after := request(http.MethodGet, "/accounts?lite=1", etag, http.StatusOK)
 	require.NotEqual(t, etag, after.Header().Get("ETag"))
 	require.Equal(t, "0", gjson.Get(after.Body.String(), "data.items.0.waiting_count").Raw)
-	_, err = w.TryAcquire(context.Background(), 1)
-	require.ErrorIs(t, err, service.ErrAccountWaitQueueCleared)
 	h.concurrencyService = nil
-	request(http.MethodPost, "/accounts/3/clear-wait-queue", "", http.StatusServiceUnavailable)
+	request(http.MethodPost, "/accounts/3/reroute-wait-queue", "", http.StatusServiceUnavailable)
 }

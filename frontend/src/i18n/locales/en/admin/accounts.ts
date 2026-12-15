@@ -413,13 +413,12 @@ export default {
       // Capacity status tooltips
       capacity: {
         queue: {
-          waiting: 'Queued {count}',
-          action: 'Clear the wait queue for {name} ({count} queued)',
-          clear: 'Clear wait queue',
-          confirm: 'Clear the wait queue for {name}? There were {count} queued requests at the last refresh. Requests still waiting when you confirm will receive a retry message. Running requests will continue.',
-          success: 'Canceled {count} queued requests',
-          empty: 'The wait queue is already empty',
-          failed: 'Failed to clear the wait queue'
+          action: '{count} requests queued for {name}. Click to try other available accounts.',
+          reroute: 'Reroute queued requests',
+          confirm: 'Try moving the {count} requests queued for {name} to available accounts? Requests that require this account or have no available alternative will keep waiting. Running requests are unaffected.',
+          success: 'Notified {count} queued requests to try another account',
+          empty: 'No requests are waiting',
+          failed: 'Failed to notify queued requests'
         },
         windowCost: {
           blocked: '5h window cost exceeded, account scheduling paused',

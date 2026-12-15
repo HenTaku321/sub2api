@@ -67,11 +67,14 @@ type AccountWaitQueueCache interface {
 	EnqueueAccountWait(ctx context.Context, accountID int64, maxWait int, ticket string) (bool, error)
 	AcquireQueuedAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, ticket string) (bool, error)
 	CancelAccountWait(ctx context.Context, accountID int64, ticket string) error
-	ClearAccountWaitQueue(ctx context.Context, accountID int64) (int, error)
+	RerouteAccountWaitQueue(ctx context.Context, accountID int64) (int, error)
 	GetAccountWaitingCountBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error)
 }
 
 var ErrAccountWaitQueueCleared = errors.New("account wait queue cleared")
+
+// ErrAccountWaitReroute is a one-shot scheduling hint. The ticket remains valid.
+var ErrAccountWaitReroute = errors.New("account wait reroute requested")
 
 // OpenAIWSIngressLeaseCache owns the short-lived distributed lease used to
 // bound live client WebSocket sessions. It is deliberately independent of the
@@ -595,12 +598,12 @@ func (w *AccountWait) Close() {
 	}
 }
 
-func (s *ConcurrencyService) ClearAccountWaitQueue(ctx context.Context, accountID int64) (int, error) {
+func (s *ConcurrencyService) RerouteAccountWaitQueue(ctx context.Context, accountID int64) (int, error) {
 	queue, ok := s.cache.(AccountWaitQueueCache)
 	if !ok {
 		return 0, errors.New("account wait queue is unavailable")
 	}
-	return queue.ClearAccountWaitQueue(ctx, accountID)
+	return queue.RerouteAccountWaitQueue(ctx, accountID)
 }
 
 func (s *ConcurrencyService) GetAccountWaitingCountBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error) {
@@ -658,7 +661,7 @@ func CalculateMaxWait(userConcurrency int) int {
 
 // GetAccountsLoadBatch 批量获取账号负载信息。
 func (s *ConcurrencyService) GetAccountsLoadBatch(ctx context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error) {
-	return s.getAccountsLoadBatch(ctx, accounts, true)
+	return s.getAccountsLoadBatch(ctx, accounts, !isAccountWaitProbe(ctx))
 }
 
 // GetAccountsLoadBatchFresh 绕过极短 TTL 缓存，用于抢槽失败后的实时刷新兜底。

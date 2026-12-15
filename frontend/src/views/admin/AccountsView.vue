@@ -305,8 +305,8 @@
           <template #cell-capacity="{ row }">
             <AccountCapacityCell
               :account="row"
-              :clearing="clearingQueues.has(row.id)"
-              @clear-queue="queueTarget = row"
+              :rerouting="reroutingQueues.has(row.id)"
+              @reroute-queue="queueTarget = row"
             />
           </template>
           <template #cell-status="{ row }">
@@ -511,11 +511,10 @@
     <ConfirmDialog
       v-if="queueTarget"
       :show="true"
-      :title="t('admin.accounts.capacity.queue.clear')"
+      :title="t('admin.accounts.capacity.queue.reroute')"
       :message="t('admin.accounts.capacity.queue.confirm', { name: queueTarget.name, count: queueTarget.waiting_count })"
-      :confirm-text="t('admin.accounts.capacity.queue.clear')"
-      danger
-      @confirm="confirmClearWaitQueue"
+      :confirm-text="t('admin.accounts.capacity.queue.reroute')"
+      @confirm="confirmRerouteWaitQueue"
       @cancel="queueTarget = null"
     />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.accounts.deleteAccount')" :message="t('admin.accounts.deleteConfirm', { name: deletingAcc?.name })" :confirm-text="t('common.delete')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
@@ -651,7 +650,7 @@ const bulkEditTarget = ref<AccountBulkEditTarget | null>(null)
 const showTempUnsched = ref(false)
 const showDeleteDialog = ref(false)
 const queueTarget = ref<Account | null>(null)
-const clearingQueues = reactive(new Set<number>())
+const reroutingQueues = reactive(new Set<number>())
 const showCreateShadowDialog = ref(false)
 const showReAuth = ref(false)
 const showTest = ref(false)
@@ -809,8 +808,7 @@ const autoRefreshEnabled = ref(false)
 const autoRefreshIntervalSeconds = ref<(typeof autoRefreshIntervals)[number]>(30)
 const autoRefreshCountdown = ref(0)
 const autoRefreshETag = ref<string | null>(null)
-const autoRefreshFetching = ref(false)
-let autoRefreshRequest = 0
+let autoRefreshController: AbortController | null = null
 const AUTO_REFRESH_SILENT_WINDOW_MS = 15000
 const autoRefreshSilentUntil = ref(0)
 const hasPendingListSync = ref(false)
@@ -1289,7 +1287,14 @@ useSwipeSelect(accountTableRef, {
   batchUpdate
 }, swipeVirtualContext)
 
+const cancelAutoRefreshRequest = () => {
+  autoRefreshController?.abort()
+  autoRefreshController = null
+}
+
 const resetAutoRefreshCache = () => {
+  // A full load owns both the rows and their ETag, even if an old 304 arrives later.
+  cancelAutoRefreshRequest()
   autoRefreshETag.value = null
   upstreamBillingRateETag.value = null
 }
@@ -1551,6 +1556,7 @@ const isAnyModalOpen = computed(() => {
 })
 
 const enterAutoRefreshSilentWindow = () => {
+  resetAutoRefreshCache()
   autoRefreshSilentUntil.value = Date.now() + AUTO_REFRESH_SILENT_WINDOW_MS
   autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
 }
@@ -1615,10 +1621,10 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
 }
 
 const refreshAccountsIncrementally = async () => {
-  // A refresh after clearing a queue supersedes any older snapshot in flight.
-  const request = ++autoRefreshRequest
+  cancelAutoRefreshRequest()
+  const controller = new AbortController()
+  autoRefreshController = controller
   syncAccountListDerivedParams()
-  autoRefreshFetching.value = true
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
@@ -1634,9 +1640,9 @@ const refreshAccountsIncrementally = async () => {
         sort_order?: AccountSortOrder
 
       },
-      { etag: autoRefreshETag.value }
+      { etag: autoRefreshETag.value, signal: controller.signal }
     )
-    if (request !== autoRefreshRequest) return
+    if (controller.signal.aborted) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -1650,9 +1656,9 @@ const refreshAccountsIncrementally = async () => {
 
     await refreshTodayStatsBatch()
   } catch (error) {
-    console.error('Auto refresh failed:', error)
+    if (!controller.signal.aborted) console.error('Auto refresh failed:', error)
   } finally {
-    if (request === autoRefreshRequest) autoRefreshFetching.value = false
+    if (autoRefreshController === controller) autoRefreshController = null
   }
 }
 
@@ -1730,7 +1736,7 @@ const { pause: pauseAutoRefresh, resume: resumeAutoRefresh } = useIntervalFn(
   async () => {
     if (!autoRefreshEnabled.value) return
     if (document.hidden) return
-    if (loading.value || autoRefreshFetching.value) return
+    if (loading.value || pendingTodayStatsRefresh.value || autoRefreshController) return
     if (isAnyModalOpen.value) return
     if (menu.show || showAccountToolsDropdown.value || showAutoRefreshDropdown.value) return
     if (inAutoRefreshSilentWindow()) {
@@ -2582,24 +2588,31 @@ const handleRecoverState = async (a: Account) => {
   }
 }
 
-const confirmClearWaitQueue = async () => {
+let queueRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let queueViewDisposed = false
+const confirmRerouteWaitQueue = async () => {
   const target = queueTarget.value
-  if (!target || clearingQueues.has(target.id)) return
+  if (!target || reroutingQueues.has(target.id)) return
   queueTarget.value = null
-  clearingQueues.add(target.id)
+  reroutingQueues.add(target.id)
   try {
-    const { cleared } = await adminAPI.accounts.clearWaitQueue(target.id)
-    if (cleared > 0) appStore.showSuccess(t('admin.accounts.capacity.queue.success', { count: cleared }))
-    else appStore.showInfo(t('admin.accounts.capacity.queue.empty'))
-    const row = accounts.value.find(account => account.id === target.id)
-    if (row) row.waiting_count = 0
-    // A new queue can form immediately. Refresh from the server even if auto-refresh is off.
+    const { notified } = await adminAPI.accounts.rerouteWaitQueue(target.id)
+    if (queueViewDisposed) return
+    if (notified > 0) {
+      appStore.showSuccess(t('admin.accounts.capacity.queue.success', { count: notified }))
+      // Waiters consume notifications on their next poll (up to 2 seconds).
+      // One follow-up refresh covers all accounts, even with auto-refresh off.
+      clearTimeout(queueRefreshTimer)
+      queueRefreshTimer = setTimeout(() => void refreshAccountsIncrementally(), 2500)
+    } else {
+      appStore.showInfo(t('admin.accounts.capacity.queue.empty'))
+    }
     autoRefreshETag.value = null
     await refreshAccountsIncrementally()
   } catch {
     appStore.showError(t('admin.accounts.capacity.queue.failed'))
   } finally {
-    clearingQueues.delete(target.id)
+    reroutingQueues.delete(target.id)
   }
 }
 
@@ -2788,6 +2801,9 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  queueViewDisposed = true
+  clearTimeout(queueRefreshTimer)
+  cancelAutoRefreshRequest()
   accountTrafficController?.abort()
   accountTrafficRequest++
   upstreamBillingRateAbortController?.abort()

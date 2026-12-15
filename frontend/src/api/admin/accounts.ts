@@ -425,8 +425,8 @@ export async function clearRateLimit(id: number): Promise<Account> {
   return data
 }
 
-export async function clearWaitQueue(id: number): Promise<{ cleared: number }> {
-  const { data } = await apiClient.post<{ cleared: number }>(`/admin/accounts/${id}/clear-wait-queue`)
+export async function rerouteWaitQueue(id: number): Promise<{ notified: number }> {
+  const { data } = await apiClient.post<{ notified: number }>(`/admin/accounts/${id}/reroute-wait-queue`)
   return data
 }
 
@@ -1194,7 +1194,7 @@ export const accountsAPI = {
   getTodayStats,
   getBatchTodayStats,
   clearRateLimit,
-  clearWaitQueue,
+  rerouteWaitQueue,
   recoverState,
   resetAccountQuota,
   getTempUnschedulableStatus,

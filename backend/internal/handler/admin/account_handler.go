@@ -2613,9 +2613,9 @@ func (h *AccountHandler) GetUsage(c *gin.Context) {
 	response.Success(c, usage)
 }
 
-// ClearWaitQueue cancels only requests still waiting for this account's slots.
-// POST /api/v1/admin/accounts/:id/clear-wait-queue
-func (h *AccountHandler) ClearWaitQueue(c *gin.Context) {
+// RerouteWaitQueue signals current waiters. Only the gateway holding each
+// request can decide whether it is safe to move and reserve another slot.
+func (h *AccountHandler) RerouteWaitQueue(c *gin.Context) {
 	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || accountID <= 0 {
 		response.BadRequest(c, "Invalid account ID")
@@ -2630,14 +2630,14 @@ func (h *AccountHandler) ClearWaitQueue(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "Account wait queue unavailable")
 		return
 	}
-	cleared, err := h.concurrencyService.ClearAccountWaitQueue(ctx, accountID)
+	notified, err := h.concurrencyService.RerouteAccountWaitQueue(ctx, accountID)
 	if err != nil {
-		slog.WarnContext(ctx, "Failed to clear account wait queue", "account_id", accountID, "error", err)
-		response.Error(c, http.StatusServiceUnavailable, "Failed to clear account wait queue")
+		slog.WarnContext(ctx, "Failed to reroute account wait queue", "account_id", accountID, "error", err)
+		response.Error(c, http.StatusServiceUnavailable, "Failed to reroute account wait queue")
 		return
 	}
-	slog.InfoContext(ctx, "Account wait queue cleared", "account_id", accountID, "cleared", cleared)
-	response.Success(c, gin.H{"cleared": cleared})
+	slog.InfoContext(ctx, "Account wait queue reroute requested", "account_id", accountID, "notified", notified)
+	response.Success(c, gin.H{"notified": notified, "cleared": 0})
 }
 
 // ClearRateLimit handles clearing account rate limit status
