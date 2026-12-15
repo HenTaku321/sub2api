@@ -352,9 +352,17 @@ type UserLoadInfo struct {
 }
 
 // AcquireAccountSlot attempts to acquire a concurrency slot for an account.
-// If the account is at max concurrency, it waits until a slot is available or timeout.
+// If the account is at max concurrency, it returns Acquired=false immediately.
 // Returns a release function that MUST be called when the request completes.
 func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
+	return s.acquireAccountSlot(ctx, accountID, maxConcurrency, "")
+}
+
+// ReservedRPMSlotSuffix marks requests that account for RPM before forwarding.
+// Keep the process prefix intact for startup cleanup.
+const ReservedRPMSlotSuffix = ":rpm"
+
+func (s *ConcurrencyService) acquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, suffix string) (*AcquireResult, error) {
 	// If maxConcurrency is 0 or negative, no limit
 	if maxConcurrency <= 0 {
 		return &AcquireResult{
@@ -364,7 +372,7 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	}
 
 	// Generate unique request ID for this slot
-	requestID := generateRequestID()
+	requestID := generateRequestID() + suffix
 
 	acquired, err := s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
 	if err != nil {

@@ -17,7 +17,12 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const fingerprintSamples = 3
+const (
+	fingerprintSamples        = 3
+	fingerprintRequestTimeout = 2 * time.Minute
+	// Allow three fresh windows at 1 RPM, plus time for occupied slots.
+	fingerprintWaitTimeout = (fingerprintSamples + 1) * time.Minute
+)
 
 type openAIFingerprintTarget struct {
 	url, token, model        string
@@ -151,7 +156,7 @@ type fingerprintReply struct {
 // Only the handler goroutine prepares requests, writes SSE and scores replies.
 // A buffered result per job lets all workers exit even on early cancellation.
 func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget, jobs []fingerprintJob, consume func(fingerprintReply) error) error {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
+	ctx, cancel := context.WithCancel(c.Request.Context())
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
@@ -226,8 +231,78 @@ func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.C
 	return s.newResponsesTestRequest(ctx, credentials, target.url, target.token, body)
 }
 
+// Every upstream request, including warmup, competes for the same slots as
+// normal traffic. Reserve only base RPM and never hold a slot between windows.
+func (s *AccountTestService) acquireFingerprintSlot(ctx context.Context, account *Account) (func(), error) {
+	limit := account.GetBaseRPM()
+	var slots *ConcurrencyService
+	var rpm RPMReservationCache
+	if gw := s.openaiGatewayService; gw != nil {
+		slots = gw.concurrencyService
+		rpm, _ = gw.rpmCache.(RPMReservationCache)
+	}
+	if account.Concurrency > 0 && (slots == nil || slots.cache == nil) {
+		return nil, errors.New("account concurrency service unavailable")
+	}
+	if limit > 0 && rpm == nil {
+		return nil, errors.New("account RPM service unavailable")
+	}
+
+	ctx, cancel := context.WithTimeoutCause(ctx, fingerprintWaitTimeout, errors.New("timed out waiting for account concurrency or RPM"))
+	defer cancel()
+	backoff := 100 * time.Millisecond
+	var wait time.Duration
+	for {
+		if wait > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, context.Cause(ctx)
+			case <-time.After(wait):
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		release := func() {}
+		if account.Concurrency > 0 {
+			slot, err := slots.acquireAccountSlot(ctx, account.ID, account.Concurrency, ReservedRPMSlotSuffix)
+			if err != nil {
+				return nil, errors.New("could not acquire account concurrency slot")
+			}
+			if !slot.Acquired {
+				wait = backoff
+				backoff = min(2*backoff, time.Second)
+				continue
+			}
+			release = slot.ReleaseFunc
+		}
+		if limit <= 0 {
+			return release, nil
+		}
+		retryAfter, err := rpm.TryReserveRPM(ctx, account.ID, limit)
+		if err == nil && retryAfter == 0 {
+			return release, nil
+		}
+		release()
+		if err != nil {
+			return nil, errors.New("could not reserve account RPM")
+		}
+		wait = retryAfter
+	}
+}
+
 func (s *AccountTestService) requestFingerprintSample(req *http.Request, account *Account, sample *fingerprintSample) (string, error) {
-	ctx := req.Context()
+	release, err := s.acquireFingerprintSlot(req.Context(), account)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(req.Context(), fingerprintRequestTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	req = req.WithContext(ctx)
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()

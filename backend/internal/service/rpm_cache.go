@@ -1,9 +1,12 @@
 package service
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // RPMCache RPM 计数器缓存接口
-// 用于 Anthropic OAuth/SetupToken 账号的每分钟请求数限制
+// 用于账号级每分钟请求数限制
 type RPMCache interface {
 	// IncrementRPM 原子递增并返回当前分钟的计数
 	// 使用 Redis 服务器时间确定 minute key，避免多实例时钟偏差
@@ -14,4 +17,10 @@ type RPMCache interface {
 
 	// GetRPMBatch 批量获取多个账号的 RPM 计数（使用 Pipeline）
 	GetRPMBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error)
+}
+
+// RPMReservationCache 在请求发出前原子检查并占用共享 RPM 配额。
+// 成功返回 0，额度不足时不增加计数，返回再次尝试前需要等待的时间。
+type RPMReservationCache interface {
+	TryReserveRPM(ctx context.Context, accountID int64, limit int) (retryAfter time.Duration, err error)
 }

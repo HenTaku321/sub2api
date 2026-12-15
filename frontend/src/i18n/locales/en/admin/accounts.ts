@@ -817,7 +817,7 @@ export default {
           configure: 'Configure test',
           noModels: 'No text models available. Check the account’s model configuration.',
           warmup: 'Complete a randomized warmup turn and reuse it for all three samples',
-          concurrent: 'Run all three samples concurrently',
+          concurrent: 'Run up to 3 samples in parallel within the account’s available concurrency and RPM',
           progress: 'Concurrent sampling · {count}/3 complete',
           cost: 'This sends {count} upstream requests and may incur charges.',
           hint: 'Three samples are scored locally. Probabilities apply only within the reference bank. Cache counts cover the whole request. Neither proves model substitution.',
