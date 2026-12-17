@@ -169,8 +169,10 @@ func (u fingerprintConcurrentUpstream) DoWithTLS(req *http.Request, proxy string
 }
 
 func TestAccountFingerprintConcurrent(t *testing.T) {
-	for _, tc := range []struct{ warmup, fail bool }{{}, {warmup: true}, {fail: true}} {
-		t.Run(fmt.Sprintf("warmup=%t/fail=%t", tc.warmup, tc.fail), func(t *testing.T) {
+	for _, tc := range []struct{ warmup, fail, codex bool }{
+		{}, {warmup: true}, {fail: true}, {codex: true}, {warmup: true, codex: true},
+	} {
+		t.Run(fmt.Sprintf("warmup=%t/fail=%t/codex=%t", tc.warmup, tc.fail, tc.codex), func(t *testing.T) {
 			c, rec := newTestContext()
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 			defer cancel()
@@ -191,9 +193,26 @@ func TestAccountFingerprintConcurrent(t *testing.T) {
 				if proxyURL != proxy.URL() || getHeaderRaw(req.Header, "x-custom") != "test-value" {
 					t.Error("missing account transport settings")
 				}
-				input := gjson.GetBytes(body, "input").Array()
+				payload := gjson.ParseBytes(body)
+				input := payload.Get("input").Array()
+				contentPath := "content"
+				if tc.codex {
+					contentPath = "content.0.text"
+					if payload.Get("instructions").String() != defaultCodexSynthInstructions("gpt-5.4") || payload.Get("store").Raw != "false" || !payload.Get("stream").Bool() {
+						t.Error("missing Codex Responses options")
+					}
+					for i, msg := range input {
+						role, part := "user", "input_text"
+						if i == 1 {
+							role, part = "assistant", "output_text"
+						}
+						if msg.Get("type").String() != "message" || msg.Get("role").String() != role || msg.Get("content.0.type").String() != part || msg.Get(contentPath).String() == "" {
+							t.Errorf("invalid Codex input message at index %d", i)
+						}
+					}
+				}
 				if tc.warmup && len(input) == 1 {
-					prompt := input[0].Get("content").String()
+					prompt := input[0].Get(contentPath).String()
 					if !warmup.CompareAndSwap(nil, &prompt) {
 						t.Error("extra warmup")
 					}
@@ -201,7 +220,7 @@ func TestAccountFingerprintConcurrent(t *testing.T) {
 				}
 				if tc.warmup {
 					prefix := warmup.Load()
-					if prefix == nil || len(input) != 3 || input[0].Get("content").String() != *prefix || input[1].Get("content").String() != "warmup finished" {
+					if prefix == nil || len(input) != 3 || input[0].Get(contentPath).String() != *prefix || input[1].Get(contentPath).String() != "warmup finished" {
 						t.Error("sample did not reuse the completed warmup")
 					}
 				} else if len(input) != 1 {
@@ -227,7 +246,9 @@ func TestAccountFingerprintConcurrent(t *testing.T) {
 				}
 				return newJSONResponse(200, `{"output_text":"short reply"}`), nil
 			}}
-			err := svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", "fingerprint", AccountTestOptions{FingerprintWarmup: tc.warmup, FingerprintConcurrent: true})
+			err := svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", "fingerprint", AccountTestOptions{
+				FingerprintWarmup: tc.warmup, FingerprintConcurrent: true, UseCodex: tc.codex,
+			})
 			require.EqualValues(t, 3, started.Load())
 			if tc.fail {
 				require.ErrorContains(t, err, "429")

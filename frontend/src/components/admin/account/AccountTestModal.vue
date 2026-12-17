@@ -2,7 +2,7 @@
   <BaseDialog
     :show="show"
     :title="fingerprintOnly ? t('admin.accounts.openai.fingerprint.title') : t('admin.accounts.testAccountConnection')"
-    width="normal"
+    :width="isFingerprint ? 'wide' : 'normal'"
     @close="handleClose"
   >
     <div class="space-y-4">
@@ -80,16 +80,33 @@
           :options="openAITestModeOptions"
           :disabled="status === 'connecting'"
         />
+        <label
+          v-if="supportsCodex"
+          class="flex items-center justify-between gap-3 py-1 text-sm font-medium text-gray-700 dark:text-gray-200"
+        >
+          <span>
+            {{ t('admin.accounts.openai.useCodex') }}
+            <span class="mt-0.5 block text-xs font-normal text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.useCodexHint') }}
+            </span>
+          </span>
+          <Toggle
+            v-model="useCodex"
+            :aria-label="t('admin.accounts.openai.useCodex')"
+            :disabled="status === 'connecting'"
+            class="disabled:cursor-not-allowed disabled:opacity-60"
+          />
+        </label>
         <div v-if="isFingerprint" class="space-y-1.5 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
           <p v-if="!loadingModels && !selectedModelId" class="text-sm text-amber-700 dark:text-amber-300">
             {{ t('admin.accounts.openai.fingerprint.noModels') }}
           </p>
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
-            <input v-model="fingerprintWarmup" type="checkbox" :disabled="status === 'connecting'" />
+            <input v-model="fingerprintWarmup" name="fingerprint_warmup" type="checkbox" :disabled="status === 'connecting'" />
             {{ t('admin.accounts.openai.fingerprint.warmup') }}
           </label>
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
-            <input v-model="fingerprintConcurrent" type="checkbox" :disabled="status === 'connecting'" />
+            <input v-model="fingerprintConcurrent" name="fingerprint_concurrent" type="checkbox" :disabled="status === 'connecting'" />
             {{ t('admin.accounts.openai.fingerprint.concurrent') }}
           </label>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
@@ -102,6 +119,7 @@
       <div v-if="supportsPromptInput" class="space-y-1.5">
         <TextArea
           v-model="testPrompt"
+          id="account-test-prompt"
           :label="promptInputLabel"
           :placeholder="promptInputPlaceholder"
           :hint="promptInputHint"
@@ -192,22 +210,24 @@
       <div class="group relative">
         <div
           ref="terminalRef"
-          class="max-h-[240px] min-h-[120px] overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-gray-800 dark:bg-black"
+          :class="isFingerprint ? 'max-h-[52vh] space-y-2 rounded-xl bg-gray-50 p-3 text-sm dark:bg-dark-900' : 'max-h-[320px] min-h-[120px] rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-gray-800 dark:bg-black'"
+          class="overflow-y-auto"
         >
           <!-- Status Line -->
           <div v-if="status === 'idle'" class="flex items-center gap-2 text-gray-500">
             <Icon name="play" size="sm" :stroke-width="2" />
             <span>{{ t('admin.accounts.readyToTest') }}</span>
           </div>
-          <div v-else-if="status === 'connecting'" class="sticky top-0 flex items-center gap-2 bg-gray-900 text-yellow-400 dark:bg-black">
+          <div v-else-if="status === 'connecting'" class="sticky top-0 flex items-center gap-2"
+            :class="isFingerprint ? 'bg-gray-50 text-blue-700 dark:bg-dark-900 dark:text-blue-300' : 'bg-gray-900 text-yellow-400 dark:bg-black'">
             <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
             <span>{{ fingerprintProgress || t('admin.accounts.connectingToApi') }}</span>
           </div>
 
           <!-- Output Lines -->
-          <div v-for="(line, index) in outputLines" :key="index" :class="line.class">
-            {{ line.text }}
-          </div>
+          <template v-if="!isFingerprint">
+            <div v-for="(line, index) in outputLines" :key="index" :class="line.class">{{ line.text }}</div>
+          </template>
 
           <!-- Streaming Content -->
           <div v-if="streamingContent" class="text-green-400">
@@ -222,23 +242,20 @@
             <Icon name="check" size="sm" :stroke-width="2" />
             <span>{{ t('admin.accounts.testCompleted') }}</span>
           </div>
-          <div
-            v-else-if="status === 'error'"
-            class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-red-400"
-          >
-            <Icon name="x" size="sm" :stroke-width="2" />
-            <span>{{ errorMessage }}</span>
-          </div>
+          <DubiasReport
+            v-if="isFingerprint || status === 'error'"
+            :samples="samples" :ranking="ranking" :diagnostic="diagnostic" :error="errorMessage" :fingerprint="isFingerprint"
+          />
         </div>
 
         <!-- Copy Button -->
         <button
           v-if="outputLines.length > 0"
           @click="copyOutput"
-          class="absolute right-2 top-2 rounded-lg bg-gray-800/80 p-1.5 text-gray-400 opacity-0 transition-all hover:bg-gray-700 hover:text-white group-hover:opacity-100"
+          class="ml-auto mt-1 flex items-center gap-1 rounded-md px-2 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
           :title="t('admin.accounts.copyOutput')"
         >
-          <Icon name="link" size="sm" :stroke-width="2" />
+          <Icon name="link" size="sm" :stroke-width="2" />{{ t('admin.accounts.copyOutput') }}
         </button>
       </div>
 
@@ -388,11 +405,14 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
+import Toggle from '@/components/common/Toggle.vue'
 import { Icon } from '@/components/icons'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
+import DubiasReport from './DubiasReport.vue'
+import type { FingerprintSample, FingerprintResult, TestDiagnostic } from '@/api/admin/dubias'
 import { supportsDubias } from '@/utils/dubias'
 import type { Account, ClaudeModel } from '@/types'
 
@@ -434,6 +454,10 @@ const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
 const testMode = ref<'default' | 'compact' | 'fingerprint'>('default')
+const samples = ref<FingerprintSample[]>([])
+const ranking = ref<FingerprintResult>()
+const diagnostic = ref<TestDiagnostic>()
+const useCodex = ref(true)
 const fingerprintWarmup = ref(true)
 const fingerprintConcurrent = ref(true)
 let fingerprintCompleted = 0
@@ -526,16 +550,15 @@ const modelOptionsForMode = computed(() => {
   return []
 })
 
+const supportsCodex = computed(() =>
+  isOpenAIAccount.value && !!selectedModelId.value && !supportsOpenAIImageTest.value &&
+  testMode.value !== 'compact' && props.account?.extra?.synthetic_ui_test !== true
+)
+
 const supportsPromptInput = computed(() => {
-  if (!isGrokAccount.value) {
-    return supportsImageTest.value
-  }
-  return (
-    grokTestMode.value === 'image' ||
-    grokTestMode.value === 'video' ||
-    grokTestMode.value === 'search' ||
-    grokTestMode.value === 'tts'
-  )
+  if (!props.account || props.account.extra?.synthetic_ui_test === true) return false
+  if (isGrokAccount.value) return grokTestMode.value !== 'stt' && grokTestMode.value !== 'realtime'
+  return testMode.value === 'default'
 })
 
 const supportsImageUpload = computed(
@@ -639,7 +662,7 @@ const promptInputLabel = computed(() => {
   if (grokTestMode.value === 'tts') {
     return t('admin.accounts.grok.ttsTextLabel')
   }
-  return t('admin.accounts.imagePromptLabel')
+  return t('admin.accounts.textPromptLabel')
 })
 
 const promptInputPlaceholder = computed(() => {
@@ -655,7 +678,9 @@ const promptInputPlaceholder = computed(() => {
   if (grokTestMode.value === 'tts') {
     return t('admin.accounts.grok.ttsTextPlaceholder')
   }
-  return ''
+  return t('admin.accounts.textPromptPlaceholder', {
+    message: props.account?.platform === 'typesafe' ? 'Sub2API connection test' : 'hi'
+  })
 })
 
 const promptInputHint = computed(() => {
@@ -682,6 +707,7 @@ const promptInputHint = computed(() => {
 
 const testModeSummary = computed(() => {
   if (isFingerprint.value) return t('admin.accounts.openai.fingerprint.title')
+  if (testMode.value === 'compact') return t('admin.accounts.openai.testModeCompact')
   if (isGrokAccount.value) {
     switch (grokTestMode.value) {
       case 'video':
@@ -775,6 +801,7 @@ watch(
     if (newVal && props.account) {
       testPrompt.value = ''
       testMode.value = props.fingerprintOnly ? 'fingerprint' : 'default'
+      useCodex.value = true
       fingerprintWarmup.value = true
       fingerprintConcurrent.value = true
       grokTestMode.value = 'text'
@@ -793,7 +820,11 @@ watch(supportsOpenAIImageTest, (image) => {
   if (image && isFingerprint.value && !props.fingerprintOnly) testMode.value = 'default'
 })
 
-watch([testMode, selectedModelId, fingerprintWarmup, fingerprintConcurrent], () => {
+watch([testMode, supportsImageTest], () => {
+  if (!isGrokAccount.value) testPrompt.value = ''
+})
+
+watch([testMode, selectedModelId, useCodex, fingerprintWarmup, fingerprintConcurrent], () => {
   if (isOpenAIAccount.value && status.value !== 'connecting') resetState()
 })
 
@@ -843,6 +874,9 @@ const loadAvailableModels = async (isStale: () => boolean) => {
 
 const resetState = () => {
   status.value = 'idle'
+  samples.value = []
+  ranking.value = undefined
+  diagnostic.value = undefined
   fingerprintProgress.value = ''
   fingerprintCompleted = 0
   fingerprintFamilies.clear()
@@ -906,6 +940,7 @@ const startTest = async () => {
       model_id: string
       prompt: string
       mode?: string
+      use_codex?: boolean
       fingerprint_warmup?: boolean
       fingerprint_concurrent?: boolean
       image_data_url?: string
@@ -916,6 +951,7 @@ const startTest = async () => {
     }
     if (isOpenAIAccount.value) {
       requestBody.mode = testMode.value
+      if (supportsCodex.value && useCodex.value) requestBody.use_codex = true
       if (isFingerprint.value && fingerprintWarmup.value) requestBody.fingerprint_warmup = true
       if (isFingerprint.value && fingerprintConcurrent.value) requestBody.fingerprint_concurrent = true
     }
@@ -955,7 +991,9 @@ const startTest = async () => {
     })
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      const body = await response.json().catch(() => null)
+      const message = typeof body?.message === 'string' ? body.message.slice(0, 512) : response.statusText
+      throw new Error(['HTTP ' + response.status, message].filter(Boolean).join(' · '))
     }
 
     const reader = response.body?.getReader()
@@ -969,9 +1007,9 @@ const startTest = async () => {
     while (true) {
       const { done, value } = await reader.read()
       if (controller.signal.aborted) return
-      if (done) break
+      if (done && !buffer) break
 
-      buffer += decoder.decode(value, { stream: true })
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
@@ -989,6 +1027,7 @@ const startTest = async () => {
         }
       }
     }
+    if (status.value === 'connecting' && !isFingerprint.value) throw new Error(t('admin.accounts.dubias.interrupted'))
     if (isFingerprint.value && status.value === 'connecting') {
       throw new Error(t('admin.accounts.openai.fingerprint.interrupted'))
     }
@@ -1001,26 +1040,8 @@ const startTest = async () => {
     status.value = 'error'
     const msg = error instanceof Error ? error.message : t('common.unknownError')
     errorMessage.value = msg
-    addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
+    scrollToBottom()
   }
-}
-
-interface FingerprintSample {
-  sample: number
-  input_tokens: number | null
-  cached_tokens: number | null
-  candidate?: string
-  family?: string
-  parsed?: number
-  expected?: number
-}
-
-interface FingerprintResult {
-  decision: string
-  family: string
-  built_at: string
-  used_outputs: number
-  results: { display_name: string; probability: number | null }[]
 }
 
 const sampleLabel = (index: number) => index === 0
@@ -1034,6 +1055,7 @@ const updateFingerprintProgress = (index: number) => {
 }
 
 const showFingerprintSample = (data: FingerprintSample) => {
+  samples.value.push(data)
   const missing = t('admin.accounts.openai.fingerprint.missing')
   const usage = t('admin.accounts.openai.fingerprint.usage', {
     input: data.input_tokens ?? missing,
@@ -1051,6 +1073,7 @@ const showFingerprintSample = (data: FingerprintSample) => {
 }
 
 const showFingerprintResult = (data: FingerprintResult) => {
+  ranking.value = data
   if (data.decision !== 'scored' || !data.results.length) {
     addLine(data.decision === 'not_model'
       ? t('admin.accounts.openai.fingerprint.notModel')
@@ -1071,7 +1094,7 @@ const showFingerprintResult = (data: FingerprintResult) => {
 
 const handleEvent = (event: {
   type: string
-  data?: FingerprintSample | FingerprintResult
+  data?: FingerprintSample | FingerprintResult | TestDiagnostic
   text?: string
   model?: string
   success?: boolean
@@ -1116,11 +1139,11 @@ const handleEvent = (event: {
       break
 
     case 'fingerprint_progress':
-      if (event.data && 'sample' in event.data) updateFingerprintProgress(event.data.sample)
+      if (event.data && !('stage' in event.data) && 'sample' in event.data) updateFingerprintProgress(event.data.sample)
       break
 
     case 'fingerprint_sample':
-      if (event.data && 'sample' in event.data) showFingerprintSample(event.data)
+      if (event.data && !('stage' in event.data) && 'sample' in event.data) showFingerprintSample(event.data)
       break
 
     case 'fingerprint_result':
@@ -1194,7 +1217,9 @@ const handleEvent = (event: {
       break
 
     case 'error':
+      if (event.data && 'stage' in event.data) diagnostic.value = event.data
       status.value = 'error'
+      scrollToBottom()
       errorMessage.value = event.error || t('common.unknownError')
       if (streamingContent.value) {
         addLine(streamingContent.value, 'text-green-300')
@@ -1205,7 +1230,10 @@ const handleEvent = (event: {
 }
 
 const copyOutput = () => {
-  const text = outputLines.value.map((l) => l.text).join('\n')
+  const text = [
+    ...outputLines.value.map(l => l.text), errorMessage.value,
+    diagnostic.value && JSON.stringify(diagnostic.value, null, 2)
+  ].filter(Boolean).join('\n')
   copyToClipboard(text, t('admin.accounts.outputCopied'))
 }
 </script>

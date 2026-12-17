@@ -562,6 +562,57 @@ func TestAccountTestService_OpenAIAPIKeyResponsesUsesCodexProbeHeaders(t *testin
 	requireOpenAICodexProbeHeaders(t, req.Header)
 }
 
+func TestAccountTestService_OpenAITextPromptAndCodexFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, want string
+		codex, oauth       bool
+	}{
+		{name: "default", prompt: "  第一行\n第二行  ", want: "第一行\n第二行"},
+		{name: "blank", prompt: "  \n", want: "hi"},
+		{name: "codex on chat account", codex: true, prompt: "  hello  ", want: "hello"},
+		{name: "codex blank", codex: true, want: "hi"},
+		{name: "codex oauth", codex: true, oauth: true, prompt: "hello OAuth", want: "hello OAuth"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestContext()
+			account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example/v1", "model_mapping": map[string]any{"alias": "gpt-5.6"}},
+				Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: !tc.codex},
+			}
+			url, model := "https://relay.example/v1/responses", "gpt-5.6"
+			if tc.oauth {
+				account.Type = AccountTypeOAuth
+				account.Credentials["access_token"] = "test-key"
+				url, model = chatgptCodexAPIURL, "gpt-5.6-sol"
+			}
+			svc, upstream := newFingerprintTestService(account, adaptiveCNResponsesTestResponse())
+			require.NoError(t, svc.TestAccountConnection(c, account.ID, "alias", tc.prompt, AccountTestModeDefault, AccountTestOptions{UseCodex: tc.codex}))
+			require.Len(t, upstream.requests, 1)
+			req := upstream.requests[0]
+			require.Equal(t, url, req.URL.String())
+			require.Equal(t, "Bearer test-key", req.Header.Get("Authorization"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			payload := gjson.ParseBytes(body)
+			require.Equal(t, model, payload.Get("model").String())
+			require.True(t, payload.Get("stream").Bool())
+			require.Equal(t, "user", payload.Get("input.0.role").String())
+			require.Equal(t, "input_text", payload.Get("input.0.content.0.type").String())
+			require.Equal(t, tc.want, payload.Get("input.0.content.0.text").String())
+			require.Equal(t, !tc.codex, account.Extra[openai_compat.ExtraKeyResponsesSupported])
+			if tc.codex {
+				require.Equal(t, "text/event-stream", req.Header.Get("Accept"))
+				require.Equal(t, "message", payload.Get("input.0.type").String())
+				require.Equal(t, "false", payload.Get("store").Raw)
+				require.Equal(t, defaultCodexSynthInstructions(model), payload.Get("instructions").String())
+			} else {
+				require.False(t, payload.Get("input.0.type").Exists())
+				require.False(t, payload.Get("store").Exists())
+			}
+		})
+	}
+}
+
 func TestAccountTestService_OpenAIAPIKeyResponsesUnsupportedUsesChatCompletionsPath(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, recorder := newTestContext()

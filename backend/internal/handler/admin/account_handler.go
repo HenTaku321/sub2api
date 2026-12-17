@@ -1295,6 +1295,7 @@ type TestAccountRequest struct {
 	ModelID               string `json:"model_id"`
 	Prompt                string `json:"prompt"`
 	Mode                  string `json:"mode"`
+	UseCodex              bool   `json:"use_codex"`
 	FingerprintWarmup     bool   `json:"fingerprint_warmup"`
 	FingerprintConcurrent bool   `json:"fingerprint_concurrent"`
 	// Optional media for Grok (and future) real generation tests.
@@ -1331,6 +1332,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	opts := service.AccountTestOptions{
+		UseCodex:              req.UseCodex,
 		FingerprintWarmup:     req.FingerprintWarmup,
 		FingerprintConcurrent: req.FingerprintConcurrent,
 		ImageDataURL:          req.ImageDataURL,

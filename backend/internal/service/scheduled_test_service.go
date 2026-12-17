@@ -12,6 +12,7 @@ var scheduledTestCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom 
 
 // ScheduledTestService provides CRUD operations for scheduled test plans and results.
 type ScheduledTestService struct {
+	Dubias     *DubiasService
 	planRepo   ScheduledTestPlanRepository
 	resultRepo ScheduledTestResultRepository
 }

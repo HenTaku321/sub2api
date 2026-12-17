@@ -61,6 +61,10 @@ func (s *ScheduledTestRunnerService) Start() {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] not started (invalid schedule): %v", err)
 			return
 		}
+		if d := s.scheduledSvc.Dubias; d != nil {
+			_, _ = c.AddFunc("* * * * *", d.tick)
+			d.start()
+		}
 		s.cron = c
 		s.cron.Start()
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] started (tick=every minute)")
@@ -74,6 +78,9 @@ func (s *ScheduledTestRunnerService) Stop() {
 	}
 	s.stopOnce.Do(func() {
 		if s.cron != nil {
+			if d := s.scheduledSvc.Dubias; d != nil {
+				d.stop()
+			}
 			ctx := s.cron.Stop()
 			select {
 			case <-ctx.Done():

@@ -181,9 +181,10 @@ func TestAccountTestService_TestAccountConnection_GrokDefaultsEmptyModelTo45(t *
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/16/test", nil)
 
-	err := svc.TestAccountConnection(c, account.ID, "", "", AccountTestModeDefault)
+	err := svc.TestAccountConnection(c, account.ID, "", "  hello Grok  ", AccountTestModeGrokText)
 
 	require.NoError(t, err)
+	require.Equal(t, "hello Grok", gjson.GetBytes(upstream.lastBody, "input").String())
 	require.Equal(t, grokDefaultResponsesModel, gjson.GetBytes(upstream.lastBody, "model").String())
 	require.Contains(t, recorder.Body.String(), `"model":"grok-4.5"`)
 }
