@@ -1,0 +1,352 @@
+<template>
+  <AppLayout>
+    <TablePageLayout>
+      <template #actions>
+        <section class="card grid gap-4 p-4 text-sm text-gray-700 dark:text-gray-200 md:grid-cols-[1fr_1fr_auto] md:items-center">
+          <template v-if="info && bank">
+            <div class="space-y-1">
+              <p class="font-semibold">{{ t(ns + 'bank') }} · {{ date(bank.built_at) }}
+                <span class="ml-1 rounded-full bg-cyan-500/10 px-2 py-0.5 text-xs text-cyan-700 dark:text-cyan-300">{{ t(ns + bank.source) }}</span>
+              </p>
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(ns + 'embedded') }} {{ date(bank.embedded_at) }} · {{ t(ns + 'models', { count: bank.model_count }) }}</p>
+            </div>
+            <div class="space-y-1 text-xs">
+              <p v-if="statusError" role="alert" class="text-rose-600 dark:text-rose-400">{{ statusError }}</p>
+              <p v-else :class="bank.error ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'">
+                {{ bank.checking ? t(ns + 'checking') : bank.error ? t(ns + 'updateFailed') + ' · ' + bank.error : bank.checked_at ? t(ns + 'current') : '—' }}
+              </p>
+              <p>{{ t(ns + 'checked') }} {{ time(bank.checked_at) }}</p>
+              <p v-if="bank.next_check_at">{{ t(ns + 'nextCheck') }} {{ time(bank.next_check_at) }}</p>
+              <p v-if="bank.cache_warning" class="text-amber-600">{{ t(ns + 'cacheWarning') }}</p>
+            </div>
+            <div class="space-y-1">
+              <button class="btn btn-secondary btn-sm" :disabled="checking || (bank.checking && !statusError)" @click="loadStatus(true)">{{ t(ns + 'check') }}</button>
+              <p class="text-xs">Codex {{ info.codex_version }} · {{ t(ns + info.codex_source) }}</p>
+            </div>
+          </template>
+          <span v-else>{{ statusError || t('common.loading') }}</span>
+        </section>
+      </template>
+      <template #filters>
+        <div class="mb-3 flex flex-wrap items-center gap-2">
+          <button v-for="tab in ['plans', 'accounts']" :key="tab" class="btn btn-sm" :class="view === tab ? 'btn-primary' : 'btn-secondary'" @click="switchView(tab)">{{ t(ns + tab) }}</button>
+          <button v-if="view === 'plans'" class="btn btn-primary btn-sm ml-auto" @click="switchView('accounts')">+ {{ t(ns + 'create') }}</button>
+          <button v-else class="btn btn-primary btn-sm ml-auto" :disabled="!picked.length" @click="openEditor()">{{ t(ns + 'create') }} ({{ picked.length }})</button>
+        </div>
+        <div v-if="view === 'plans'" class="flex items-center justify-between gap-2">
+          <SearchInput v-model="plans.params.search" class="min-w-0 sm:max-w-sm" :placeholder="t(ns + 'search')" @search="plans.reload" />
+          <button class="btn btn-secondary shrink-0 whitespace-nowrap" @click="refresh"><Icon name="refresh" size="sm" />{{ t('common.refresh') }}</button>
+        </div>
+        <div v-else class="flex flex-wrap items-center justify-between gap-3">
+          <div class="w-full sm:w-80">
+            <SearchInput v-model="params.search" :placeholder="t('admin.accounts.searchAccounts')" @search="reload" />
+          </div>
+          <button class="btn btn-secondary btn-sm" @click="selectPage">{{ t(ns + 'selectPage') }}</button>
+          <button v-if="picked.length" class="btn btn-secondary btn-sm" @click="picked = []">{{ t(ns + 'clear') }}</button>
+          <button type="button" class="btn btn-secondary" :disabled="loading" @click="load()">
+            <Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />
+            {{ t('common.refresh') }}
+          </button>
+        </div>
+      </template>
+      <template #table>
+        <DataTable v-if="view === 'plans'" :columns="planColumns" :data="planRows" :loading="planLoading && !planRows.length">
+          <template #cell-target="{ row }">
+            <div class="font-semibold">{{ row.account_name }} <small class="font-normal text-gray-500">#{{ row.account_id }}</small></div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ row.model_id }}</p>
+          </template>
+          <template #cell-schedule="{ row }">
+            <code class="text-xs">{{ row.cron_expression }}</code>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ row.enabled ? time(row.next_run_at) : t(ns + 'paused') }}</p>
+          </template>
+          <template #cell-prediction="{ row }">
+            <strong class="text-cyan-700 dark:text-cyan-300">{{ row.last_scored?.display_name || '—' }}</strong>
+            <span v-if="row.latest?.ranking?.results?.[0]?.probability != null" class="ml-2 text-xs tabular-nums">{{ (row.latest.ranking.results[0].probability * 100).toFixed(2) }}%</span>
+            <small v-if="row.last_scored && row.latest?.status !== 'scored'" class="block">{{ t(ns + 'lastValid') }}</small>
+          </template>
+          <template #cell-status="{ row }">
+            <span class="font-medium" :class="row.running || row.queued ? 'text-blue-700 dark:text-blue-300' : tone(row.latest)">{{ row.running ? t(ns + 'running') : row.queued ? t(ns + 'queued') : summary(row.latest) }}</span>
+            <small v-if="row.latest?.bank_changed" class="block text-amber-600">{{ t(ns + 'bankChanged') }}</small>
+            <small class="block text-gray-500 dark:text-gray-400">{{ time(row.latest?.started_at) }}</small>
+          </template>
+          <template #cell-actions="{ row }">
+            <div class="flex flex-wrap items-center gap-2 text-xs lg:flex-nowrap">
+              <button class="btn btn-primary btn-sm" :disabled="busy(row)" @click="mutate(() => dubiasAPI.run(row.id))">{{ t(ns + 'run') }}</button>
+              <button class="btn btn-secondary btn-sm" @click="history(row)">{{ t(ns + 'history') }}</button>
+              <button class="action" :disabled="busy(row)" @click="openEditor(row)">{{ t('common.edit') }}</button>
+              <button class="action" :disabled="busy(row)" @click="togglePlan(row)">{{ t(ns + (row.enabled ? 'pause' : 'resume')) }}</button>
+              <button class="action text-rose-600 dark:text-rose-400" :disabled="busy(row)" @click="removing = row">{{ t('common.delete') }}</button>
+            </div>
+          </template>
+          <template #empty>
+            <p v-if="planError" role="alert" class="py-10 text-center text-rose-600 dark:text-rose-400">{{ planError }}</p>
+            <p v-else class="py-10 text-center text-gray-500">{{ plans.params.search ? t('empty.noData') : t(ns + 'empty') }}</p>
+          </template>
+        </DataTable>
+        <DataTable v-else :columns="columns" :data="accounts" :loading="loading">
+          <template #cell-name="{ row }">
+            <input type="checkbox" class="mr-3" :aria-label="row.name" :checked="picked.some(a => a.id === row.id)" :disabled="!supportsDubias(row)" @change="pick(row)" />
+            <span class="font-medium text-gray-900 dark:text-white">{{ row.name }}</span>
+            <span class="ml-2 text-xs text-gray-500">#{{ row.id }}</span>
+          </template>
+          <template #cell-platform="{ row }">
+            <PlatformTypeBadge :platform="row.platform" :type="row.type" />
+          </template>
+          <template #cell-status="{ row }">
+            {{ t('admin.accounts.status.' + row.status) }}
+          </template>
+          <template #cell-actions="{ row }">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="!supportsDubias(row)"
+              @click="selected = row"
+            >
+              <Icon name="beaker" size="sm" />
+              {{ t('admin.accounts.openai.fingerprint.configure') }}
+            </button>
+          </template>
+          <template #empty>
+            <p class="py-8 text-center text-gray-500 dark:text-gray-400">
+              {{ failed ? t('admin.accounts.failedToLoad') : t('empty.noData') }}
+            </p>
+          </template>
+        </DataTable>
+      </template>
+      <template #pagination>
+        <Pagination v-if="view === 'plans' && plans.pagination.total" :total="plans.pagination.total" :page="plans.pagination.page" :page-size="plans.pagination.page_size" @update:page="plans.handlePageChange" @update:page-size="plans.handlePageSizeChange" />
+        <Pagination
+          v-if="view === 'accounts' && pagination.total > 0"
+          :total="pagination.total"
+          :page="pagination.page"
+          :page-size="pagination.page_size"
+          @update:page="handlePageChange"
+          @update:page-size="handlePageSizeChange"
+        />
+      </template>
+    </TablePageLayout>
+    <DubiasPlanDialog v-if="editing" :accounts="picked" :plan="edited" :timezone="info?.timezone" @saved="saved" @close="editing = false" />
+    <ConfirmDialog :show="!!removing" danger :title="t('common.delete')" :message="t(ns + 'remove', { name: removing?.account_name, model: removing?.model_id })" @cancel="removing = undefined" @confirm="removePlan" />
+    <BaseDialog :show="!!opened" width="wide" :title="t(ns + 'history') + ' · ' + (opened?.account_name || '') + ' / ' + (opened?.model_id || '')" @close="closeHistory">
+      <p v-if="historyLoading">{{ t('common.loading') }}</p>
+      <p v-else-if="historyError" role="alert" class="text-rose-600 dark:text-rose-400">{{ historyError }}</p>
+      <p v-else-if="!runs.length">{{ t('empty.noData') }}</p>
+      <details v-for="(run, i) in runs" :key="run.started_at" :open="i === 0" class="mb-3 rounded-xl border border-gray-200 p-3 text-sm dark:border-dark-600">
+        <summary class="cursor-pointer" :class="tone(run)">{{ time(run.started_at) }} · {{ summary(run) }} · {{ run.elapsed_ms }} ms</summary>
+        <div class="mt-3 space-y-2">
+          <p v-if="run.previous && (run.bank_changed || run.family_changed || run.model_changed)" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'previous') }} {{ run.previous.display_name }} · {{ run.previous.family }} · {{ date(run.previous.built_at) }} {{ run.bank_changed ? t(ns + 'bankChanged') : '' }}</p>
+          <DubiasReport :samples="run.samples" :ranking="run.ranking" :error="run.error" :diagnostic="run.diagnostic" fingerprint />
+        </div>
+      </details>
+      <div v-if="opened && historyPages > 1" class="flex items-center justify-center gap-4">
+        <button class="btn btn-secondary" :disabled="historyPage <= 1" @click="history(opened, historyPage - 1)">←</button>
+        {{ historyPage }} / {{ historyPages }}
+        <button class="btn btn-secondary" :disabled="historyPage >= historyPages" @click="history(opened, historyPage + 1)">→</button>
+      </div>
+    </BaseDialog>
+    <AccountTestModal :show="!!selected" :account="selected" fingerprint-only @close="selected = null" />
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { adminAPI } from '@/api/admin'
+import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import Icon from '@/components/icons/Icon.vue'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import TablePageLayout from '@/components/layout/TablePageLayout.vue'
+import { useTableLoader } from '@/composables/useTableLoader'
+import type { AccountListItem } from '@/types'
+import { dubiasAPI, type DubiasPlan, type DubiasStatus, type DubiasRun } from '@/api/admin/dubias'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { useAppStore } from '@/stores/app'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import DubiasPlanDialog from '@/components/admin/account/DubiasPlanDialog.vue'
+import DubiasReport from '@/components/admin/account/DubiasReport.vue'
+import { dubiasOptions, supportsDubias } from '@/utils/dubias'
+
+const { t } = useI18n()
+const selected = ref<AccountListItem | null>(null)
+const failed = ref(false)
+const columns = computed(() => [
+  { key: 'name', label: t('admin.accounts.columns.name') },
+  { key: 'platform', label: t('admin.accounts.columns.platformType') },
+  { key: 'status', label: t('admin.accounts.columns.status') },
+  { key: 'actions', label: t('admin.accounts.columns.actions') }
+])
+
+const { items: accounts, params, pagination, loading, load, reload, handlePageChange, handlePageSizeChange } = useTableLoader({
+  initialParams: { search: '' },
+  fetchFn: async (page, size, filters, options) => {
+    failed.value = false
+    try {
+      return await adminAPI.accounts.list(page, size, {
+        platform: 'openai', lite: '1', include_scheduler_score: '0', search: filters.search.trim(),
+        sort_by: 'name', sort_order: 'asc'
+      }, options)
+    } catch (error) {
+      if (options?.signal?.aborted) throw error
+      failed.value = true
+      return { items: [], total: 0, page, page_size: size, pages: 0 }
+    }
+  }
+})
+
+const ns = 'admin.accounts.dubias.'
+const app = useAppStore()
+const info = ref<DubiasStatus>()
+const bank = computed(() => info.value?.references)
+const view = ref('plans')
+const picked = ref<AccountListItem[]>([])
+const editing = ref(false)
+const edited = ref<DubiasPlan>()
+const removing = ref<DubiasPlan>()
+const saving = ref(false)
+const checking = ref(false)
+const statusError = ref('')
+const planError = ref('')
+const historyError = ref('')
+const opened = ref<DubiasPlan>()
+const runs = ref<DubiasRun[]>([])
+const historyPage = ref(1)
+const historyPages = ref(1)
+const historyLoading = ref(false)
+let historyRequest = 0
+const planColumns = computed(() => ['target', 'schedule', 'prediction', 'status', 'actions'].map(key => ({
+  key, label: key === 'status' || key === 'actions' ? t('common.' + key) : t(ns + key)
+})))
+const plans = useTableLoader<DubiasPlan, { search: string }>({
+  initialParams: { search: '' },
+  fetchFn: async (page, size, params, opts) => {
+    try {
+      const result = await dubiasAPI.list(page, size, params.search.trim(), opts)
+      planError.value = ''
+      return result
+    } catch (e) {
+      if (opts?.signal?.aborted) throw e
+      planError.value = extractApiErrorMessage(e, t('common.error'))
+      return { items: [], total: 0, page, page_size: size, pages: 0 }
+    }
+  }
+})
+const { items: planRows, loading: planLoading } = plans
+const date = (value?: string) => value?.slice(0, 10) || '—'
+const time = (value?: string) => value ? new Date(value).toLocaleString() : '—'
+const busy = (p: DubiasPlan) => saving.value || p.running || p.queued
+const tone = (r?: DubiasRun) => {
+  if (!r) return 'text-gray-500'
+  if (r.status === 'failed') return 'text-rose-600 dark:text-rose-400'
+  if (r.model_changed || r.family_changed || r.status !== 'scored') return 'text-amber-700 dark:text-amber-300'
+  return 'text-emerald-700 dark:text-emerald-400'
+}
+function summary(r?: DubiasRun) {
+  if (!r) return t(ns + 'pending')
+  if (r.status === 'failed') return r.diagnostic?.http_status && r.diagnostic.http_status >= 300 ? 'HTTP ' + r.diagnostic.http_status : t(ns + 'failed')
+  const changes = []
+  if (r.model_changed) changes.push(t(ns + 'modelChanged'))
+  if (r.family_changed) changes.push(t(ns + 'familyChanged'))
+  if (changes.length) return changes.join(' · ')
+  return t(ns + (r.status === 'scored' ? 'scored' : 'insufficient'))
+}
+function showError(e: unknown) { app.showError(extractApiErrorMessage(e, t('common.error'))) }
+function pick(row: AccountListItem) {
+  const index = picked.value.findIndex(a => a.id === row.id)
+  if (index >= 0) picked.value.splice(index, 1)
+  else if (picked.value.length < 100) picked.value.push(row)
+  else app.showError(t(ns + 'limit'))
+}
+function selectPage() {
+  const ids = new Set(picked.value.map(a => a.id))
+  for (const a of accounts.value) {
+    if (!ids.has(a.id) && supportsDubias(a)) {
+      if (picked.value.length >= 100) { app.showError(t(ns + 'limit')); break }
+      picked.value.push(a)
+    }
+  }
+}
+function switchView(next: string) {
+  view.value = next
+  if (next === 'plans') void plans.load()
+  else void load()
+}
+function openEditor(plan?: DubiasPlan) { edited.value = plan; editing.value = true }
+function saved() {
+  editing.value = false
+  if (!edited.value) { picked.value = []; plans.params.search = ''; plans.pagination.page = 1 }
+  switchView('plans')
+}
+async function mutate(action: () => Promise<unknown>) {
+  if (saving.value) return
+  saving.value = true
+  try { await action(); await plans.load() } catch (e) { showError(e) } finally { saving.value = false }
+}
+function togglePlan(p: DubiasPlan) {
+  void mutate(() => dubiasAPI.update(p.id, { ...dubiasOptions(p), enabled: !p.enabled }))
+}
+function removePlan() {
+  const id = removing.value?.id
+  removing.value = undefined
+  if (id) void mutate(async () => {
+    await dubiasAPI.delete(id)
+    if (planRows.value.length === 1 && plans.pagination.page > 1) plans.pagination.page--
+  })
+}
+function closeHistory() {
+  historyRequest++
+  opened.value = undefined
+  runs.value = []
+}
+async function history(p: DubiasPlan, page = 1) {
+  const req = ++historyRequest
+  opened.value = p
+  historyLoading.value = true
+  historyError.value = ''
+  runs.value = []
+  historyPages.value = 1
+  try {
+    const res = await dubiasAPI.history(p.id, page)
+    if (req !== historyRequest) return
+    historyPages.value = res.pages
+    historyPage.value = page
+    runs.value = res.items
+  } catch (e) {
+    if (req === historyRequest) historyError.value = extractApiErrorMessage(e, t('common.error'))
+  } finally {
+    if (req === historyRequest) historyLoading.value = false
+  }
+}
+async function loadStatus(force = false) {
+  if (checking.value) return
+  checking.value = true
+  try {
+    info.value = force ? await dubiasAPI.refresh() : await dubiasAPI.status()
+    statusError.value = ''
+  } catch (e) {
+    statusError.value = extractApiErrorMessage(e, t('common.error'))
+    if (force) showError(e)
+  } finally { checking.value = false }
+}
+function refresh() { void loadStatus(); void plans.load() }
+let timer: ReturnType<typeof setInterval>
+onMounted(() => {
+  refresh()
+  let ticks = 0
+  timer = setInterval(() => {
+    if (document.hidden) return
+    ticks++
+    if (bank.value?.checking || ticks % 20 === 0) void loadStatus()
+    if (!editing.value && !opened.value && !removing.value && view.value === 'plans' && !planLoading.value && (planRows.value.some(p => p.queued || p.running) || ticks % 20 === 0)) void plans.load()
+  }, 3000)
+})
+onBeforeUnmount(() => { clearInterval(timer); historyRequest++ })
+</script>
+
+<style scoped>
+.action { @apply rounded px-1 py-2 hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-dark-700; }
+</style>

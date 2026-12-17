@@ -40,6 +40,38 @@ type RPMCacheImpl struct {
 	rdb *redis.Client
 }
 
+var _ service.RPMReservationCache = (*RPMCacheImpl)(nil)
+
+// 正常转发成功后才记 RPM，给本分钟已占槽的业务请求留出额度。
+// 预占 RPM 的请求单独标记，防止同批采样互相重复计数。两个脚本各访问单个键。
+var pendingRPMScript = redis.NewScript(`
+	local minute = math.floor(tonumber(redis.call('TIME')[1]) / 60)
+	local pending = 0
+	local suffix = ARGV[1]
+	for _, id in ipairs(redis.call('ZRANGEBYSCORE', KEYS[1], minute * 60, '+inf')) do
+		if string.sub(id, -string.len(suffix)) ~= suffix then pending = pending + 1 end
+	end
+	return {minute, pending}
+`)
+
+// 与正常转发共用分钟键。若取键与执行脚本之间跨过分钟边界，立即重试新窗口。
+var reserveRPMScript = redis.NewScript(`
+	redis.replicate_commands()
+	local now = redis.call('TIME')
+	local sec = tonumber(now[1])
+	if math.floor(sec / 60) ~= tonumber(ARGV[1]) then return 1 end
+	local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+	local limit = tonumber(ARGV[2])
+	local reset = (60 - sec % 60) * 1000 - math.floor(tonumber(now[2]) / 1000)
+	if used >= limit then return reset end
+	if used + tonumber(ARGV[4]) >= limit then
+		return math.min(reset, 1000)
+	end
+	redis.call('INCR', KEYS[1])
+	redis.call('EXPIRE', KEYS[1], ARGV[3])
+	return 0
+`)
+
 // NewRPMCache 创建 RPM 计数器缓存
 func NewRPMCache(rdb *redis.Client) service.RPMCache {
 	return &RPMCacheImpl{rdb: rdb}
@@ -65,6 +97,23 @@ func (c *RPMCacheImpl) currentMinuteSuffix(ctx context.Context) (string, error) 
 	}
 	minuteTS := serverTime.Unix() / 60
 	return strconv.FormatInt(minuteTS, 10), nil
+}
+
+// TryReserveRPM 仅在基础配额内计数，返回由 Redis 时钟确定的重试间隔。
+func (c *RPMCacheImpl) TryReserveRPM(ctx context.Context, accountID int64, limit int) (time.Duration, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	minute, pending, err := runScriptInt64Pair(ctx, c.rdb, pendingRPMScript, []string{accountSlotKey(accountID)}, service.ReservedRPMSlotSuffix)
+	if err != nil {
+		return 0, fmt.Errorf("rpm reserve: %w", err)
+	}
+	key := fmt.Sprintf("%s%d:%d", rpmKeyPrefix, accountID, minute)
+	ms, err := reserveRPMScript.Run(ctx, c.rdb, []string{key}, minute, limit, int(rpmKeyTTL/time.Second), pending).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("rpm reserve: %w", err)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
 }
 
 // IncrementRPM 原子递增并返回当前分钟的计数

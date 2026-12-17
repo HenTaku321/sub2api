@@ -23,6 +23,8 @@ var references store
 type store struct {
 	mu       sync.Mutex
 	detector *lmfpd.Detector
+	status   UpdateStatus
+	check    chan struct{}
 }
 
 // Load pins a read-only detector for one complete test. It never waits for HTTP.

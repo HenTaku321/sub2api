@@ -62,5 +62,5 @@ func (u updater) restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return u.install(ctx, file, bank, compressed)
+	return u.install(ctx, file, bank, compressed, "cache")
 }

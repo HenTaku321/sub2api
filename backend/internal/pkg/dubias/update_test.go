@@ -78,6 +78,10 @@ func TestRefreshAndRestore(t *testing.T) {
 	pinned, err := u.store.load(ctx)
 	require.NoError(t, err)
 	before := pinned.BuiltAt()
+	initial := u.store.snapshot()
+	require.Equal(t, "embedded", initial.Source)
+	require.Equal(t, initial.EmbeddedAt, initial.BuiltAt)
+	require.Positive(t, initial.ModelCount)
 	finished := make(chan error, 1)
 	go func() { finished <- u.refresh(ctx) }()
 	for {
@@ -96,6 +100,11 @@ func TestRefreshAndRestore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, pinned.BuiltAt())
 	require.Equal(t, builtAt, current.BuiltAt())
+	online := u.store.snapshot()
+	require.Equal(t, "online", online.Source)
+	require.True(t, online.BuiltAt.After(initial.BuiltAt))
+	require.Equal(t, initial.EmbeddedAt, online.EmbeddedAt)
+	require.Equal(t, initial.ModelCount, online.ModelCount)
 	require.EqualValues(t, 1, failures.Load())
 	require.NoError(t, u.refresh(ctx))
 	require.EqualValues(t, 2, chunks.Load(), "equal builds should not download chunks again")
@@ -105,6 +114,10 @@ func TestRefreshAndRestore(t *testing.T) {
 	d, err := restarted.store.load(ctx)
 	require.NoError(t, err)
 	require.Equal(t, builtAt, d.BuiltAt())
+	restored := restarted.store.snapshot()
+	require.Equal(t, "cache", restored.Source)
+	require.Equal(t, online.BuiltAt, restored.BuiltAt)
+	require.Equal(t, online.ModelCount, restored.ModelCount)
 	require.NoError(t, os.Truncate(u.cachePath, int64(len(bank)+10)))
 	restarted.store = &store{}
 	require.Error(t, restarted.restore(ctx))
@@ -200,6 +213,56 @@ func TestBackgroundRefreshAndStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("pending request was not cancelled")
 	}
+	require.EqualValues(t, 2, checks.Load())
+}
+
+func TestManualCheckCoalescesAndRestoresDailyInterval(t *testing.T) {
+	var checks atomic.Int32
+	entered, resume := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch checks.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			close(entered)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-resume:
+			}
+			_, _ = w.Write([]byte(`{"schema":"lmfpd-data-v1","detector_schema":"shared-detector-v2","built_at":"2001-01-01T00:00:00Z"}`))
+		default:
+			t.Error("duplicate refresh")
+		}
+	}))
+	defer server.Close()
+	u := updater{store: &store{}, cachePath: filepath.Join(t.TempDir(), "references.bin"), sources: []string{server.URL + "/"}}
+	require.False(t, u.store.trigger())
+	stop := u.start(24 * time.Hour)
+	defer stop()
+	finished := func() bool { return !u.store.snapshot().Checking }
+	require.Eventually(t, finished, 5*time.Second, time.Millisecond)
+	failed := u.store.snapshot()
+	require.Equal(t, "HTTP 503", failed.Error)
+	require.Equal(t, time.Hour, failed.NextCheckAt.Sub(failed.CheckedAt))
+	require.True(t, u.store.trigger())
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manual check was not started")
+	}
+	for range 12 {
+		require.True(t, u.store.trigger())
+	}
+	require.True(t, u.store.snapshot().Checking)
+	close(resume)
+	require.Eventually(t, finished, 5*time.Second, time.Millisecond)
+	checked := u.store.snapshot()
+	require.Empty(t, checked.Error)
+	require.Equal(t, 24*time.Hour, checked.NextCheckAt.Sub(checked.CheckedAt))
+	require.Equal(t, failed.BuiltAt, checked.BuiltAt)
+	stop()
+	require.False(t, u.store.trigger())
 	require.EqualValues(t, 2, checks.Load())
 }
 

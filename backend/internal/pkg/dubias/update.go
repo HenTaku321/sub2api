@@ -29,6 +29,7 @@ const (
 var chunkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}\.zst$`)
 
 type manifest struct {
+	Models         []json.RawMessage       `json:"models"`
 	Schema         string                  `json:"schema"`
 	DetectorSchema string                  `json:"detector_schema"`
 	BuiltAt        time.Time               `json:"built_at"`
@@ -61,21 +62,53 @@ func StartAutoUpdate(dataDir string) func() {
 func (u updater) start(interval time.Duration) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	check := make(chan struct{}, 1)
+	u.store.mu.Lock()
+	u.store.check = check
+	u.store.status.Checking = true
+	u.store.mu.Unlock()
 	go func() {
 		defer close(done)
+		defer func() {
+			u.store.mu.Lock()
+			u.store.check = nil
+			u.store.status.Checking = false
+			u.store.mu.Unlock()
+		}()
 		if err := u.restore(ctx); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("[Dubias] ignoring reference cache: %v", err)
 		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
 		for ctx.Err() == nil {
-			if err := u.refresh(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("[Dubias] keeping current references: %v", err)
+			u.store.mu.Lock()
+			u.store.status.Checking = true
+			// A manual request arriving at the timer boundary belongs to this
+			// check too. Drain it while holding the same lock as trigger().
+			select {
+			case <-check:
+			default:
 			}
+			u.store.mu.Unlock()
+			err := u.refresh(ctx)
+			delay := interval
+			if err != nil && ctx.Err() == nil {
+				log.Printf("[Dubias] keeping current references: %v", err)
+				delay = min(time.Hour, interval)
+			}
+			u.store.mu.Lock()
+			st := &u.store.status
+			st.CheckedAt = time.Now()
+			st.NextCheckAt = st.CheckedAt.Add(delay)
+			st.Checking = false
+			st.Error = ""
+			if err != nil {
+				st.Error = publicUpdateError(err)
+			}
+			u.store.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-check:
+			case <-time.After(delay):
 			}
 		}
 	}()
@@ -118,10 +151,13 @@ func (u updater) refreshFrom(ctx context.Context, source string) error {
 			return err
 		}
 	}
-	if err := u.install(ctx, file, bank.Bytes(), compressed.Bytes()); err != nil {
+	if err := u.install(ctx, file, bank.Bytes(), compressed.Bytes(), "online"); err != nil {
 		return err
 	}
 	if err := writeCache(u.cachePath, bank.Bytes(), compressed.Bytes()); err != nil {
+		u.store.mu.Lock()
+		u.store.status.CacheWarning = true
+		u.store.mu.Unlock()
 		log.Printf("[Dubias] updated in memory but could not save reference cache: %v", err)
 	}
 	return nil
@@ -187,7 +223,7 @@ func (u updater) newerFile(bank []byte) (*detectorFile, error) {
 	return &file, nil
 }
 
-func (u updater) install(ctx context.Context, file *detectorFile, bank, compressed []byte) error {
+func (u updater) install(ctx context.Context, file *detectorFile, bank, compressed []byte, source string) error {
 	if len(compressed) != file.Bytes {
 		return errors.New("Dubias detector size mismatch")
 	}
@@ -213,8 +249,15 @@ func (u updater) install(ctx context.Context, file *detectorFile, bank, compress
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var meta manifest
+	if err := json.Unmarshal(bank, &meta); err != nil {
+		return err
+	}
 	u.store.mu.Lock()
 	u.store.detector = d
+	u.store.status.Source = source
+	u.store.status.ModelCount = len(meta.Models)
+	u.store.status.CacheWarning = false
 	u.store.mu.Unlock()
 	log.Printf("[Dubias] activated reference build %s", d.BuiltAt())
 	return nil
