@@ -385,8 +385,8 @@ func TestOpsErrorLoggerMiddleware_RecoveredTelemetryFiltersSkipMonitoringAttempt
 	router.Use(OpsErrorLoggerMiddleware(ops))
 	router.POST("/v1/responses", func(c *gin.Context) {
 		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{
-			{UpstreamStatusCode: http.StatusTooManyRequests, Message: "visible retry"},
-			{UpstreamStatusCode: http.StatusBadGateway, Message: "hidden retry", SkipMonitoring: true},
+			{UpstreamStatusCode: http.StatusTooManyRequests, Message: "visible retry", Decision: &service.OpsRetryDecision{Action: "switch", NextAccountID: 234}},
+			{AccountID: 234, UpstreamStatusCode: http.StatusBadGateway, Message: "hidden retry", SkipMonitoring: true},
 		})
 		c.JSON(http.StatusOK, gin.H{"status": "completed"})
 	})
@@ -402,6 +402,8 @@ func TestOpsErrorLoggerMiddleware_RecoveredTelemetryFiltersSkipMonitoringAttempt
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	require.Equal(t, "visible retry", events[0].Message)
+	require.NotNil(t, events[0].Decision)
+	require.Zero(t, events[0].Decision.NextAccountID)
 }
 
 func TestOpsErrorLoggerMiddleware_RecoveredTelemetrySkipsAllHiddenAttempts(t *testing.T) {

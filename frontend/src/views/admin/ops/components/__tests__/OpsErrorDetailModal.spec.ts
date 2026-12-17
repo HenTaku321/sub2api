@@ -41,7 +41,7 @@ describe('OpsErrorDetailModal', () => {
 
   it('shows ordered retry decisions, actual accounts and the final outcome without inferring legacy actions', async () => {
     mocks.getRequestErrorDetail.mockResolvedValue({
-      id: 3, status_code: 429, phase: 'upstream', outcome: 'recovered',
+      id: 3, status_code: 429, recorded_status_code: 200, upstream_status_code: 429, phase: 'upstream', outcome: 'recovered',
       upstream_errors: JSON.stringify([
         { account_id: 1, message: 'old event', kind: 'failover', dropped_earlier_attempts: 2 },
         { account_id: 2, message: 'retry me', decision: { action: 'retry', retry_count: 1, retry_limit: 3, delay_ms: 10000, next_account_id: 2 } },
@@ -54,7 +54,10 @@ describe('OpsErrorDetailModal', () => {
     })
     await flushPromises()
     const timeline = wrapper.get('[data-testid="retry-timeline"]')
-    expect(timeline.text()).toContain('admin.ops.errorLog.recovered')
+    const outcome = wrapper.get('[data-testid="request-outcome"]').text()
+    expect(outcome).toContain('admin.ops.errorLog.recovered')
+    expect(outcome).toContain('200')
+    expect(outcome).not.toContain('429')
     expect(timeline.text()).toContain('admin.ops.errorDetail.dropped')
     const rows = timeline.findAll('li')
     expect(rows).toHaveLength(3)
@@ -101,6 +104,7 @@ describe('OpsErrorDetailModal', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('provider rate limit exhausted')
+    expect(wrapper.get('[data-testid="request-outcome"]').text()).toContain('admin.ops.errorLog.unknownOutcome')
     expect(wrapper.text()).toContain('admin.ops.errorDetail.upstreamStatus')
     expect(wrapper.text()).toContain('429')
     expect(wrapper.findAll('pre')).toHaveLength(2)

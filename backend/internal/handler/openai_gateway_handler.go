@@ -3299,7 +3299,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		limit := sameAccountRetryLogLimit(failoverErr, effectiveSameAccountRetryLimit(failoverErr, account))
 		fields := retryLogFields(account, failoverErr, sameAccountRetryCount[account.ID], limit, retryDelay, sameAccountRetryBudgetRemaining(failoverErr))
-		reqLog.Warn("openai.websocket.same_account_retry", append(fields, zap.String("upstream_summary", service.OpsRetrySummary(account, failoverErr.ClientMessage)))...)
+		reqLog.Warn("openai.websocket.same_account_retry", append(fields, zap.String("upstream_summary", service.OpsRetrySummary(account, failoverErr, "")))...)
 		select {
 		case <-ctx.Done():
 			return false
@@ -3341,7 +3341,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			zap.Int("switch_count", switchCount),
 			zap.Int("max_switches", maxAccountSwitches),
 		}, failoverErr)
-		reqLog.Warn("openai.websocket_upstream_failover_switching", append(wsSwitchFields, zap.String("switch_reason", retryCause(failoverErr)), zap.String("upstream_summary", service.OpsRetrySummary(account, failoverErr.ClientMessage)))...)
+		reqLog.Warn("openai.websocket_upstream_failover_switching", append(wsSwitchFields, zap.String("switch_reason", retryCause(failoverErr)), zap.String("upstream_summary", service.OpsRetrySummary(account, failoverErr, "")))...)
 		if ctx.Err() != nil {
 			return false
 		}

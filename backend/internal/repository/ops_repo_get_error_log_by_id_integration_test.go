@@ -83,6 +83,7 @@ func TestOpsRequestOutcomePagination(t *testing.T) {
 		detail, err := repo.GetErrorLogByID(ctx, id)
 		require.NoError(t, err)
 		require.Equal(t, 429, detail.StatusCode)
+		require.Equal(t, row.status, detail.RecordedStatusCode)
 		if row.outcome != "" {
 			require.Equal(t, row.outcome, *detail.Outcome)
 		} else if row.status == 200 && row.kind != "cyber_policy" {

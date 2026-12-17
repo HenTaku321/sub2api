@@ -44,6 +44,9 @@ func (t *openAIRetryTrace) forwarded(c *gin.Context, account *service.Account, r
 	if incomplete || t.pending != nil || t.start > 0 {
 		c.Set(opsForwardIncompleteKey, incomplete)
 	}
+	if err == nil {
+		return
+	}
 	var failure *service.UpstreamFailoverError
 	if !errors.As(err, &failure) || failure == nil || (result != nil && result.ImageCount > 0) {
 		return
@@ -52,6 +55,10 @@ func (t *openAIRetryTrace) forwarded(c *gin.Context, account *service.Account, r
 }
 
 func (t *openAIRetryTrace) track(account *service.Account, model string, failure *service.UpstreamFailoverError) {
+	// The account policy may have just parsed Retry-After from the response.
+	if t.event != nil {
+		t.event.Decision.RetryAfterMs = failure.UpstreamRetryAfter.Milliseconds()
+	}
 	if !failure.ShouldReportAccountScheduleFailure() || failure.Reason == service.OpenAIAlphaSearchRejectedReason {
 		return
 	}

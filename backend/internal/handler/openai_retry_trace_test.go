@@ -101,13 +101,20 @@ func TestOpenAIRetryTraceSummaryAndCancellation(t *testing.T) {
 	router.POST("/v1/responses", func(c *gin.Context) {
 		ctx, cancel := context.WithCancel(c.Request.Context())
 		c.Request = c.Request.WithContext(ctx)
-		a := &service.Account{ID: 12, Credentials: map[string]any{"api_key": "local-example-key", "base_url": "https://test.example"}}
+		a := &service.Account{ID: 12, Credentials: map[string]any{
+			"api_key": "local-example-key", "base_url": "https://test.example",
+			"same_account_retry_enabled": true, "same_account_retry_interval_seconds": 2,
+		}}
 		var trace openAIRetryTrace
 		var spy retryReportSpy
 		trace.begin(c, a)
-		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{AccountID: 12, UpstreamStatusCode: 503, Message: "busy local-example-key test.example Bearer some-secret"}})
-		f := &service.UpstreamFailoverError{RetryableOnSameAccount: true, StatusCode: 503, SameAccountRetryDelay: 10 * time.Second}
+		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{
+			AccountID: 12, UpstreamStatusCode: 429, Message: "busy local-example-key test.example Bearer some-secret",
+			Detail: "busy local-example-key Bearer some-secret", UpstreamResponseBody: `{"error":{"message":"test.example local-example-key","code":"rate_limit"}}`,
+		}})
+		f := &service.UpstreamFailoverError{RetryableOnSameAccount: true, StatusCode: 429, ResponseHeaders: http.Header{"Retry-After": []string{"10"}}}
 		trace.forwarded(c, a, nil, f)
+		a.ApplySameAccountRetryPolicy(f)
 		trace.track(a, "x", f)
 		_, _ = c.Writer.WriteString(": keepalive\n\n")
 		cancel()
@@ -125,12 +132,31 @@ func TestOpenAIRetryTraceSummaryAndCancellation(t *testing.T) {
 	require.NotNil(t, entry.UpstreamErrorsJSON)
 	require.Contains(t, *entry.UpstreamErrorsJSON, `"action":"canceled"`)
 	require.NotContains(t, *entry.UpstreamErrorsJSON, "next_account_id")
+	require.Contains(t, *entry.UpstreamErrorsJSON, `"retry_after_ms":10000`)
+	require.Contains(t, *entry.UpstreamErrorsJSON, "rate_limit")
+	require.NotNil(t, entry.UpstreamErrorDetail)
 	require.Equal(t, 1, logs.Len())
 	fields := logs.All()[0].ContextMap()
 	require.Equal(t, 10*time.Second, fields["retry_delay"])
 	require.Contains(t, fields["upstream_summary"], "busy")
 	for _, secret := range []string{"local-example-key", "test.example", "some-secret"} {
 		require.NotContains(t, *entry.UpstreamErrorsJSON, secret)
+		require.NotContains(t, *entry.UpstreamErrorDetail, secret)
 		require.NotContains(t, fields["upstream_summary"], secret)
 	}
+}
+
+func TestOpenAIRetryTraceFallsBackToSafeStatus(t *testing.T) {
+	c, _ := newOpenAIResponsesFailoverTestContext(t, context.Background())
+	a := &service.Account{ID: 3}
+	f := &service.UpstreamFailoverError{StatusCode: 503, ResponseBody: []byte("do not log raw response")}
+	ev := service.OpsFailoverEvent(c, 0, a, f)
+	require.Equal(t, "Service Unavailable", ev.Message)
+	require.Empty(t, ev.Detail)
+	require.Empty(t, ev.UpstreamResponseBody)
+	f.Stage = service.GatewayFailureStageAccountAuth
+	f.Reason = "credential_unavailable"
+	ev = service.OpsFailoverEvent(c, 1, a, f)
+	require.Zero(t, ev.UpstreamStatusCode)
+	require.Equal(t, "credential_unavailable", ev.Message)
 }

@@ -50,7 +50,7 @@ jobs:
         working-directory: backend
         run: >-
           go test -tags=unit ./internal/handler ./internal/service ./internal/repository ./internal/handler/admin
-          -run 'TestOpenAIRetryTrace|TestOpsRequestOutcome|TestOpsErrorLoggerMiddleware|TestLogOpsStreamError|TestBuildOpsErrorLogsWhere|TestOpsInsertErrorLogArgs|TestListUserErrorRequests|TestGetUserErrorRequestDetail|TestOpenAIModelTransient|TestOpenAIPoolMode|TestOpenAIModelTempUnschedulable|TestOpenAINonPoolAPIKey5xx|Test.*Cyber|TestUpstreamErrorRule|Test.*SameAccountRetry|TestOpenAIGatewayHandlerResponses_.*(Failover|Overload)|TestOpenAIGatewayHandlerImages_ServerError|Test.*ImageSizeLimit|Test.*APIKeyHealthBreaker|Test.*OpsUpstreamError'
+          -run 'TestAccountRetry|TestClassifyOpenAIAPIKeyHealthFailure|TestReportOpenAIAccountScheduleResult|TestOpenAIRetryTrace|TestOpsRequestOutcome|TestOpsErrorLoggerMiddleware|TestLogOpsStreamError|TestBuildOpsErrorLogsWhere|TestOpsInsertErrorLogArgs|TestListUserErrorRequests|TestGetUserErrorRequestDetail|TestOpenAIModelTransient|TestOpenAIPoolMode|TestOpenAIModelTempUnschedulable|TestOpenAINonPoolAPIKey5xx|Test.*Cyber|TestUpstreamErrorRule|Test.*SameAccountRetry|TestOpenAIGatewayHandlerResponses_.*(Failover|Overload)|TestOpenAIGatewayHandlerImages_ServerError|Test.*ImageSizeLimit|Test.*APIKeyHealthBreaker|Test.*OpsUpstreamError'
           -count=1 -timeout=10m
       - name: PostgreSQL outcome and pagination
         if: always() && !cancelled()

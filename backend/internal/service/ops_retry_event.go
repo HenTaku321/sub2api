@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -29,11 +31,39 @@ func OpsAttemptEvents(c *gin.Context) []*OpsUpstreamErrorEvent {
 
 var opsRetrySecret = regexp.MustCompile(`(?i)\b(?:bearer\s+[^\s,;"']+|sk-[a-z0-9_-]{6,})`)
 
-// Never log a raw response, header or error object as a retry summary.
-func OpsRetrySummary(account *Account, message string) string {
+func redactOpsRetryText(account *Account, message string) string {
+	if message == "" {
+		return ""
+	}
 	message = redactOpenAIAccountErrorText(account, message, true)
 	message = opsRetrySecret.ReplaceAllString(message, "[redacted]")
-	message = logredact.RedactText(message, "api_key", "api-key", "token", "authorization", "cookie")
+	// Keep structured error codes for diagnostics. The ops storage sanitizer
+	// already strips sensitive JSON fields, including nested credentials.
+	if json.Valid([]byte(message)) {
+		clean, _ := sanitizeErrorBodyForStorage(message, OpsErrorLogQueueBodyMaxBytes)
+		return clean
+	}
+	return logredact.RedactText(message, "api_key", "api-key", "token", "authorization", "cookie")
+}
+
+// Never use a raw response, header or error object as a retry summary.
+func OpsRetrySummary(account *Account, failure *UpstreamFailoverError, message string) string {
+	if strings.TrimSpace(message) == "" {
+		message = failure.ClientMessage
+	}
+	if strings.TrimSpace(message) == "" {
+		message = failure.OpenAIClientError["message"]
+	}
+	if strings.TrimSpace(message) == "" {
+		message = string(failure.Reason)
+	}
+	if message == "" {
+		message = http.StatusText(failure.StatusCode)
+	}
+	if message == "" {
+		message = "Upstream request failed"
+	}
+	message = redactOpsRetryText(account, message)
 	return truncateString(strings.Join(strings.Fields(message), " "), 512)
 }
 
@@ -49,11 +79,15 @@ func OpsFailoverEvent(c *gin.Context, start int, account *Account, failure *Upst
 		}
 	}
 	if event == nil {
+		status := failure.StatusCode
+		if failure.IsCredentialFailure() {
+			status = 0
+		}
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
 			ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
 			Kind: "failover", Stage: string(failure.Stage), Scope: string(failure.Scope),
-			UpstreamStatusCode: failure.StatusCode, Message: OpsRetrySummary(account, failure.ClientMessage),
+			UpstreamStatusCode: status, Message: failure.ClientMessage,
 		})
 		events = OpsAttemptEvents(c)
 		event = events[len(events)-1]
@@ -62,10 +96,9 @@ func OpsFailoverEvent(c *gin.Context, start int, account *Account, failure *Upst
 	if event.Reason == "" {
 		event.Reason = string(failure.Reason)
 	}
-	if event.Message == "" {
-		event.Message = failure.ClientMessage
-	}
-	event.Message = OpsRetrySummary(account, event.Message)
+	event.Message = OpsRetrySummary(account, failure, event.Message)
+	event.Detail = redactOpsRetryText(account, event.Detail)
+	event.UpstreamResponseBody = redactOpsRetryText(account, event.UpstreamResponseBody)
 	event.SkipMonitoring = event.SkipMonitoring || c.GetBool(OpsSkipPassthroughKey)
 	event.Decision = &OpsRetryDecision{Action: "stop", RetryAfterMs: failure.UpstreamRetryAfter.Milliseconds()}
 	return event

@@ -90,10 +90,13 @@
         </div>
 
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.status') }}</div>
-          <div class="mt-1">
+          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.recordedStatus') }}</div>
+          <div class="mt-1 flex flex-wrap items-center gap-2" data-testid="request-outcome">
             <span :class="['inline-flex items-center rounded-lg px-2 py-1 text-xs font-black ring-1 ring-inset shadow-sm', statusClass]">
-              {{ detail.status_code }}
+              {{ recordedStatus || '—' }}
+            </span>
+            <span class="text-xs font-bold" :class="detail.outcome === 'recovered' ? 'text-emerald-600 dark:text-emerald-400' : detail.outcome === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-gray-500'">
+              {{ t('admin.ops.errorLog.' + (detail.outcome || 'unknownOutcome')) }}
             </span>
           </div>
         </div>
@@ -136,12 +139,7 @@
       </div>
 
       <section v-if="attempts.length" class="rounded-xl bg-gray-50 p-5 dark:bg-dark-900" data-testid="retry-timeline">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
-          <h3>{{ t('admin.ops.errorDetail.timeline') }}</h3>
-          <span :class="detail.outcome === 'recovered' ? 'text-emerald-600' : 'text-gray-500'">
-            {{ t('admin.ops.errorLog.' + (detail.outcome || 'unknownOutcome')) }}
-          </span>
-        </div>
+        <h3 class="text-sm font-bold">{{ t('admin.ops.errorDetail.timeline') }}</h3>
         <p v-if="attempts[0]?.dropped_earlier_attempts" class="mt-2 text-xs text-amber-600">
           {{ t('admin.ops.errorDetail.dropped', { count: attempts[0].dropped_earlier_attempts }) }}
         </p>
@@ -531,7 +529,8 @@ function statusBadgeClass(code: number): string {
   return 'bg-gray-50 text-gray-700 ring-gray-600/20 dark:bg-gray-900/30 dark:text-gray-400 dark:ring-gray-500/30'
 }
 
-const statusClass = computed(() => statusBadgeClass(detail.value?.status_code ?? 0))
+const recordedStatus = computed(() => detail.value?.recorded_status_code ?? detail.value?.status_code ?? 0)
+const statusClass = computed(() => statusBadgeClass(recordedStatus.value))
 
 const upstreamStatusClass = computed(() => statusBadgeClass(detail.value?.upstream_status_code ?? 0))
 

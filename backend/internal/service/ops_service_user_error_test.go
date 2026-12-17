@@ -95,6 +95,7 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 			UserID:          &ownerUID,
 		},
 		ErrorBody:          `{"error":"upstream"}`,
+		RecordedStatusCode: 502,
 		UpstreamStatusCode: &upstreamStatus,
 	}
 
@@ -138,6 +139,15 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 	detail.Outcome = &recovered
 	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); !infraerrors.IsNotFound(err) {
 		t.Fatalf("unexpected access to recovered upstream telemetry: %v", err)
+	}
+	detail.RecordedStatusCode = 200
+	detail.Outcome = nil
+	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); !infraerrors.IsNotFound(err) {
+		t.Fatalf("unexpected access to legacy provider-only record: %v", err)
+	}
+	detail.Type = "cyber_policy"
+	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); err != nil {
+		t.Fatalf("streaming cyber_policy should be visible to its owner: %v", err)
 	}
 }
 

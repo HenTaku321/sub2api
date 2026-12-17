@@ -81,7 +81,10 @@ type OpsErrorLog struct {
 type OpsErrorLogDetail struct {
 	OpsErrorLog
 
-	ErrorBody string `json:"error_body"`
+	// The request-level status stored for metrics. For an in-band stream error
+	// it can differ from both the HTTP handshake and the upstream response.
+	RecordedStatusCode int    `json:"recorded_status_code"`
+	ErrorBody          string `json:"error_body"`
 
 	// Upstream context (optional)
 	UpstreamStatusCode   *int   `json:"upstream_status_code,omitempty"`

@@ -1310,12 +1310,7 @@ func logOpsUpstreamTelemetry(c *gin.Context, ops *service.OpsService, finalStatu
 	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus, Outcome: outcome}
 	applyOpsUpstreamFieldsFromContext(c, entry)
 	if len(entry.UpstreamErrors) > 0 {
-		visibleEvents := make([]*service.OpsUpstreamErrorEvent, 0, len(entry.UpstreamErrors))
-		for _, event := range entry.UpstreamErrors {
-			if event != nil && !event.SkipMonitoring {
-				visibleEvents = append(visibleEvents, event)
-			}
-		}
+		visibleEvents := service.VisibleOpsUpstreamErrors(entry.UpstreamErrors)
 		if len(visibleEvents) == 0 {
 			return
 		}
@@ -1589,8 +1584,8 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		applyOpsUpstreamFieldsFromContext(c, entry)
 	} else if streamErr.Turn == 0 {
 		// Retain retry history without attributing the request error to a provider.
-		for _, ev := range service.OpsAttemptEvents(c) {
-			if ev != nil && ev.Decision != nil && !ev.SkipMonitoring {
+		for _, ev := range service.VisibleOpsUpstreamErrors(service.OpsAttemptEvents(c)) {
+			if ev.Decision != nil {
 				entry.UpstreamErrors = append(entry.UpstreamErrors, ev)
 			}
 		}

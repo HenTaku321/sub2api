@@ -965,6 +965,7 @@ export interface OpsErrorLog {
 }
 
 export interface OpsErrorDetail extends OpsErrorLog {
+  recorded_status_code?: number
   error_body: string
 
   // Upstream context (optional; enriched by gateway services)
