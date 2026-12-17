@@ -1135,10 +1135,16 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 					logOpsStreamError(c, ops, status)
 					// 请求级带内结果不承载上游归因，此前尝试的上游错误仍按恢复行记录。
 					if opsStreamErrorsAllRequestScoped(streamErrs) {
-						logOpsRecoveredUpstream(c, ops, status)
+						logOpsUpstreamTelemetry(c, ops, status, "telemetry")
 					}
 				} else {
-					logOpsRecoveredUpstream(c, ops, status)
+					outcome := "recovered"
+					if c.Request.Context().Err() != nil || c.GetBool(opsForwardIncompleteKey) {
+						outcome = "failed"
+					} else if status < 200 || status >= 300 {
+						outcome = ""
+					}
+					logOpsUpstreamTelemetry(c, ops, status, outcome)
 				}
 				return
 			}
@@ -1245,6 +1251,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			ErrorType:         normalizedType,
 			Severity:          classifyOpsSeverity(normalizedType, status),
 			StatusCode:        status,
+			Outcome:           "failed",
 			IsBusinessLimited: isBusinessLimited,
 			IsCountTokens:     isCountTokensRequest(c),
 
@@ -1295,12 +1302,12 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 	}
 }
 
-func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatus int) {
+func logOpsUpstreamTelemetry(c *gin.Context, ops *service.OpsService, finalStatus int, outcome string) {
 	if c == nil || ops == nil || finalStatus >= 400 {
 		return
 	}
 
-	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus}
+	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus, Outcome: outcome}
 	applyOpsUpstreamFieldsFromContext(c, entry)
 	if len(entry.UpstreamErrors) > 0 {
 		visibleEvents := make([]*service.OpsUpstreamErrorEvent, 0, len(entry.UpstreamErrors))
@@ -1353,7 +1360,13 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	if lastStage == string(service.GatewayFailureStageAccountAuth) {
 		entry.ErrorPhase = string(service.GatewayFailureStageAccountAuth)
 		entry.ErrorMessage = "Recovered account authentication failure"
-	} else if lastStatus > 0 {
+	}
+	if outcome == "failed" {
+		entry.ErrorMessage = "Request interrupted after upstream error"
+	} else if outcome == "" {
+		entry.ErrorMessage = "Upstream error"
+	}
+	if lastStatus > 0 {
 		entry.ErrorMessage += " " + strconv.Itoa(lastStatus)
 	}
 	if entry.UpstreamErrorMessage != nil && strings.TrimSpace(*entry.UpstreamErrorMessage) != "" {
@@ -1560,6 +1573,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		ErrorType:         normalizedType,
 		Severity:          classifyOpsSeverity(normalizedType, classifyStatus),
 		StatusCode:        recordedStatus,
+		Outcome:           "failed",
 		IsBusinessLimited: isBusinessLimited,
 		IsCountTokens:     isCountTokensRequest(c),
 
@@ -1573,6 +1587,13 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	applyOpsLatencyFieldsFromContext(c, entry)
 	if !streamErr.RequestScoped {
 		applyOpsUpstreamFieldsFromContext(c, entry)
+	} else if streamErr.Turn == 0 {
+		// Retain retry history without attributing the request error to a provider.
+		for _, ev := range service.OpsAttemptEvents(c) {
+			if ev != nil && ev.Decision != nil && !ev.SkipMonitoring {
+				entry.UpstreamErrors = append(entry.UpstreamErrors, ev)
+			}
+		}
 	}
 	if streamErr.Turn > 0 && !streamErr.RequestScoped {
 		applyOpsStreamErrorSnapshot(entry, streamErr)

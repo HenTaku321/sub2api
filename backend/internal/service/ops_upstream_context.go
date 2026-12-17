@@ -497,7 +497,8 @@ type OpsUpstreamErrorEvent struct {
 
 	// DroppedEarlierAttempts is set on the oldest retained event when queue
 	// bounds forced earlier attempts of the same request to be discarded.
-	DroppedEarlierAttempts int `json:"dropped_earlier_attempts,omitempty"`
+	DroppedEarlierAttempts int               `json:"dropped_earlier_attempts,omitempty"`
+	Decision               *OpsRetryDecision `json:"decision,omitempty"`
 
 	// Outcome
 	UpstreamStatusCode int    `json:"upstream_status_code,omitempty"`

@@ -39,6 +39,31 @@ describe('OpsErrorDetailModal', () => {
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
   })
 
+  it('shows ordered retry decisions, actual accounts and the final outcome without inferring legacy actions', async () => {
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 3, status_code: 429, phase: 'upstream', outcome: 'recovered',
+      upstream_errors: JSON.stringify([
+        { account_id: 1, message: 'old event', kind: 'failover', dropped_earlier_attempts: 2 },
+        { account_id: 2, message: 'retry me', decision: { action: 'retry', retry_count: 1, retry_limit: 3, delay_ms: 10000, next_account_id: 2 } },
+        { account_id: 2, message: 'busy', decision: { action: 'switch', switch_count: 1, max_switches: 2, next_account_id: 3 } },
+      ]),
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 3, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } },
+    })
+    await flushPromises()
+    const timeline = wrapper.get('[data-testid="retry-timeline"]')
+    expect(timeline.text()).toContain('admin.ops.errorLog.recovered')
+    expect(timeline.text()).toContain('admin.ops.errorDetail.dropped')
+    const rows = timeline.findAll('li')
+    expect(rows).toHaveLength(3)
+    expect(rows[0].text()).not.toContain('actions.switch')
+    expect(rows[1].text()).toContain('10000 ms')
+    expect(rows[1].text()).toContain('1/3')
+    expect(rows[2].text()).toContain('→ #3')
+  })
+
   it('prioritizes upstream root cause and deduplicates diagnostic payloads', async () => {
     mocks.getRequestErrorDetail.mockResolvedValue({
       id: 1,

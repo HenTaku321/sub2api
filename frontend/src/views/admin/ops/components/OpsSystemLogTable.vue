@@ -147,6 +147,20 @@ const formatSystemLogDetail = (row: OpsSystemLog) => {
   if (protocol) accessParts.push(`proto=${protocol}`)
   if (accessParts.length > 0) parts.push(accessParts.join(' '))
 
+  for (const key of ['upstream_status', 'retry_count', 'retry_limit', 'switch_count', 'max_switches', 'switch_reason']) {
+    const value = getExtraString(extra, key)
+    if (value) parts.push(key + '=' + value)
+  }
+  // zap's in-memory encoder persists durations as nanoseconds in extra.
+  for (const key of ['retry_delay', 'retry_budget_remaining', 'upstream_retry_after']) {
+    const value = extra[key]
+    if (key === 'retry_budget_remaining' && value === 0 && extra.retry_limit !== -1) continue
+    if (typeof value === 'number' && Number.isFinite(value)) parts.push(key + '=' + Math.round(value / 1e6) + 'ms')
+    else if (typeof value === 'string' && value) parts.push(key + '=' + value)
+  }
+  const summary = getExtraString(extra, 'upstream_summary')
+  if (summary) parts.push(summary)
+
   const corrParts: string[] = []
   if (row.request_id) corrParts.push(`req=${row.request_id}`)
   if (row.client_request_id) corrParts.push(`client_req=${row.client_request_id}`)

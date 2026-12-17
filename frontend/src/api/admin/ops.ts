@@ -21,6 +21,19 @@ export type OpsUpstreamErrorEvent = {
   upstream_status_code?: number
   upstream_request_id?: string
   kind?: string
+  reason?: string
+  dropped_earlier_attempts?: number
+  decision?: {
+    action: 'retry' | 'switch' | 'stop' | 'canceled'
+    retry_count?: number
+    retry_limit?: number
+    delay_ms?: number
+    budget_ms?: number
+    retry_after_ms?: number
+    switch_count?: number
+    max_switches?: number
+    next_account_id?: number
+  }
   message?: string
   detail?: string
   /** 本次尝试实际发给上游的身份上报请求头（请求头覆写变量生成），键为小写头名 */
@@ -903,6 +916,7 @@ export interface OpsSystemLogSinkHealth {
 }
 
 export interface OpsErrorLog {
+  outcome?: 'failed' | 'recovered' | 'telemetry' | null
   id: number
   created_at: string
 
@@ -1095,6 +1109,7 @@ export async function getOpenAITokenStats(
 export type OpsErrorListView = 'errors' | 'excluded' | 'all'
 
 export type OpsErrorListQueryParams = {
+  outcome?: 'all' | 'failed' | 'recovered'
   page?: number
   page_size?: number
   time_range?: string

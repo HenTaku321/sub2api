@@ -107,6 +107,9 @@
         </template>
 
         <template #cell-status="{ row }">
+          <div v-if="showOutcome" class="mb-0.5 text-xs font-medium" :class="row.outcome === 'recovered' ? 'text-emerald-600 dark:text-emerald-400' : row.outcome === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-gray-500'">
+            {{ t('admin.ops.errorLog.' + (row.outcome || 'unknownOutcome')) }}
+          </div>
           <div class="flex items-center gap-1.5">
             <span class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium" :class="getStatusClass(row.status_code)">
               {{ row.status_code }}
@@ -286,6 +289,7 @@ function getTypeBadge(log: OpsErrorLog): { label: string; className: string } {
 }
 
 interface Props {
+  showOutcome?: boolean
   rows: OpsErrorLog[]
   total: number
   loading: boolean

@@ -365,6 +365,7 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 	require.Len(t, repo.entries, 1)
 	persisted := repo.entries[0]
 	require.Equal(t, http.StatusOK, persisted.StatusCode, "recovered telemetry must remain outside failed-request SLA")
+	require.Equal(t, "recovered", persisted.Outcome)
 	require.Equal(t, "upstream", persisted.ErrorPhase)
 	require.Equal(t, "upstream_error", persisted.ErrorType)
 	require.Equal(t, "Recovered upstream error 429: earlier attempt was rate limited", persisted.ErrorMessage)
@@ -445,6 +446,8 @@ func TestOpsErrorLoggerMiddleware_IntermediateSkipMonitoringDoesNotHideFinalVisi
 	job := <-opsErrorLogQueue
 	require.Equal(t, http.StatusServiceUnavailable, job.entry.StatusCode)
 	require.Equal(t, "visible final", job.entry.ErrorMessage)
+	require.Equal(t, "failed", job.entry.Outcome)
+	require.NotContains(t, *job.entry.UpstreamErrorsJSON, "hidden retry")
 }
 
 func TestOpsErrorLoggerMiddleware_CapturesSplitResponsesFailedSSE(t *testing.T) {
@@ -472,6 +475,7 @@ func TestOpsErrorLoggerMiddleware_CapturesSplitResponsesFailedSSE(t *testing.T) 
 	require.Equal(t, http.StatusTooManyRequests, job.entry.StatusCode)
 	require.Equal(t, "rate_limit_error", job.entry.ErrorType)
 	require.Contains(t, job.entry.ErrorMessage, "Too many pending requests")
+	require.Equal(t, "failed", job.entry.Outcome)
 }
 
 func TestOpsCaptureWriter_CapturesSplitDataOnlyTerminalMarkers(t *testing.T) {
@@ -626,6 +630,7 @@ func TestLogOpsStreamError_RecordsInBandConcurrencyLimit(t *testing.T) {
 	require.Equal(t, "P1", job.entry.Severity)            // 用 IntendedStatus 429 分级
 	require.Equal(t, "test-model", job.entry.Model)
 	require.Equal(t, "Concurrency limit exceeded for account, please retry later", job.entry.ErrorMessage)
+	require.Equal(t, "failed", job.entry.Outcome)
 }
 
 func TestLogOpsStreamError_UpstreamFailureCountsTowardsSLA(t *testing.T) {
@@ -2108,6 +2113,8 @@ func TestOpsErrorLoggerMiddleware_RequestScopedInBandErrorKeepsRecoveredTelemetr
 	require.Equal(t, "provider", recovered.entry.ErrorOwner)
 	require.Equal(t, http.StatusOK, recovered.entry.StatusCode)
 	require.Equal(t, "Recovered upstream error 429: earlier attempt was rate limited", recovered.entry.ErrorMessage)
+	require.Equal(t, "failed", inBand.entry.Outcome)
+	require.Equal(t, "telemetry", recovered.entry.Outcome)
 }
 
 // 非请求级带内失败（如上游错误信封）仍与既有语义一致：上游上下文参与分类并做归因，只落一行。

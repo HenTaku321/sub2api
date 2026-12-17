@@ -135,6 +135,13 @@ func (s *OpenAIGatewayService) openAICyberClientMessage(c *gin.Context, account 
 
 // The display setting only applies to account identity. Never echo gateway credentials.
 func sanitizeOpenAICyberPolicyClientMessage(account *Account, message string, redactIdentity bool) string {
+	if text := redactOpenAIAccountErrorText(account, message, redactIdentity); text != "" {
+		return text
+	}
+	return openAICyberFallbackMessage
+}
+
+func redactOpenAIAccountErrorText(account *Account, message string, redactIdentity bool) string {
 	text := sanitizeUpstreamErrorMessage(strings.TrimSpace(message))
 	if account != nil && text != "" {
 		for _, key := range SensitiveCredentialKeys {
@@ -160,9 +167,6 @@ func sanitizeOpenAICyberPolicyClientMessage(account *Account, message string, re
 				text = replaceCaseInsensitive(text, base.Hostname(), "[upstream]")
 			}
 		}
-	}
-	if text == "" {
-		return openAICyberFallbackMessage
 	}
 	return text
 }

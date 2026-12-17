@@ -101,6 +101,19 @@ describe('OpsSystemLogTable host support', () => {
     mockUpdateRuntimeLogConfig.mockImplementation(async config => config)
   })
 
+  it('shows retry context and converts stored zap durations to milliseconds', async () => {
+    mockListSystemLogs.mockResolvedValueOnce({ items: [{ id: 2, level: 'warn', message: 'same_account_retry',
+      extra: { upstream_status: 503, retry_count: 2, retry_limit: 3, retry_delay: 10000000000, upstream_summary: 'busy' },
+    }], total: 1, page: 1, page_size: 20 })
+    const wrapper = mount(OpsSystemLogTable, { global: { stubs: { Select: SelectStub, Pagination: PaginationStub } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('upstream_status=503')
+    expect(wrapper.text()).toContain('retry_count=2')
+    expect(wrapper.text()).toContain('retry_delay=10000ms')
+    expect(wrapper.text()).toContain('busy')
+    wrapper.unmount()
+  })
+
   it('renders the host and sends it with list and cleanup filters', async () => {
     const wrapper = mount(OpsSystemLogTable, {
       global: {

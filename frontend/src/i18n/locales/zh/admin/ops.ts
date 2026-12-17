@@ -247,6 +247,11 @@ export default {
       },
       // Error Log
       errorLog: {
+        outcome: '最终结果',
+        failed: '最终失败',
+        recovered: '已恢复',
+        telemetry: '仅上游记录',
+        unknownOutcome: '结果未知',
         timeId: '时间 / ID',
         commonErrors: {
           contextDeadlineExceeded: '请求超时',
@@ -316,6 +321,12 @@ export default {
       },
       // Error Detail Modal
       errorDetail: {
+        timeline: '上游尝试记录',
+        dropped: '已省略更早的 {count} 条记录',
+        actions: { retry: '计划同号重试', switch: '计划换号', stop: '停止重试', canceled: '请求取消' },
+        delay: '计划等待',
+        budget: '剩余时间',
+        noNextAttempt: '未再次转发',
         title: '错误详情',
         titleWithId: '错误 #{id}',
         noErrorSelected: '未选择错误。',
