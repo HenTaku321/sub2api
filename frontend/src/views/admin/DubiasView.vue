@@ -2,30 +2,40 @@
   <AppLayout>
     <TablePageLayout>
       <template #actions>
-        <section class="card grid gap-4 p-4 text-sm text-gray-700 dark:text-gray-200 md:grid-cols-[1fr_1fr_auto] md:items-center">
-          <template v-if="info && bank">
-            <div class="space-y-1">
-              <p class="font-semibold">{{ t(ns + 'bank') }} · {{ date(bank.built_at) }}
-                <span class="ml-1 rounded-full bg-cyan-500/10 px-2 py-0.5 text-xs text-cyan-700 dark:text-cyan-300">{{ t(ns + bank.source) }}</span>
-              </p>
-              <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(ns + 'embedded') }} {{ date(bank.embedded_at) }} · {{ t(ns + 'models', { count: bank.model_count }) }}</p>
+        <div v-if="info && bank" class="grid gap-3 text-sm text-gray-700 dark:text-gray-200 lg:grid-cols-[2fr_1fr]">
+          <section aria-labelledby="dubias-bank" class="card min-w-0 space-y-2 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="dubias-bank" class="font-semibold">{{ t(ns + 'bank') }}</h2>
+              <button class="btn btn-secondary btn-sm" :disabled="checking || (bank.checking && !statusError)" @click="loadStatus(true)">{{ t(ns + 'check') }}</button>
             </div>
-            <div class="space-y-1 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong class="font-mono text-base">{{ date(bank.built_at) }}</strong>
+              <span class="rounded-full bg-cyan-500/10 px-2 py-0.5 text-xs text-cyan-700 dark:text-cyan-300">{{ t(ns + bank.source) }}</span>
+              <span class="text-xs">{{ t(ns + 'models', { count: bank.model_count }) }}</span>
+            </div>
+            <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere]" aria-live="polite">
               <p v-if="statusError" role="alert" class="text-rose-600 dark:text-rose-400">{{ statusError }}</p>
               <p v-else :class="bank.error ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'">
                 {{ bank.checking ? t(ns + 'checking') : bank.error ? t(ns + 'updateFailed') + ' · ' + bank.error : bank.checked_at ? t(ns + 'current') : '—' }}
               </p>
-              <p>{{ t(ns + 'checked') }} {{ time(bank.checked_at) }}</p>
-              <p v-if="bank.next_check_at">{{ t(ns + 'nextCheck') }} {{ time(bank.next_check_at) }}</p>
-              <p v-if="bank.cache_warning" class="text-amber-600">{{ t(ns + 'cacheWarning') }}</p>
+              <span class="text-gray-500 dark:text-gray-400">{{ t(ns + 'embedded') }} {{ date(bank.embedded_at) }}</span>
             </div>
-            <div class="space-y-1">
-              <button class="btn btn-secondary btn-sm" :disabled="checking || (bank.checking && !statusError)" @click="loadStatus(true)">{{ t(ns + 'check') }}</button>
-              <p class="text-xs">Codex {{ info.codex_version }} · {{ t(ns + info.codex_source) }}</p>
+            <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs tabular-nums text-gray-500 dark:text-gray-400">
+              <p>{{ t(ns + 'checked') }} {{ checkTime(bank.checked_at) }}</p>
+              <p v-if="bank.next_check_at">{{ t(ns + 'nextCheck') }} {{ checkTime(bank.next_check_at) }}</p>
             </div>
-          </template>
-          <span v-else>{{ statusError || t('common.loading') }}</span>
-        </section>
+            <p v-if="bank.cache_warning" class="text-xs text-amber-700 dark:text-amber-400">{{ t(ns + 'cacheWarning') }}</p>
+          </section>
+          <section aria-labelledby="dubias-codex" class="card min-w-0 space-y-2 p-4">
+            <h2 id="dubias-codex" class="font-semibold lg:leading-[30px]">{{ t(ns + 'codexVersion') }}</h2>
+            <div class="flex flex-wrap items-center gap-2">
+              <strong class="font-mono text-base">{{ info.codex_version }}</strong>
+              <span class="rounded-full bg-violet-500/10 px-2 py-0.5 text-xs text-violet-700 dark:text-violet-300">{{ t(ns + info.codex_source) }}</span>
+            </div>
+            <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(ns + 'codexHint') }}</p>
+          </section>
+        </div>
+        <div v-else class="card p-4 text-sm">{{ statusError || t('common.loading') }}</div>
       </template>
       <template #filters>
         <div class="mb-3 flex flex-wrap items-center gap-2">
@@ -237,6 +247,9 @@ const plans = useTableLoader<DubiasPlan, { search: string }>({
 })
 const { items: planRows, loading: planLoading } = plans
 const date = (value?: string) => value?.slice(0, 10) || '—'
+const checkTime = (value?: string) => value ? new Date(value).toLocaleString(undefined, {
+  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+}) : '—'
 const time = (value?: string) => value ? new Date(value).toLocaleString() : '—'
 const busy = (p: DubiasPlan) => saving.value || p.running || p.queued
 const tone = (r?: DubiasRun) => {

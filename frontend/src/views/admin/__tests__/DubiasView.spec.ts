@@ -12,7 +12,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
 vi.mock('@/api/admin/dubias', () => ({ dubiasAPI: { list: plans, status, create, refresh, history } }))
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
-  useI18n: () => ({ t: (key: string) => key })
+  useI18n: () => ({ t: (key: string, args?: { count?: number }) => args?.count ? key + args.count : key })
 }))
 vi.mock('@/composables/usePersistedPageSize', () => ({ getPersistedPageSize: () => 20 }))
 
@@ -34,7 +34,7 @@ function mountView() {
 describe('DubiasView', () => {
   it('searches OpenAI accounts and opens the dedicated test on demand', async () => {
     plans.mockResolvedValue({ items: [], total: 0, pages: 1 })
-    const data = { timezone: 'UTC', references: { built_at: '2026-12-14', embedded_at: '2026-12-11', source: 'online', model_count: 83 } }
+    const data = { codex_version: '0.178.0', codex_source: 'synced', timezone: 'UTC', references: { built_at: '2026-12-14', embedded_at: '2026-12-11', source: 'online', model_count: 83 } }
     status.mockResolvedValue(data)
     refresh.mockResolvedValue({ ...data, references: { ...data.references, checking: true } })
     const row = { id: 42, name: 'test', platform: 'openai', type: 'apikey' }
@@ -44,9 +44,17 @@ describe('DubiasView', () => {
     const vm = wrapper.vm as any
     expect(plans).toHaveBeenCalledOnce()
     expect(wrapper.text()).toContain('2026-12-14')
-    await vm.loadStatus(true)
+    const bank = wrapper.get('[aria-labelledby="dubias-bank"]')
+    const codex = wrapper.get('[aria-labelledby="dubias-codex"]')
+    expect(bank.get('strong').element.parentElement?.textContent).toContain('dubias.models83')
+    expect(codex.text()).toContain('0.178.0')
+    expect(codex.text()).toContain('dubias.synced')
+    expect(codex.find('button').exists()).toBe(false)
+    await bank.get('button').trigger('click')
+    await flushPromises()
+    expect(bank.text()).toContain('dubias.checking')
+    expect(codex.text()).not.toContain('dubias.checking')
     expect(refresh).toHaveBeenCalledOnce()
-    expect(wrapper.text()).toContain('dubias.checking')
     vm.switchView('accounts')
     await flushPromises()
     expect(list).toHaveBeenCalledWith(1, 20, expect.objectContaining({ platform: 'openai', lite: '1' }), expect.anything())

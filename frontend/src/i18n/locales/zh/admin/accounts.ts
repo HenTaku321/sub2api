@@ -1,7 +1,9 @@
 export default {
     accounts: {
       dubias: {
-        bank: '当前参考库',
+        bank: 'Dubias 指纹参考库',
+        codexVersion: 'Codex 请求版本',
+        codexHint: 'Codex 格式的测试请求会在请求头中携带此版本号。',
         embedded: '内置',
         online: '在线更新',
         cache: '缓存',
@@ -12,7 +14,7 @@ export default {
         checked: '最近检查',
         nextCheck: '下次检查',
         cacheWarning: '缓存写入失败，重启后需重新更新',
-        check: '立即检查更新',
+        check: '检查参考库更新',
         manual: '手动指定',
         synced: '自动同步',
         create: '新建计划',

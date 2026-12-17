@@ -1,7 +1,9 @@
 export default {
     accounts: {
       dubias: {
-        bank: 'Active bank',
+        bank: 'Dubias reference bank',
+        codexVersion: 'Codex request version',
+        codexHint: 'Tests sent in Codex format include this version in the request headers.',
         embedded: 'Bundled',
         online: 'Online',
         cache: 'Cache',
@@ -12,7 +14,7 @@ export default {
         checked: 'Last check',
         nextCheck: 'Next check',
         cacheWarning: 'Could not persist this update. It will be lost on restart.',
-        check: 'Check for updates',
+        check: 'Check for reference updates',
         manual: 'Manual',
         synced: 'Synced',
         create: 'New plan',
