@@ -150,6 +150,11 @@
           <Select v-model="filters.upstream_model_mismatch" :options="upstreamModelMismatchOptions" @change="emitChange" />
         </div>
 
+        <div v-if="mode === 'errors'" class="w-full sm:w-auto sm:min-w-[150px]">
+          <label class="input-label">{{ t('admin.ops.errorLog.outcome') }}</label>
+          <Select v-model="filters.error_outcome" :options="errorOutcomeOptions" @change="emitChange" />
+        </div>
+
         <!-- Error Phase Filter (errors only) -->
         <div v-if="mode === 'errors'" class="w-full sm:w-auto sm:min-w-[180px]">
           <label class="input-label">{{ t('admin.ops.errorLog.type') }}</label>
@@ -289,6 +294,12 @@ const billingTypeOptions = ref<SelectOption[]>([
   { value: null, label: t('admin.usage.allBillingTypes') },
   { value: 0, label: t('admin.usage.billingTypeBalance') },
   { value: 1, label: t('admin.usage.billingTypeSubscription') }
+])
+
+const errorOutcomeOptions = computed<SelectOption[]>(() => [
+  { value: null, label: t('common.all') },
+  { value: 'failed', label: t('admin.ops.errorLog.failed') },
+  { value: 'recovered', label: t('admin.ops.errorLog.recovered') },
 ])
 
 // 错误类型对应后端 phase 参数(与错误表"类型"徽章同语义)

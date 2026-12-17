@@ -140,6 +140,7 @@
         <div v-show="activeTab === 'errors'" class="overflow-hidden rounded-b-2xl">
           <OpsErrorLogTable
             flat
+            show-outcome
             :rows="errRows" :total="errTotal" :loading="errLoading"
             :page="errPage" :page-size="errPageSize"
             :visible-column-keys="errVisibleColumnKeys"
@@ -528,6 +529,8 @@ const applyFilters = () => {
   if (activeTab.value === 'errors') {
     loadAdminErrors()
   } else {
+    errRequestSeq++
+    errLoading.value = false
     errRows.value = []
   }
 }
@@ -808,6 +811,7 @@ const switchTab = (tab: DetailTab) => {
 
 // Error tab state
 const errRows = ref<OpsErrorLog[]>([])
+let errRequestSeq = 0
 const errLoading = ref(false)
 const errPage = ref(1)
 const errPageSize = ref(20)
@@ -822,12 +826,14 @@ const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined 
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
 const loadAdminErrors = async () => {
+  const seq = ++errRequestSeq
   errLoading.value = true
   try {
     const resp = await listErrorLogs({
       page: errPage.value,
       page_size: errPageSize.value,
       view: 'all',
+      outcome: filters.value.error_outcome ?? 'all',
       start_time: toRFC3339(filters.value.start_date),
       end_time: toRFC3339(filters.value.end_date, true),
       user_id: filters.value.user_id ?? undefined,
@@ -841,13 +847,15 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
+    if (seq !== errRequestSeq) return
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
+    if (seq !== errRequestSeq) return
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (seq === errRequestSeq) errLoading.value = false
   }
 }
 

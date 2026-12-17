@@ -38,9 +38,11 @@ type OpsErrorLog struct {
 
 	Severity string `json:"severity"`
 
-	StatusCode int    `json:"status_code"`
-	Platform   string `json:"platform"`
-	Model      string `json:"model"`
+	StatusCode int `json:"status_code"`
+	// Outcome is independent of the upstream-first display status and manual resolution.
+	Outcome  *string `json:"outcome"`
+	Platform string  `json:"platform"`
+	Model    string  `json:"model"`
 
 	Resolved           bool       `json:"resolved"`
 	ResolvedAt         *time.Time `json:"resolved_at"`
@@ -79,7 +81,10 @@ type OpsErrorLog struct {
 type OpsErrorLogDetail struct {
 	OpsErrorLog
 
-	ErrorBody string `json:"error_body"`
+	// The request-level status stored for metrics. For an in-band stream error
+	// it can differ from both the HTTP handshake and the upstream response.
+	RecordedStatusCode int    `json:"recorded_status_code"`
+	ErrorBody          string `json:"error_body"`
 
 	// Upstream context (optional)
 	UpstreamStatusCode   *int   `json:"upstream_status_code,omitempty"`
@@ -140,6 +145,8 @@ type OpsErrorLogFilter struct {
 	// health lists need status<400 recovered rows; request-error endpoints do
 	// not set this flag and retain client-error semantics.
 	IncludeRecoveredUpstream bool
+	// Admin usage only. An empty value preserves the original request-error guard.
+	Outcome string
 
 	// ErrorPhasesAny / ErrorTypesAny add plain ANY() filters WITHOUT touching the
 	// special-cased single `Phase` field. With IncludeRecoveredUpstream, an ANY

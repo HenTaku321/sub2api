@@ -497,7 +497,8 @@ type OpsUpstreamErrorEvent struct {
 
 	// DroppedEarlierAttempts is set on the oldest retained event when queue
 	// bounds forced earlier attempts of the same request to be discarded.
-	DroppedEarlierAttempts int `json:"dropped_earlier_attempts,omitempty"`
+	DroppedEarlierAttempts int               `json:"dropped_earlier_attempts,omitempty"`
+	Decision               *OpsRetryDecision `json:"decision,omitempty"`
 
 	// Outcome
 	UpstreamStatusCode int    `json:"upstream_status_code,omitempty"`
@@ -527,11 +528,34 @@ type OpsUpstreamErrorEvent struct {
 	// override values may hold relay secrets and must never be logged here.
 	ReportedHeaders map[string]string `json:"reported_headers,omitempty"`
 
-	// SkipMonitoring is request-local rule state. It is intentionally excluded
-	// from persisted attempt JSON. The logger consults it only when this event is
-	// the final client-visible failure; recovered attempts remain provider-health
-	// telemetry and do not count as failed requests.
+	// SkipMonitoring hides this attempt. Only the final failure can suppress
+	// logging of the entire request.
 	SkipMonitoring bool `json:"-"`
+}
+
+// VisibleOpsUpstreamErrors omits hidden attempts and references to them in
+// earlier decisions. Do not mutate the request-local events shared by sinks.
+func VisibleOpsUpstreamErrors(events []*OpsUpstreamErrorEvent) []*OpsUpstreamErrorEvent {
+	visible := make([]*OpsUpstreamErrorEvent, 0, len(events))
+	for _, ev := range events {
+		if ev == nil {
+			continue
+		}
+		if !ev.SkipMonitoring {
+			visible = append(visible, ev)
+			continue
+		}
+		if n := len(visible); n > 0 {
+			prev := visible[n-1]
+			if d := prev.Decision; d != nil && d.NextAccountID > 0 && (ev.AccountID == 0 || d.NextAccountID == ev.AccountID) {
+				copyEvent, decision := *prev, *d
+				decision.NextAccountID = 0
+				copyEvent.Decision = &decision
+				visible[n-1] = &copyEvent
+			}
+		}
+	}
+	return visible
 }
 
 const (

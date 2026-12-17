@@ -41,7 +41,7 @@ func TestListUserErrorRequests_ForcesScopeAndRedacts(t *testing.T) {
 	svc := &OpsService{opsRepo: stub}
 	uid := int64(42)
 	kid := int64(7)
-	in := &OpsErrorLogFilter{UserID: nil, View: "errors", Phase: "upstream", APIKeyID: &kid}
+	in := &OpsErrorLogFilter{UserID: nil, View: "errors", Phase: "upstream", APIKeyID: &kid, Outcome: "all"}
 	out, err := svc.ListUserErrorRequests(context.Background(), uid, in)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestListUserErrorRequests_ForcesScopeAndRedacts(t *testing.T) {
 		t.Fatal("ExcludeCountTokens not forced")
 	}
 	// 强制清空 Phase（防止 "upstream" 绕过 status>=400 子句 + 与 ErrorPhasesAny 双重约束）
-	if stub.gotFilter.Phase != "" {
+	if stub.gotFilter.Phase != "" || stub.gotFilter.Outcome != "" {
 		t.Fatalf("Phase not cleared: %q", stub.gotFilter.Phase)
 	}
 	// APIKeyID 透传保留（用户可按自己 key 过滤；越权由 user_id AND api_key_id 双重防护）
@@ -95,6 +95,7 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 			UserID:          &ownerUID,
 		},
 		ErrorBody:          `{"error":"upstream"}`,
+		RecordedStatusCode: 502,
 		UpstreamStatusCode: &upstreamStatus,
 	}
 
@@ -133,6 +134,20 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 	}
 	if got2.Message != "upstream failed" {
 		t.Errorf("want Message=%q, got %q", "upstream failed", got2.Message)
+	}
+	recovered := "recovered"
+	detail.Outcome = &recovered
+	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); !infraerrors.IsNotFound(err) {
+		t.Fatalf("unexpected access to recovered upstream telemetry: %v", err)
+	}
+	detail.RecordedStatusCode = 200
+	detail.Outcome = nil
+	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); !infraerrors.IsNotFound(err) {
+		t.Fatalf("unexpected access to legacy provider-only record: %v", err)
+	}
+	detail.Type = "cyber_policy"
+	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); err != nil {
+		t.Fatalf("streaming cyber_policy should be visible to its owner: %v", err)
 	}
 }
 

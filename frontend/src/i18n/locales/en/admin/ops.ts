@@ -247,6 +247,11 @@ export default {
       },
       // Error Log
       errorLog: {
+        outcome: 'Final outcome',
+        failed: 'Failed',
+        recovered: 'Recovered',
+        telemetry: 'Upstream telemetry only',
+        unknownOutcome: 'Unknown outcome',
         timeId: 'Time / ID',
         commonErrors: {
           contextDeadlineExceeded: 'context deadline exceeded',
@@ -316,6 +321,13 @@ export default {
       },
       // Error Detail Modal
       errorDetail: {
+        timeline: 'Upstream attempts',
+        dropped: '{count} earlier events omitted',
+        actions: { retry: 'Same-account retry planned', switch: 'Account switch planned', stop: 'Retries stopped', canceled: 'Request canceled' },
+        delay: 'Planned delay',
+        budget: 'Time remaining',
+        noNextAttempt: 'No subsequent attempt recorded',
+        recordedStatus: 'Recorded request status',
         title: 'Error Detail',
         titleWithId: 'Error #{id}',
         noErrorSelected: 'No error selected.',

@@ -55,9 +55,10 @@ INSERT INTO ops_error_logs (
   response_latency_ms,
   time_to_first_token_ms,
   created_at,
-  api_key_prefix
+  api_key_prefix,
+  request_outcome
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39
 )`
 
 func NewOpsRepository(db *sql.DB) service.OpsRepository {
@@ -167,8 +168,14 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		opsNullInt64(input.TimeToFirstTokenMs),
 		input.CreatedAt,
 		opsNullString(input.APIKeyPrefix),
+		opsNullString(input.Outcome),
 	}
 }
+
+// Only legacy client errors have an unambiguous outcome. Never infer recovery
+// from an upstream code, a translated message or a successful HTTP handshake.
+const opsClientFailureSQL = `(COALESCE(e.status_code, 0) >= 400 OR e.error_type = 'cyber_policy')`
+const opsOutcomeSQL = `COALESCE(e.request_outcome, CASE WHEN ` + opsClientFailureSQL + ` THEN 'failed' END)`
 
 // opsErrorLogsOrderBy builds the ORDER BY clause from a whitelist, mirroring
 // usageLogOrderBy semantics. Unknown SortBy falls back to created_at; e.id is
@@ -241,6 +248,7 @@ SELECT
   COALESCE(e.error_source, ''),
   e.severity,
   COALESCE(e.upstream_status_code, e.status_code, 0),
+  ` + opsOutcomeSQL + `,
   COALESCE(e.platform, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
@@ -311,6 +319,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 			&item.Source,
 			&item.Severity,
 			&statusCode,
+			&item.Outcome,
 			&item.Platform,
 			&item.Model,
 			&item.Resolved,
@@ -412,6 +421,7 @@ SELECT
   COALESCE(e.error_source, ''),
   e.severity,
   COALESCE(e.upstream_status_code, e.status_code, 0),
+  ` + opsOutcomeSQL + `,
   COALESCE(e.platform, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
@@ -420,6 +430,7 @@ SELECT
   COALESCE(e.client_request_id, ''),
   COALESCE(e.request_id, ''),
   COALESCE(e.error_message, ''),
+  COALESCE(e.status_code, 0),
   COALESCE(e.error_body, ''),
   e.upstream_status_code,
   COALESCE(e.upstream_error_message, ''),
@@ -486,6 +497,7 @@ LIMIT 1`
 		&out.Source,
 		&out.Severity,
 		&statusCode,
+		&out.Outcome,
 		&out.Platform,
 		&out.Model,
 		&out.Resolved,
@@ -494,6 +506,7 @@ LIMIT 1`
 		&out.ClientRequestID,
 		&out.RequestID,
 		&out.Message,
+		&out.RecordedStatusCode,
 		&out.ErrorBody,
 		&upstreamStatusCode,
 		&out.UpstreamErrorMessage,
@@ -914,8 +927,20 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 	// status 200 (the SSE stream opened successfully before upstream returned response.failed),
 	// but they are always client-visible blocked requests that belong in admin + user error
 	// lists.  Without the exemption the entire streaming-path cyber sink would be invisible.
-	if !opsFilterIncludesRecoveredProviderRows(filter, phaseFilter) {
-		clauses = append(clauses, "(COALESCE(e.status_code, 0) >= 400 OR e.error_type = 'cyber_policy')")
+	switch filter.Outcome {
+	case "all":
+		// A request-scoped failure can also have a provider-only telemetry row.
+		// Keep that auxiliary row in the health view, never duplicate it here.
+		clauses = append(clauses, `(e.request_outcome IN ('failed','recovered') OR
+            (e.request_outcome IS NULL AND (`+opsClientFailureSQL+` OR e.error_phase IN ('upstream','account_auth'))))`)
+	case "failed":
+		clauses = append(clauses, opsOutcomeSQL+" = 'failed'")
+	case "recovered":
+		clauses = append(clauses, "e.request_outcome = 'recovered'")
+	default:
+		if !opsFilterIncludesRecoveredProviderRows(filter, phaseFilter) {
+			clauses = append(clauses, opsClientFailureSQL)
+		}
 	}
 
 	if filter.StartTime != nil && !filter.StartTime.IsZero() {

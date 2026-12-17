@@ -126,6 +126,8 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
+	var retryTrace openAIRetryTrace
+	defer retryTrace.finish(c, h.gatewayService)
 	var lastFailoverErr *service.UpstreamFailoverError
 	switchCount := 0
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
@@ -198,12 +200,14 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		writerSizeBeforeForward := c.Writer.Size()
 		forwardStart := time.Now()
 		var result *service.OpenAIForwardResult
+		retryTrace.begin(c, account)
 		result, err = func() (*service.OpenAIForwardResult, error) {
 			if accountRelease != nil {
 				defer accountRelease()
 			}
 			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
 		}()
+		retryTrace.forwarded(c, account, result, err)
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {
@@ -230,9 +234,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 
 		account.ApplySameAccountRetryPolicy(failoverErr)
-		if failoverErr.Reason != service.OpenAIAlphaSearchRejectedReason {
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
-		}
+		retryTrace.track(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), failoverErr)
 		if c.Writer.Size() != writerSizeBeforeForward {
 			h.handleFailoverExhausted(c, failoverErr, true)
 			return
@@ -248,18 +250,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			retryLimit := account.GetPoolModeRetryCount()
 			if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 				sameAccountRetryCount[account.ID]++
-				retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
-				retryFields := appendUpstreamRetryAfterField([]zap.Field{
-					zap.Int64("account_id", account.ID),
-					zap.Int("upstream_status", failoverErr.StatusCode),
-					zap.Int("retry_limit", sameAccountRetryLogLimit(failoverErr, retryLimit)),
-					zap.Int("retry_count", sameAccountRetryCount[account.ID]),
-					zap.Duration("retry_delay", retryDelay),
-					zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
-				}, failoverErr)
-				reqLog.Warn("openai_alpha_search.same_account_retry", retryFields...)
-				service.SetOpenAIAccountRetryTarget(c.Request.Context(), selection, failoverErr.AccountRetryConfigured)
-				if !waitForAccountRetry(c.Request.Context(), c, retryDelay) {
+				if !retryTrace.wait(c.Request.Context(), c, reqLog, "openai_alpha_search.same_account_retry", selection, failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 					return
 				}
 				if c.Writer.Written() {
@@ -268,6 +259,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 				continue
 			}
 		}
+		retryTrace.abandon(h.gatewayService, account.ID)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
 		lastFailoverErr = failoverErr
@@ -286,7 +278,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			zap.Int("upstream_status", failoverErr.StatusCode),
 			zap.Int("switch_count", switchCount),
 		}, failoverErr)
-		reqLog.Warn("openai_alpha_search.upstream_failover_switching", switchFields...)
+		retryTrace.switching(reqLog, "openai_alpha_search.upstream_failover_switching", switchFields, failoverErr, switchCount, h.maxAccountSwitches)
 	}
 }
 

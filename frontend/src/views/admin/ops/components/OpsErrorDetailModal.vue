@@ -90,10 +90,13 @@
         </div>
 
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.status') }}</div>
-          <div class="mt-1">
+          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.recordedStatus') }}</div>
+          <div class="mt-1 flex flex-wrap items-center gap-2" data-testid="request-outcome">
             <span :class="['inline-flex items-center rounded-lg px-2 py-1 text-xs font-black ring-1 ring-inset shadow-sm', statusClass]">
-              {{ detail.status_code }}
+              {{ recordedStatus || '—' }}
+            </span>
+            <span class="text-xs font-bold" :class="detail.outcome === 'recovered' ? 'text-emerald-600 dark:text-emerald-400' : detail.outcome === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-gray-500'">
+              {{ t('admin.ops.errorLog.' + (detail.outcome || 'unknownOutcome')) }}
             </span>
           </div>
         </div>
@@ -134,6 +137,34 @@
         <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
         <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
       </div>
+
+      <section v-if="attempts.length" class="rounded-xl bg-gray-50 p-5 dark:bg-dark-900" data-testid="retry-timeline">
+        <h3 class="text-sm font-bold">{{ t('admin.ops.errorDetail.timeline') }}</h3>
+        <p v-if="attempts[0]?.dropped_earlier_attempts" class="mt-2 text-xs text-amber-600">
+          {{ t('admin.ops.errorDetail.dropped', { count: attempts[0].dropped_earlier_attempts }) }}
+        </p>
+        <ol class="mt-2 max-h-96 divide-y divide-gray-200 overflow-y-auto text-xs dark:divide-dark-700">
+          <li v-for="(ev, index) in attempts" :key="index" class="space-y-1 py-3">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+              <time v-if="ev.at_unix_ms" class="text-gray-500">{{ formatDateTime(new Date(ev.at_unix_ms)) }}</time>
+              <strong v-if="ev.account_id">#{{ ev.account_id }} {{ ev.account_name }}</strong>
+              <span v-if="ev.upstream_status_code" class="text-amber-600">{{ ev.upstream_status_code }}</span>
+              <span v-if="ev.reason || ev.kind" class="break-all text-gray-500">{{ ev.reason || ev.kind }}</span>
+            </div>
+            <p v-if="ev.message" class="break-words text-sm">{{ ev.message }}</p>
+            <div v-if="ev.decision" class="flex flex-wrap gap-x-3 gap-y-1 text-primary-700 dark:text-primary-300">
+              <span>{{ t('admin.ops.errorDetail.actions.' + ev.decision.action) }}</span>
+              <span v-if="ev.decision.retry_count">{{ ev.decision.retry_count }}{{ (ev.decision.retry_limit ?? 0) > 0 ? '/' + ev.decision.retry_limit : '' }}</span>
+              <span v-if="ev.decision.switch_count">{{ ev.decision.switch_count }}/{{ ev.decision.max_switches }}</span>
+              <span v-if="ev.decision.delay_ms">{{ t('admin.ops.errorDetail.delay') }} {{ ev.decision.delay_ms }} ms</span>
+              <span v-if="ev.decision.retry_limit === -1">{{ t('admin.ops.errorDetail.budget') }} {{ ev.decision.budget_ms ?? 0 }} ms</span>
+              <span v-if="ev.decision.retry_after_ms">Retry-After {{ ev.decision.retry_after_ms }} ms</span>
+              <strong v-if="ev.decision.next_account_id">→ #{{ ev.decision.next_account_id }}</strong>
+              <span v-else-if="['switch', 'retry'].includes(ev.decision.action)">{{ t('admin.ops.errorDetail.noNextAttempt') }}</span>
+            </div>
+          </li>
+        </ol>
+      </section>
 
       <!-- 身份上报请求头：账号请求头覆写变量实际发给上游的值 -->
       <div
@@ -278,7 +309,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
-import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
+import { opsAPI, type OpsErrorDetail, type OpsUpstreamErrorEvent } from '@/api/admin/ops'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
@@ -303,6 +334,17 @@ const appStore = useAppStore()
 
 const loading = ref(false)
 const detail = ref<OpsErrorDetail | null>(null)
+
+const attempts = computed<OpsUpstreamErrorEvent[]>(() => {
+  const raw = detail.value?.upstream_errors
+  if (!raw) return []
+  try {
+    const events: unknown = JSON.parse(raw)
+    return Array.isArray(events) ? events.filter(ev => ev && typeof ev === 'object' && !Array.isArray(ev)) : []
+  } catch {
+    return []
+  }
+})
 
 const showUpstreamList = computed(() => props.errorType === 'request')
 
@@ -487,7 +529,8 @@ function statusBadgeClass(code: number): string {
   return 'bg-gray-50 text-gray-700 ring-gray-600/20 dark:bg-gray-900/30 dark:text-gray-400 dark:ring-gray-500/30'
 }
 
-const statusClass = computed(() => statusBadgeClass(detail.value?.status_code ?? 0))
+const recordedStatus = computed(() => detail.value?.recorded_status_code ?? detail.value?.status_code ?? 0)
+const statusClass = computed(() => statusBadgeClass(recordedStatus.value))
 
 const upstreamStatusClass = computed(() => statusBadgeClass(detail.value?.upstream_status_code ?? 0))
 

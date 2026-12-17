@@ -571,12 +571,7 @@ func sanitizeOpsUpstreamErrors(entry *OpsInsertErrorLogInput) error {
 		return nil
 	}
 
-	events := make([]*OpsUpstreamErrorEvent, 0, len(entry.UpstreamErrors))
-	for _, ev := range entry.UpstreamErrors {
-		if ev != nil {
-			events = append(events, ev)
-		}
-	}
+	events := VisibleOpsUpstreamErrors(entry.UpstreamErrors)
 	firstEventWithBody := len(events) - opsUpstreamErrorsBodyWindow
 	if firstEventWithBody < 0 {
 		firstEventWithBody = 0
@@ -627,7 +622,7 @@ func sanitizeOpsUpstreamErrors(entry *OpsInsertErrorLogInput) error {
 		// Drop fully-empty events (can happen if only status code was known).
 		// Judged on the original detail so an older attempt whose detail is
 		// cleared by the body window below is still retained.
-		if out.UpstreamStatusCode == 0 && out.Message == "" && detail == "" {
+		if out.UpstreamStatusCode == 0 && out.Message == "" && detail == "" && out.Decision == nil {
 			continue
 		}
 		if keepBody && detail != "" {
@@ -724,6 +719,7 @@ func (s *OpsService) ListUserErrorRequests(ctx context.Context, userID int64, fi
 	//（error_phase='upstream' 但 status<400,最终成功返回）记录对用户不可见——符合预期。
 	filter.Phase = ""
 	filter.IncludeRecoveredUpstream = false
+	filter.Outcome = ""
 
 	list, err := s.opsRepo.ListErrorLogs(ctx, filter)
 	if err != nil {
@@ -783,7 +779,10 @@ func (s *OpsService) GetUserErrorRequestDetail(ctx context.Context, userID, id i
 	}
 	// 归属只能由通过鉴权时写入的 user_id 确定。
 	ownedDirectly := detail.UserID != nil && *detail.UserID == userID
-	if !ownedDirectly {
+	// Match the user list guard, even for legacy rows whose display status
+	// comes from the upstream and whose outcome is unknown.
+	clientFailure := detail.RecordedStatusCode >= 400 || detail.Type == "cyber_policy"
+	if !ownedDirectly || !clientFailure || (detail.Outcome != nil && *detail.Outcome != "failed") {
 		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
 	}
 	return ToUserErrorRequestDetail(detail), nil

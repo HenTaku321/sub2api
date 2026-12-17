@@ -89,6 +89,7 @@ type OpsInsertErrorLogInput struct {
 	UserAgent   string
 
 	ErrorPhase        string
+	Outcome           string
 	ErrorType         string
 	Severity          string
 	StatusCode        int
