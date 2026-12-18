@@ -87,6 +87,7 @@ var ProviderSet = wire.NewSet(
 	NewGeminiCachedContentRepository,
 	NewIdempotencyRepository,
 	NewUsageCleanupRepository,
+	NewUsageRepriceRepository,
 	NewDashboardAggregationRepository,
 	NewSettingRepository,
 	NewScopedAdminKeyRepository,
@@ -108,8 +109,8 @@ var ProviderSet = wire.NewSet(
 	NewChannelMonitorRequestTemplateRepository,
 	NewContentModerationRepository,
 	NewAffiliateRepository,
-	NewUserPlatformQuotaRepository,     // T14: user × platform quota
-	NewUserPlatformQuotaServiceAdapter, // T14: adapter → service.UserPlatformQuotaRepository
+	NewUserPlatformQuotaRepository,  // T14: user × platform quota
+	ProvideUserPlatformQuotaAdapter, // T14: adapter → service.UserPlatformQuotaRepository
 
 	// Cache implementations
 	NewGatewayCache,

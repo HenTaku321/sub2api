@@ -1311,13 +1311,14 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 			}
 			setCancel()
 		}
-		if entry.DailyLimitUSD != nil && dailyUsage >= *entry.DailyLimitUSD {
+		adj := s.platformAdjustment(ctx, userID, platform, !isSentinel)
+		if entry.DailyLimitUSD != nil && dailyUsage+adj.DailyUsageUSD >= *entry.DailyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
 		}
-		if entry.WeeklyLimitUSD != nil && weeklyUsage >= *entry.WeeklyLimitUSD {
+		if entry.WeeklyLimitUSD != nil && weeklyUsage+adj.WeeklyUsageUSD >= *entry.WeeklyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
 		}
-		if entry.MonthlyLimitUSD != nil && monthlyUsage >= *entry.MonthlyLimitUSD {
+		if entry.MonthlyLimitUSD != nil && monthlyUsage+adj.MonthlyUsageUSD >= *entry.MonthlyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(entry.MonthlyWindowStart, now))
 		}
 		return nil
@@ -1396,15 +1397,16 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		monthlyUsage = 0
 	}
 
+	adj := s.platformAdjustment(ctx, userID, platform, rec.HasAnyLimit())
 	// Redis 故障时 fail-open：不回填，直接用 DB 数据做一次性检查
 	if cacheErr != nil {
-		if rec.DailyLimitUSD != nil && dailyUsage >= *rec.DailyLimitUSD {
+		if rec.DailyLimitUSD != nil && dailyUsage+adj.DailyUsageUSD >= *rec.DailyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
 		}
-		if rec.WeeklyLimitUSD != nil && weeklyUsage >= *rec.WeeklyLimitUSD {
+		if rec.WeeklyLimitUSD != nil && weeklyUsage+adj.WeeklyUsageUSD >= *rec.WeeklyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
 		}
-		if rec.MonthlyLimitUSD != nil && monthlyUsage >= *rec.MonthlyLimitUSD {
+		if rec.MonthlyLimitUSD != nil && monthlyUsage+adj.MonthlyUsageUSD >= *rec.MonthlyLimitUSD {
 			return withWindowResetsMetadata(ErrUserPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(rec.MonthlyWindowStart, now))
 		}
 		return nil
@@ -1435,13 +1437,13 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		setCancel()
 	}
 
-	if rec.DailyLimitUSD != nil && dailyUsage >= *rec.DailyLimitUSD {
+	if rec.DailyLimitUSD != nil && dailyUsage+adj.DailyUsageUSD >= *rec.DailyLimitUSD {
 		return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
 	}
-	if rec.WeeklyLimitUSD != nil && weeklyUsage >= *rec.WeeklyLimitUSD {
+	if rec.WeeklyLimitUSD != nil && weeklyUsage+adj.WeeklyUsageUSD >= *rec.WeeklyLimitUSD {
 		return withWindowResetsMetadata(ErrUserPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
 	}
-	if rec.MonthlyLimitUSD != nil && monthlyUsage >= *rec.MonthlyLimitUSD {
+	if rec.MonthlyLimitUSD != nil && monthlyUsage+adj.MonthlyUsageUSD >= *rec.MonthlyLimitUSD {
 		return withWindowResetsMetadata(ErrUserPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(rec.MonthlyWindowStart, now))
 	}
 	return nil

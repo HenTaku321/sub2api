@@ -2,6 +2,12 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
+        <div v-if="repriceNotice" role="status" class="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-primary-50 px-4 py-3 text-sm text-primary-800 dark:bg-primary-900/30 dark:text-primary-200">
+          <Icon name="calculator" size="sm" />
+          <span class="flex-1">{{ t("admin.reprice.notice", { name: repriceNotice.group.name, count: repriceNotice.count }) }}</span>
+          <button class="btn btn-primary" @click="openReprice(repriceNotice.group, repriceNotice.filter)">{{ t("admin.reprice.preview") }}</button>
+          <button type="button" :aria-label="t('common.close')" @click="repriceNotice = null"><Icon name="x" size="sm" /></button>
+        </div>
         <div
           class="flex flex-col justify-between gap-4 lg:flex-row lg:items-start"
         >
@@ -443,6 +449,16 @@
                 <span class="text-xs">{{
                   t("admin.groups.rpmOverrides")
                 }}</span>
+              </button>
+              <button
+                v-if="!authStore.isSimpleMode"
+                data-testid="group-reprice"
+                :title="t('admin.reprice.title')"
+                @click="openReprice(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700"
+              >
+                <Icon name="calculator" size="sm" />
+                <span class="whitespace-nowrap text-xs">{{ t("admin.reprice.action") }}</span>
               </button>
               <button
                 @click="handleDelete(row)"
@@ -4173,6 +4189,13 @@
       </template>
     </BaseDialog>
 
+    <UsageRepriceDialog
+      v-if="repriceDialog"
+      :group="repriceDialog.group"
+      :initial="repriceDialog.filter"
+      @changed="loadGroups"
+      @close="repriceDialog = null"
+    />
     <!-- Group Rate Multipliers Modal -->
     <GroupRateMultipliersModal
       :show="showRateMultipliersModal"
@@ -4228,6 +4251,8 @@ import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
+import UsageRepriceDialog from "@/components/admin/group/UsageRepriceDialog.vue";
+import { changedTokenModels, dateRange, usageReprice, type RepriceFilter } from "@/api/admin/usageReprice";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
@@ -4336,7 +4361,7 @@ const groupPricingFromAPI = (
   pricing: ChannelModelPricing[] | undefined,
 ): PricingFormEntry[] =>
   (pricing || []).map((entry) => ({
-    models: entry.models || [],
+    models: [...(entry.models || [])],
     billing_mode: entry.billing_mode || "token",
     input_price: perTokenToMTok(entry.input_price),
     output_price: perTokenToMTok(entry.output_price),
@@ -6353,7 +6378,11 @@ const handleUpdateGroup = async () => {
           i18n: editForm.i18n,
         }
       : payload;
-    await adminAPI.groups.update(editingGroup.value.id, requestData);
+    const originalGroup = editingGroup.value;
+    const savedGroup = await adminAPI.groups.update(originalGroup.id, requestData);
+    if (!authStore.isSimpleMode && savedGroup) {
+      void checkHistoricalCosts(originalGroup, savedGroup);
+    }
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
     loadGroups();
@@ -6389,6 +6418,30 @@ const removeEditMessagesDispatchMapping = (row: MessagesDispatchMappingRow) => {
   if (index !== -1) {
     editForm.exact_model_mappings.splice(index, 1);
   }
+};
+
+type RepriceScope = { group: AdminGroup; filter: RepriceFilter };
+const repriceNotice = ref<(RepriceScope & { count: number }) | null>(null);
+const repriceDialog = ref<RepriceScope | null>(null);
+let repriceCheck = 0;
+const checkHistoricalCosts = async (before: AdminGroup, group: AdminGroup) => {
+  const models = changedTokenModels(before, group);
+  if (!models.length) return;
+  const seq = ++repriceCheck;
+  repriceNotice.value = null;
+  const filter = dateRange(group.id, models);
+  try {
+    const result = await usageReprice.summary(filter);
+    if (seq === repriceCheck && result.total > 0) {
+      repriceNotice.value = { group, filter, count: result.total };
+    }
+  } catch {
+    if (seq === repriceCheck) appStore.showError(t("admin.reprice.saved"));
+  }
+};
+const openReprice = (group: AdminGroup, filter = dateRange(group.id, [])) => {
+  if (repriceNotice.value?.group.id === group.id) repriceNotice.value = null;
+  repriceDialog.value = { group, filter };
 };
 
 const handleRateMultipliers = (group: AdminGroup) => {

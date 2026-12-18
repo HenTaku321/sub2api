@@ -394,7 +394,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			zap.Int64("api_key_id", apiKey.ID),
 			zap.Int64("account_id", account.ID),
 		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
-		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
+		cost = &CostBreakdown{BillingMode: string(BillingModeToken), missingPrice: true}
 	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
@@ -430,7 +430,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Free Fast changes only the customer charge. Keep priority TotalCost and
 	// service_tier for upstream accounting, but evaluate ActualCost once more at
 	// the Standard tier using the same channel, peak, and long-context policy.
-	if resultBillsOpenAIFastAtStandard(apiKey, billingAccount, result, serviceTier) {
+	fastStandard := resultBillsOpenAIFastAtStandard(apiKey, billingAccount, result, serviceTier)
+	if fastStandard {
 		standardCost, standardErr := s.calculateOpenAIRecordUsageCost(
 			withCapOpenAIFastTurnTierToStandard(ctx),
 			result,
@@ -624,6 +625,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
+	if usageLog.TotalCost == 0 && usageLog.ActualCost == 0 {
+		// Multi-turn pricing needs per-turn tiers and context sizes absent from the aggregate log.
+		mixed := len(result.TurnUsages) > 1 || result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil ||
+			result.ImageCount > 0 || isVideoUsage || tokens.ImageCacheReadTokens > 0
+		usageLog.recordZeroPricing(cost, UsageBillingContext{
+			Models: billingModels, Platform: quotaPlatform, PricingAt: pricingAt,
+			UpstreamFactor: 1, LongContextGate: longContextBillingGate,
+			ModelExempt: modelLongContextExempt, FastStandard: fastStandard,
+		}, mixed, s.cfg != nil && s.cfg.RunMode == config.RunModeSimple)
+	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
@@ -631,7 +642,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return nil
 	}
 
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+	applied, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
@@ -645,6 +656,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
 	}, s.billingDeps(), s.usageBillingRepo)
 
+	if !applied && usageLog.BillingContext != nil {
+		usageLog.BillingContext.Reason = "unsettled"
+	}
 	if billingErr != nil {
 		usageLog.ActualCost = 0
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
