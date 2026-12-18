@@ -186,7 +186,7 @@ func TestAccountTestService_ClaudeConnectionTest_OfficialVsRelayEndToEnd(t *test
 		svc := &AccountTestService{cfg: &config.Config{}, httpUpstream: upstream}
 		c, rec := newTestContext()
 
-		require.NoError(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6"))
+		require.NoError(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6", ""))
 		require.Contains(t, rec.Body.String(), `"success":true`)
 		require.NotNil(t, upstream.lastReq)
 		require.Equal(t, "https://api.anthropic.com/v1/messages?beta=true", upstream.lastReq.URL.String())
@@ -214,7 +214,7 @@ func TestAccountTestService_ClaudeConnectionTest_OfficialVsRelayEndToEnd(t *test
 		svc := &AccountTestService{cfg: &config.Config{}, httpUpstream: upstream}
 		c, rec := newTestContext()
 
-		require.NoError(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6"))
+		require.NoError(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6", ""))
 		require.Contains(t, rec.Body.String(), `"success":true`)
 		require.NotNil(t, upstream.lastReq)
 		require.Equal(t, "https://cc-relay.example.com/v1/messages?beta=true", upstream.lastReq.URL.String())
@@ -243,7 +243,7 @@ func TestAccountTestService_ClaudeConnectionTest_OfficialVsRelayEndToEnd(t *test
 		svc := &AccountTestService{cfg: &config.Config{}, httpUpstream: upstream}
 		c, rec := newTestContext()
 
-		require.NoError(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6"))
+		require.NoError(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6", ""))
 		require.Contains(t, rec.Body.String(), `"success":true`)
 		require.NotNil(t, upstream.lastReq)
 		require.Equal(t, testClaudeAPIURL, upstream.lastReq.URL.String())
