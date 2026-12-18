@@ -2512,6 +2512,12 @@
         </div>
       </div>
 
+      <AnthropicResponsesSettings
+        v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
+        v-model:remove-tools="anthropicResponses.removeTools"
+        v-model:preserve-thinking-signatures="anthropicResponses.preserveThinkingSignatures"
+      />
+
       <!-- Anthropic / OpenAI API Key: Web Search Emulation (hidden when global disabled) -->
       <div
         v-if="(account?.platform === 'anthropic' || account?.platform === 'openai') && account?.type === 'apikey' && webSearchGlobalEnabled"
@@ -3581,6 +3587,8 @@
 
 <script setup lang="ts">
 import AccountRetrySettings from './AccountRetrySettings.vue'
+import AnthropicResponsesSettings from './AnthropicResponsesSettings.vue'
+import { readAnthropicResponses, writeAnthropicResponses } from './anthropicResponses'
 import { accountRetryValidationError, applyAccountRetrySettings, loadAccountRetrySettings } from '@/utils/accountRetry'
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -4444,6 +4452,7 @@ type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicResponses = ref(readAnthropicResponses())
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
@@ -5002,6 +5011,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
+  anthropicResponses.value = readAnthropicResponses()
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
   webSearchEmulationMode.value = 'default'
   if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'setup-token' || newAccount.type === 'apikey')) {
@@ -5069,6 +5079,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
     anthropicPassthroughEnabled.value = extra?.anthropic_passthrough === true
+    anthropicResponses.value = readAnthropicResponses(extra)
     anthropicAPIKeyAuthScheme.value = extra?.anthropic_apikey_auth_scheme === 'authorization_bearer'
       ? 'authorization_bearer'
       : 'x_api_key'
@@ -6536,10 +6547,11 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
-    // For Anthropic API Key accounts, handle passthrough mode + web search emulation in extra
+    // Anthropic API Key protocol settings
     if (props.account.platform === 'anthropic' && props.account.type === 'apikey') {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
+      writeAnthropicResponses(newExtra, anthropicResponses.value)
       if (anthropicPassthroughEnabled.value) {
         newExtra.anthropic_passthrough = true
       } else {

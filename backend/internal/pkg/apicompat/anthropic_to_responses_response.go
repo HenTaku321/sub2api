@@ -18,6 +18,11 @@ import (
 
 const anthropicThinkingEnvelopePrefix = "anthropic-thinking-v1:"
 
+func isSignedAnthropicThinking(block AnthropicContentBlock) bool {
+	return (block.Type == "thinking" && block.Signature != "") ||
+		(block.Type == "redacted_thinking" && block.Data != "")
+}
+
 func encodeAnthropicThinking(block AnthropicContentBlock) string {
 	// Only fields belonging to the signed thinking block are retained.
 	payload, _ := json.Marshal(struct {
@@ -50,6 +55,10 @@ func anthropicCacheCreationInputTokens(usage AnthropicUsage) int {
 // Responses API response. This is the reverse of ResponsesToAnthropic and
 // enables Anthropic upstream responses to be returned in OpenAI Responses format.
 func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
+	return AnthropicToResponsesResponseWithOptions(resp, ResponsesToAnthropicOptions{})
+}
+
+func AnthropicToResponsesResponseWithOptions(resp *AnthropicResponse, options ResponsesToAnthropicOptions) *ResponsesResponse {
 	id := resp.ID
 	if id == "" {
 		id = generateResponsesID()
@@ -66,11 +75,14 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 
 	var outputs []ResponsesOutput
 	var msgParts []ResponsesContentPart
+	// Signed blocks bind to their position in the assistant turn, including
+	// when an upstream returns a model alias we have never seen before.
+	preserveSignatures := options.PreserveThinkingSignatures || claude.IsOpus55(resp.Model) || claude.IsSonnet55(resp.Model) || claude.IsHaiku55(resp.Model) || claude.IsFable52(resp.Model) || claude.IsMythos52(resp.Model)
 
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking", "redacted_thinking":
-			if (claude.IsOpus55(resp.Model) || claude.IsSonnet55(resp.Model) || claude.IsHaiku55(resp.Model) || claude.IsFable52(resp.Model) || claude.IsMythos52(resp.Model)) && (block.Signature != "" || block.Data != "") {
+			if preserveSignatures && (block.Signature != "" || block.Data != "") {
 				item := ResponsesOutput{Type: "reasoning", ID: generateItemID(), EncryptedContent: encodeAnthropicThinking(block)}
 				if block.Thinking != "" {
 					item.Summary = []ResponsesSummary{{Type: "summary_text", Text: block.Thinking}}
@@ -89,7 +101,7 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 				})
 			}
 		case "text":
-			if (claude.IsOpus55(resp.Model) || claude.IsSonnet55(resp.Model) || claude.IsHaiku55(resp.Model) || claude.IsFable52(resp.Model) || claude.IsMythos52(resp.Model)) && block.Text != "" {
+			if preserveSignatures && block.Text != "" {
 				outputs = append(outputs, ResponsesOutput{Type: "message", ID: generateItemID(), Role: "assistant", Status: "completed", Content: []ResponsesContentPart{{Type: "output_text", Text: block.Text}}})
 				continue
 			}

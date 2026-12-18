@@ -1006,6 +1006,46 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(true)
   })
 
+  it('keeps Responses compatibility settings off by default for Anthropic API keys', async () => {
+    await submitApiKeyAccount('anthropic')
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    const extra = createAccountMock.mock.calls[0][0].extra ?? {}
+    expect(extra).not.toHaveProperty('anthropic_responses_remove_tools')
+    expect(extra).not.toHaveProperty('anthropic_responses_preserve_thinking_signatures')
+  })
+
+  it('submits only selected built-in tools and resets the Anthropic settings on platform change', async () => {
+    const wrapper = mountModal()
+    const panel = '[data-testid="anthropic-responses-settings"]'
+    expect(wrapper.find(panel).exists()).toBe(false)
+    await selectButtonByText(wrapper, 'admin.accounts.claudeConsole')
+    const settings = wrapper.get(panel)
+    expect(settings.findAll('input[type="checkbox"]')).toHaveLength(4)
+    expect(settings.findAll('input:checked')).toHaveLength(0)
+    expect(settings.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    await settings.get('input[value="file_search"]').setValue(true)
+    await settings.get('[role="switch"]').trigger('click')
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find(panel).exists()).toBe(false)
+    await selectButtonByText(wrapper, 'Anthropic')
+    await selectButtonByText(wrapper, 'admin.accounts.claudeConsole')
+    const reset = wrapper.get(panel)
+    expect(reset.findAll('input:checked')).toHaveLength(0)
+    expect(reset.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    await reset.get('input[value="web_search"]').setValue(true)
+    await reset.get('input[value="image_generation"]').setValue(true)
+    await reset.get('[role="switch"]').trigger('click')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('relay')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    expect(createAccountMock.mock.calls[0][0].extra).toMatchObject({
+      anthropic_responses_remove_tools: ['web_search', 'image_generation'],
+      anthropic_responses_preserve_thinking_signatures: true
+    })
+  })
+
   it('omits the OpenAI setting for non-OpenAI account creation', async () => {
     await submitApiKeyAccount('anthropic')
 

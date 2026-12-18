@@ -24,6 +24,49 @@ func requireObjectInputSchema(t *testing.T, schema json.RawMessage) map[string]j
 	return parsed
 }
 
+func TestResponsesToAnthropic_RemoveToolsRespectsChoice(t *testing.T) {
+	const search = "web_search_20250305"
+	options := ResponsesToAnthropicOptions{RemoveTools: []string{"web_search", "image_generation", "local_shell", "function"}}
+	for _, tc := range []struct {
+		name, choice string
+		other        *ResponsesTool
+		want         []string
+		wantChoice   string
+	}{
+		{"no choice", "", nil, nil, ""},
+		{"auto", `"auto"`, nil, nil, ""},
+		{"none", `"none"`, nil, nil, ""},
+		{"required only selected", `"required"`, nil, []string{search, "image_generation"}, `{"type":"any"}`},
+		{"required with alternative", `"required"`, &ResponsesTool{Type: "file_search"}, []string{"file_search"}, `{"type":"any"}`},
+		{"forced search", `{"type":"web_search"}`, nil, []string{search}, `{"type":"web_search"}`},
+		{"forced image", `{"type":"image_generation"}`, nil, []string{"image_generation"}, `{"type":"image_generation"}`},
+		{"same name function", `{"type":"function","name":"web_search"}`, &ResponsesTool{Type: "function", Name: "web_search"}, []string{""}, `{"type":"tool","name":"web_search"}`},
+		{"unknown type", "", &ResponsesTool{Type: "local_shell"}, []string{"local_shell"}, ""},
+		{"unknown choice", `{"type":"unknown"}`, nil, []string{search, "image_generation"}, `{"type":"unknown"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &ResponsesRequest{Input: json.RawMessage(`"hello"`), ToolChoice: json.RawMessage(tc.choice),
+				Tools: []ResponsesTool{{Type: "web_search_preview"}, {Type: "image_generation"}},
+			}
+			if tc.other != nil {
+				req.Tools = append(req.Tools, *tc.other)
+			}
+			out, err := ResponsesToAnthropicRequestWithOptions(req, options)
+			require.NoError(t, err)
+			var got []string
+			for _, tool := range out.Tools {
+				got = append(got, tool.Type)
+			}
+			require.Equal(t, tc.want, got)
+			if tc.wantChoice == "" {
+				require.Empty(t, out.ToolChoice)
+			} else {
+				require.JSONEq(t, tc.wantChoice, string(out.ToolChoice))
+			}
+		})
+	}
+}
+
 func TestResponsesToAnthropic_CustomGrammarToolUsesObjectSchema(t *testing.T) {
 	body := []byte(`{
 		"model": "gpt-5.2",

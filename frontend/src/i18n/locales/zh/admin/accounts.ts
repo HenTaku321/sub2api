@@ -1088,6 +1088,16 @@ export default {
         apiKeyAuthSchemeDesc: '选择转发到 Anthropic-compatible 上游时使用的 API Key 认证头。Ollama Cloud 使用 Authorization: Bearer。',
         apiKeyAuthSchemeXApiKey: 'x-api-key',
         apiKeyAuthSchemeBearer: 'Authorization: Bearer',
+        removeTools: '移除上游内置工具（多选）',
+        removeToolsDesc: '转发 Responses 请求前移除勾选的工具。客户端强制指定的工具和同名函数会保留。默认全部保留。',
+        tools: {
+          web_search: '联网搜索',
+          image_generation: '图片生成',
+          file_search: '云端文件搜索',
+          code_interpreter: '云端代码解释器'
+        },
+        preserveThinkingSignatures: '工具调用思考签名回传',
+        preserveThinkingSignaturesDesc: '上游提示工具调用缺少思考签名时可开启。通过 Responses 保留签名，在回传工具结果时一并发送。',
         webSearchEmulation: 'Web Search 模拟',
         webSearchEmulationDesc:
           '为该 API Key 账号启用 web search 模拟。客户端发送纯 web_search 请求时，由网关调用第三方搜索 API 并构造响应返回。默认跟随渠道配置。',

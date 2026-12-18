@@ -1134,6 +1134,49 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_long_context_billing_enabled).toBe(false)
   })
 
+  it('loads, updates and clears Anthropic Responses settings without changing other extra fields', async () => {
+    const account = buildAccount()
+    account.platform = 'anthropic'
+    account.credentials = { api_key: 'test-api-key', base_url: 'https://relay.example' }
+    account.extra = {
+      anthropic_passthrough: true,
+      anthropic_responses_remove_tools: ['file_search', 'code_interpreter'],
+      anthropic_responses_preserve_thinking_signatures: true
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const panel = '[data-testid="anthropic-responses-settings"]'
+    const settings = wrapper.get(panel)
+    expect(settings.findAll('input:checked').map(el => el.attributes('value'))).toEqual(['file_search', 'code_interpreter'])
+    expect(settings.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+    await settings.get('input[value="code_interpreter"]').setValue(false)
+    await settings.get('[role="switch"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledOnce()
+    const extra = updateAccountMock.mock.calls[0][1].extra
+    expect(extra.anthropic_responses_remove_tools).toEqual(['file_search'])
+    expect(extra).not.toHaveProperty('anthropic_responses_preserve_thinking_signatures')
+    expect(extra.anthropic_passthrough).toBe(true)
+    wrapper.unmount()
+
+    const reopened = mountModal({ ...account, extra })
+    expect(reopened.get(panel).findAll('input:checked')).toHaveLength(1)
+    expect(reopened.get(panel).get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    await reopened.get(panel).get('input[value="file_search"]').setValue(false)
+    await reopened.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(2)
+    expect(updateAccountMock.mock.calls[1][1].extra).not.toHaveProperty('anthropic_responses_remove_tools')
+    await reopened.setProps({ account: { ...account, id: 2, extra: {} } })
+    expect(reopened.get(panel).findAll('input:checked')).toHaveLength(0)
+    await reopened.setProps({ account: { ...account, type: 'oauth' } })
+    expect(reopened.find(panel).exists()).toBe(false)
+    await reopened.setProps({ account: buildAccount() })
+    expect(reopened.find(panel).exists()).toBe(false)
+  })
+
   it('loads and clears the OAuth-only Codex namespace flatten toggle', async () => {
     const account = buildAccount()
     account.type = 'oauth'
