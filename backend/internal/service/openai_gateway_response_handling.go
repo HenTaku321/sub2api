@@ -1208,7 +1208,7 @@ func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {
 
 func openAICompatPayloadWithEventType(payload, eventType string) string {
 	eventType = strings.TrimSpace(eventType)
-	if eventType == "" && strings.Contains(payload, `"code"`) {
+	if eventType == "" {
 		if hit, _, _ := detectOpenAICyberPolicy([]byte(payload)); hit {
 			eventType = "error"
 		}
@@ -1228,9 +1228,12 @@ func openAICompatPayloadWithEventType(payload, eventType string) string {
 
 func effectiveOpenAISSEEventType(payload []byte, eventType string) string {
 	if payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String()); payloadType != "" {
+		if strings.Contains(strings.ToLower(payloadType), "cyber") || strings.HasSuffix(payloadType, "_error") {
+			return "error"
+		}
 		return payloadType
 	}
-	if eventType == "" && bytes.Contains(payload, []byte(`"code"`)) {
+	if eventType == "" {
 		if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 			return "error"
 		}

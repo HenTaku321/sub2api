@@ -119,7 +119,7 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamModel string,
 ) *UpstreamFailoverError {
 	// Do not let a custom temporary-unschedule rule override a policy rejection.
-	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+	if hit, _, _ := detectCyberError(respBody, true); hit {
 		return nil
 	}
 	if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {

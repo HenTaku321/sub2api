@@ -396,7 +396,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			probeBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
-			if hit, _, _ := detectOpenAICyberPolicy(probeBody); hit {
+			if hit, _, _ := detectCyberError(probeBody, true); hit {
 				return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
 			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, probeBody); ruleErr != nil {
@@ -766,7 +766,7 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 }
 
 func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte) bool {
-	if hit, _, _ := detectOpenAICyberPolicy(responseBody); hit {
+	if hit, _, _ := detectCyberError(responseBody, true); hit {
 		return false
 	}
 	if isOpenAIContextWindowError("", responseBody) {

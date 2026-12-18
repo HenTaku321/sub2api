@@ -465,6 +465,9 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
+		if s.writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, respBody, writeAnthropicError) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		// Prefer explicit decrypt errors; also strip once on any 400 when the
 		// outbound body still carries reasoning.encrypted_content (account
 		// switch often returns opaque "Upstream error: 400").
@@ -494,7 +497,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
-		if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+		if hit, _, _ := detectCyberError(respBody, true); hit {
 			return s.handleAnthropicErrorResponse(resp, c, account, billingModel)
 		}
 		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
@@ -676,7 +679,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				UpstreamOutTok: usage.OutputTokens,
 			})
 			clientMsg := s.openAICyberClientMessage(c, account, msg)
-			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			writeAnthropicError(c, cyberClientStatus(code), "invalid_request_error", clientMsg)
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)

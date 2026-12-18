@@ -155,6 +155,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				UpstreamURL: safeUpstreamURL(upstreamReq.URL.String()),
 			})
 		}
+		if stopRelayCyber(c, account, resp, writeChatCompletionsError) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
 				_ = resp.Body.Close()

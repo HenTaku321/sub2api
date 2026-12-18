@@ -747,15 +747,13 @@ func normalizeOpenAIImageSizeTier(size string) string {
 var errOpenAIImagesCyberPolicy = errors.New("openai images cyber_policy detected")
 
 func markBufferedOpenAIImagesCyberPolicy(c *gin.Context, status int, body []byte) bool {
-	if !bytes.Contains(body, []byte(`"code"`)) {
-		return false
-	}
+
 	if !bodyHasSSEFraming(body) {
 		return markOpenAICyberPolicyEvent(c, body, status, nil)
 	}
 	hit := false
 	forEachOpenAISSEDataPayload(string(body), func(data []byte) {
-		if !hit && bytes.Contains(data, []byte(`"code"`)) {
+		if !hit {
 			hit = markOpenAICyberPolicyEvent(c, data, status, nil)
 		}
 	})
@@ -1258,7 +1256,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 		}
 		mergeOpenAIUsage(&usage, dataBytes)
-		if bytes.Contains(dataBytes, []byte(`"code"`)) && markOpenAICyberPolicyEvent(c, dataBytes, resp.StatusCode, &usage) {
+		if markOpenAICyberPolicyEvent(c, dataBytes, resp.StatusCode, &usage) {
 			discardRawEvent()
 			streamErr = errOpenAIImagesCyberPolicy
 			return

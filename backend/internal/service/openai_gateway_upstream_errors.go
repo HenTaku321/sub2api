@@ -314,7 +314,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	// cyber_policy is request-scoped even when an intermediary wraps the
 	// provider response in a retryable 5xx status. Never punish or rotate the
 	// selected credential for it.
-	if hit, _, _ := detectOpenAICyberPolicy(upstreamBody); hit {
+	if hit, _, _ := detectCyberError(upstreamBody, true); hit {
 		return false
 	}
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {

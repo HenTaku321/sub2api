@@ -137,7 +137,7 @@ func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrTyp
 		return
 	}
 	opsMessage := message
-	if code == "cyber_policy" {
+	if GetOpsCyberPolicy(c) != nil || code == "cyber_policy" {
 		opsMessage = c.GetString(OpsUpstreamErrorMessageKey)
 		if opsMessage == "" {
 			opsMessage = openAICyberFallbackMessage

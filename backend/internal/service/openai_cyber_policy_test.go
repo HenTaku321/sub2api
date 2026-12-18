@@ -73,7 +73,8 @@ func TestDetectOpenAICyberPolicy(t *testing.T) {
 		{"flat SSE error", `{"type":"error","code":"cyber_policy","message":"blocked"}`, true, "blocked"},
 		{"mixed envelope", `{"error":{"code":"server_error"},"response":{"error":{"code":"cyber_policy","message":"blocked"}}}`, true, "blocked"},
 		{"content_policy not cyber", `{"error":{"code":"content_policy","message":"x"}}`, false, ""},
-		{"safety message not cyber", `{"error":{"type":"safety_error","message":"high-risk cyber activity"}}`, false, ""},
+		{"normal delta", `{"type":"response.output_text.delta","delta":"cyber"}`, false, ""},
+		{"normal message", `{"message":"cyber","input":"cyber","error":null}`, false, ""},
 		{"empty", ``, false, ""},
 		{"upstream_error", `{"error":{"code":"upstream_error"}}`, false, ""},
 	}
@@ -86,5 +87,26 @@ func TestDetectOpenAICyberPolicy(t *testing.T) {
 				require.Equal(t, tc.msg, msg)
 			}
 		})
+	}
+}
+
+func TestRelayCyberClassification(t *testing.T) {
+	for _, tc := range []struct{ payload, code string }{
+		{`{"error":{"type":"safety_error","message":"high-risk cyber activity"}}`, cyberWarning},
+		{`{"error":{"type":"CyBerSecurity"}}`, cyberWarning},
+		{`{"code":"cyber_policy","message":"This session is blocked by cyber-security policy"}`, cyberSessionBlocked},
+		{`{"message":"该会话已被网络安全策略屏蔽，请开启新会话"}`, cyberSessionBlocked},
+		{`{"error":"Cyber alert"}`, cyberWarning},
+		{`{"error":{"code":"Cyber_Policy"}}`, "cyber_policy"},
+		{"CYBER", cyberWarning},
+		{`{"error":{"message":"invalid field"},"input":"cyber"}`, ""},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		require.Equal(t, tc.code != "", markOpenAICyberPolicyEvent(c, []byte(tc.payload), 403, nil))
+		m := GetOpsCyberPolicy(c)
+		require.Equal(t, tc.code == "cyber_policy", m.IsPolicyHit())
+		if m != nil {
+			require.Equal(t, tc.code, m.Code)
+		}
 	}
 }

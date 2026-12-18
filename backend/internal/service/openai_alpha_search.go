@@ -92,7 +92,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+		if hit, _, _ := detectCyberError(respBody, true); hit {
 			s.WriteAlphaSearchResponse(c, http.StatusBadRequest, nil, respBody)
 			return nil, nil
 		}
@@ -568,7 +568,7 @@ func isOpenAIAlphaSearchEndpointUnsupported(account *Account, statusCode int) bo
 // isOpenAIAlphaSearchRequestScoped400 reports 400s that blame the request rather
 // than the account/endpoint, which main passes through without rotating.
 func isOpenAIAlphaSearchRequestScoped400(upstreamMessage string, responseBody []byte) bool {
-	if hit, _, _ := detectOpenAICyberPolicy(responseBody); hit {
+	if hit, _, _ := detectCyberError(responseBody, true); hit {
 		return true
 	}
 	return isOpenAIContextWindowError(upstreamMessage, responseBody)

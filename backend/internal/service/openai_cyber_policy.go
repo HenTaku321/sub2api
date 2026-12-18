@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,7 +28,7 @@ var errOpenAICyberPolicyForwarded = errors.New("openai cyber_policy forwarded to
 
 // CyberPolicyMark 记录一次 cyber_policy 硬阻断的上游证据。
 type CyberPolicyMark struct {
-	Code           string // 固定 "cyber_policy"
+	Code           string // Normalized rejection code
 	Message        string // 上游 error.message
 	Body           string // 上游 response.failed / 400 原始 body（已截断；未脱敏，ops_error 落库由 sanitizeErrorBodyForStorage、风控日志由 redactContentModerationSecrets 统一脱敏）
 	UpstreamStatus int    // 上游 HTTP 状态（流式=200，非流式=400）
@@ -44,7 +45,9 @@ func MarkOpsCyberPolicy(c *gin.Context, mark CyberPolicyMark) {
 	if GetOpsCyberPolicy(c) != nil {
 		return
 	}
-	mark.Code = "cyber_policy"
+	if mark.Code == "" {
+		mark.Code = "cyber_policy"
+	}
 	mark.Message = strings.TrimSpace(mark.Message)
 	mark.Body = strings.TrimSpace(mark.Body)
 	c.Set(opsCyberPolicyKey, &mark)
@@ -76,24 +79,99 @@ func ClearOpsCyberPolicy(c *gin.Context) {
 	c.Set(opsCyberPolicyKey, (*CyberPolicyMark)(nil))
 }
 
-// detectOpenAICyberPolicy 精确识别 cyber_policy（对齐 codex api_bridge.rs:145 /
-// sse/responses.rs:529）。命中返回 (true, "cyber_policy", message)。
+const (
+	cyberSessionBlocked = "session_blocked_by_cyber_policy"
+	cyberWarning        = "cyber_warning"
+)
+
+// A relay warning stops forwarding, but only an explicit new policy hit
+// belongs in the moderation and session-block workflows.
+func (m *CyberPolicyMark) IsPolicyHit() bool {
+	return m != nil && (m.Code == "cyber_policy" || m.Code == "")
+}
+func (m *CyberPolicyMark) ClientStatus() int { return cyberClientStatus(m.Code) }
+func CyberOpsMessage(a *Account, m *CyberPolicyMark) string {
+	return sanitizeOpenAICyberPolicyClientMessage(a, m.Message, true)
+}
+func cyberClientStatus(code string) int {
+	if code == cyberSessionBlocked {
+		return http.StatusForbidden
+	}
+	return http.StatusBadRequest
+}
+
+func classifyCyberError(code, typ, msg string) string {
+	text := strings.ToLower(code + " " + typ + " " + msg)
+	chinese := strings.Contains(text, "网络安全") && (strings.Contains(text, "屏蔽") || strings.Contains(text, "拒绝") || strings.Contains(text, "拦截") || strings.Contains(text, "策略") || strings.Contains(text, "阻止") || strings.Contains(text, "封禁") || strings.Contains(text, "警告"))
+	if !chinese && !strings.Contains(text, "cyber") {
+		return ""
+	}
+	if (strings.Contains(text, "session") && (strings.Contains(text, "block") || strings.Contains(text, "start a new session"))) || (strings.Contains(text, "会话") && (strings.Contains(text, "屏蔽") || strings.Contains(text, "新会话") || strings.Contains(text, "封禁"))) {
+		return cyberSessionBlocked
+	}
+	if strings.EqualFold(strings.TrimSpace(code), "cyber_policy") {
+		return "cyber_policy"
+	}
+	return cyberWarning
+}
+
+// Inspect only error envelopes, never prompts, choices, deltas or model output.
+// HTTP failures may also be unstructured or omit the error wrapper.
 func detectOpenAICyberPolicy(payload []byte) (bool, string, string) {
+	return detectCyberError(payload, false)
+}
+func detectCyberError(payload []byte, httpFailure bool) (bool, string, string) {
+	raw := bytes.TrimSpace(payload)
+	if len(raw) == 0 {
+		return false, "", ""
+	}
+	if raw[0] != '{' {
+		if httpFailure && raw[0] != '[' {
+			msg := strings.TrimSpace(string(raw))
+			if raw[0] == '"' {
+				_ = json.Unmarshal(raw, &msg)
+			}
+			if code := classifyCyberError("", "", msg); code != "" {
+				return true, code, truncateString(msg, 2048)
+			}
+		}
+		return false, "", ""
+	}
+	if !httpFailure && !bytes.Contains(raw, []byte(`"error"`)) && !bytes.Contains(raw, []byte(`"code"`)) && !bytes.Contains(raw, []byte("_error")) && !bytes.Contains(raw, []byte("response.failed")) && !bytes.Contains(bytes.ToLower(raw[:min(len(raw), 128)]), []byte("cyber")) {
+		return false, "", ""
+	}
+	var best, message string
 	for _, prefix := range []string{"error.", "response.error.", ""} {
-		if !strings.EqualFold(strings.TrimSpace(gjson.GetBytes(payload, prefix+"code").String()), "cyber_policy") {
+		code := gjson.GetBytes(raw, prefix+"code").Str
+		typ := gjson.GetBytes(raw, prefix+"type").Str
+		if prefix == "" && !httpFailure && code == "" && typ != "error" && typ != "response.failed" && !strings.HasSuffix(typ, "_error") && !strings.Contains(strings.ToLower(typ), "cyber") && gjson.GetBytes(raw, "error").Type == gjson.Null {
 			continue
 		}
-		msg := strings.TrimSpace(gjson.GetBytes(payload, prefix+"message").String())
-		if msg == "" {
-			msg = extractOpenAISSEErrorMessage(payload)
+		m := gjson.GetBytes(raw, prefix+"message")
+		if prefix != "" && m.Type != gjson.String {
+			m = gjson.GetBytes(raw, strings.TrimSuffix(prefix, "."))
 		}
-		return true, "cyber_policy", msg
+		msg := strings.TrimSpace(m.Str)
+		kind := classifyCyberError(code, typ, msg)
+		if kind == "" {
+			continue
+		}
+		if msg == "" {
+			msg = extractOpenAISSEErrorMessage(raw)
+		}
+		msg = truncateString(msg, 2048)
+		if kind == cyberSessionBlocked {
+			return true, kind, msg
+		}
+		if best == "" || kind == "cyber_policy" {
+			best, message = kind, msg
+		}
 	}
-	return false, "", ""
+	return best != "", best, message
 }
 
 func markOpenAICyberPolicyEvent(c *gin.Context, payload []byte, upstreamStatus int, usage *OpenAIUsage) bool {
-	hit, code, message := detectOpenAICyberPolicy(payload)
+	hit, code, message := detectCyberError(payload, upstreamStatus >= 400)
 	if !hit {
 		return false
 	}
@@ -173,16 +251,13 @@ func redactOpenAIAccountErrorText(account *Account, message string, redactIdenti
 
 // Only change the outgoing warning fields, leaving the original mark, usage and other frames intact.
 func (s *OpenAIGatewayService) sanitizeOpenAICyberPolicyPayloadForClient(c *gin.Context, account *Account, payload []byte) []byte {
-	if !bytes.Contains(payload, []byte(`"code"`)) {
-		return payload
-	}
 	if hit, _, _ := detectOpenAICyberPolicy(payload); !hit {
 		return payload
 	}
 	redact := s.cyberPolicyRedactionEnabled(c)
-	for _, path := range []string{"error.message", "response.error.message", "message"} {
+	for _, path := range []string{"error.message", "response.error.message", "message", "error", "response.error"} {
 		value := gjson.GetBytes(payload, path)
-		if !value.Exists() {
+		if value.Type != gjson.String {
 			continue
 		}
 		message := sanitizeOpenAICyberPolicyClientMessage(account, value.Str, redact)
@@ -197,15 +272,15 @@ func (s *OpenAIGatewayService) sanitizeOpenAICyberPolicyPayloadForClient(c *gin.
 }
 
 func markCCStreamCyberPolicy(c *gin.Context, payload string, status int, usage *OpenAIUsage) bool {
-	// Skip normal token deltas, but accept flat errors without an "error" envelope.
-	return strings.Contains(payload, `"code"`) && markOpenAICyberPolicyEvent(c, []byte(payload), status, usage)
+
+	return markOpenAICyberPolicyEvent(c, []byte(payload), status, usage)
 }
 
 // Some relays answer a streaming request with a single JSON error instead of
 // SSE. Only accept a complete, structured policy rejection as an extra frame.
 func bareOpenAICyberWarning(line string) bool {
 	line = strings.TrimSpace(line)
-	if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"code"`) || !gjson.Valid(line) {
+	if !strings.HasPrefix(line, "{") || !gjson.Valid(line) {
 		return false
 	}
 	hit, _, _ := detectOpenAICyberPolicy([]byte(line))
@@ -238,7 +313,7 @@ func (s *OpenAIGatewayService) writeOpenAICompatCyberPolicyResponse(c *gin.Conte
 		return false
 	}
 	msg := s.openAICyberHTTPMessage(c, account, GetOpsCyberPolicy(c))
-	writeError(c, http.StatusBadRequest, "invalid_request_error", msg)
+	writeError(c, cyberClientStatus(GetOpsCyberPolicy(c).Code), "invalid_request_error", msg)
 	return true
 }
 
@@ -258,11 +333,11 @@ func (s *OpenAIGatewayService) writeMarkedOpenAICyberPolicyResponse(c *gin.Conte
 	MarkResponseCommitted(c)
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	if StopOpenAICompactSSEKeepaliveCommitted(c) || gatewaySSEStarted(c) {
-		writeOpenAICompactSSEFailureWithCode(c, http.StatusBadRequest, mark.Code, msg)
+		writeOpenAICompactSSEFailureWithCode(c, cyberClientStatus(mark.Code), mark.Code, msg)
 		return
 	}
 	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), nil)
-	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+	c.JSON(cyberClientStatus(mark.Code), gin.H{"error": gin.H{
 		"type": "invalid_request_error", "code": mark.Code, "message": msg,
 	}})
 }
@@ -274,11 +349,45 @@ func (s *OpenAIGatewayService) relayOpenAICyberPolicyHTTPError(c *gin.Context, a
 	}
 	mark := GetOpsCyberPolicy(c)
 	event, _ := json.Marshal(gin.H{
-		"type": "error", "sequence_number": 0, "status": http.StatusBadRequest,
+		"type": "error", "sequence_number": 0, "status": cyberClientStatus(mark.Code),
 		"error": gin.H{"type": "invalid_request_error", "code": mark.Code, "message": s.openAICyberClientMessage(c, account, mark.Message)},
 	})
 	if write(event) == nil {
 		markOpenAIWSClientVisibleFailure(c, "error", event)
+	}
+	return true
+}
+
+// Inspect only HTTP failures before provider-specific repair, rotation and
+// health policies. Preserve the unread tail and Close for ordinary responses.
+type cyberReplayBody struct {
+	io.Reader
+	io.Closer
+}
+
+func stopRelayCyber(c *gin.Context, a *Account, resp *http.Response, write compatErrorWriter) bool {
+	if c == nil || resp == nil || resp.StatusCode < 400 || resp.Body == nil {
+		return false
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, gatewayUpstreamErrorBodyReadLimit))
+	hit, code, msg := detectCyberError(body, true)
+	if !hit {
+		resp.Body = cyberReplayBody{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
+		return false
+	}
+	_ = resp.Body.Close()
+	msg = sanitizeOpenAICyberPolicyClientMessage(a, msg, true)
+	setOpsUpstreamError(c, resp.StatusCode, msg, "")
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: a.ID, AccountName: a.Name, Platform: a.Platform, Kind: "http_error", Reason: code, Message: msg, UpstreamStatusCode: resp.StatusCode})
+	MarkResponseCommitted(c)
+	c.Writer.Header().Del("Retry-After")
+	status := cyberClientStatus(code)
+	if gatewaySSEStarted(c) {
+		writeOpenAICompactSSEFailureWithCode(c, status, code, msg)
+	} else if write != nil {
+		write(c, status, "invalid_request_error", msg)
+	} else {
+		c.JSON(status, gin.H{"error": gin.H{"code": status, "status": "PERMISSION_DENIED", "message": msg}})
 	}
 	return true
 }

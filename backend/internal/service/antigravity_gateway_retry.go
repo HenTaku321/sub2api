@@ -643,6 +643,9 @@ urlFallbackLoop:
 				return nil, fmt.Errorf("upstream request failed after retries: %w", err)
 			}
 
+			if stopRelayCyber(p.c, p.account, resp, writeAnthropicError) {
+				return nil, errOpenAICyberPolicyForwarded
+			}
 			// 统一处理错误响应
 			if resp.StatusCode >= 400 {
 				respBody := s.readUpstreamErrorBody(resp)

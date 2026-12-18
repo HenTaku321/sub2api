@@ -177,6 +177,9 @@ func (s *GatewayService) ForwardAsResponses(
 				UpstreamURL: safeUpstreamURL(upstreamReq.URL.String()),
 			})
 		}
+		if stopRelayCyber(c, account, resp, writeResponsesError) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
 				_ = resp.Body.Close()

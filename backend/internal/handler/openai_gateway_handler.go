@@ -3826,7 +3826,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnUpstreamModel = turnRequestedModel
 				}
 				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
-				cyberMarked := service.GetOpsCyberPolicy(c) != nil
+				cyberMarked := service.GetOpsCyberPolicy(c).IsPolicyHit()
 				h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash)
 				cyberBlockedThisConn, cyberBlockPendingAfterFailover = advanceOpenAIWSCyberBlockState(
 					cyberBlockedThisConn,
@@ -5270,14 +5270,25 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		ClientIP:        clientIPStr,
 		CreatedAt:       time.Now(),
 	}
-	cyberLogOnly := h.cyberPolicyLogOnly(c, apiKey)
-	if gwSvc != nil && apiKey != nil && !cyberLogOnly {
+	cyberLogOnly := !mark.IsPolicyHit() || h.cyberPolicyLogOnly(c, apiKey)
+	if mark.IsPolicyHit() && gwSvc != nil && apiKey != nil && !cyberLogOnly {
 		block := buildCyberSessionBlock(apiKey.ID, c, cyberBlockBody)
 		if len(block.Keys) > 0 {
 			blockCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			gwSvc.MarkCyberSessionBlocked(blockCtx, block)
 			cancel()
 		}
+	}
+	if opsSvc != nil {
+		entry := buildCyberPolicyOpsErrorEntry(opsMeta, mark)
+		entry.ErrorMessage = service.CyberOpsMessage(account, mark)
+		entry.UpstreamModel = upstreamModel
+		entry.ErrorBody = ""
+		if !mark.IsPolicyHit() {
+			entry.ErrorType = mark.Code
+			entry.StatusCode = mark.ClientStatus()
+		}
+		enqueueOpsErrorLog(opsSvc, entry)
 	}
 	var cyberUsageCtx context.Context
 	if forwardErrored {
@@ -5286,7 +5297,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if cmSvc != nil {
+		if mark.IsPolicyHit() && cmSvc != nil {
 			cmSvc.RecordCyberPolicyEvent(ctx, service.CyberPolicyRecordInput{
 				LogOnly:         cyberLogOnly,
 				RequestID:       requestID,
@@ -5328,9 +5339,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				ChannelUsageFields: channelFields,
 			})
 		}
-		if opsSvc != nil {
-			enqueueOpsErrorLog(opsSvc, buildCyberPolicyOpsErrorEntry(opsMeta, mark))
-		}
+
 	}()
 }
 

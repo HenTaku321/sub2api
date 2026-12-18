@@ -1219,7 +1219,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 			// Policy errors take precedence over all same-account recovery paths.
-			if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+			if hit, _, _ := detectCyberError(respBody, true); hit {
 				return s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel)
 			}
 			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {

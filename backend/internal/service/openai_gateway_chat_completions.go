@@ -432,7 +432,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
-		if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+		if hit, _, _ := detectCyberError(respBody, true); hit {
 			return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
 		}
 		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
@@ -771,7 +771,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 				UpstreamOutTok: usage.OutputTokens,
 			})
 			clientMsg := s.openAICyberClientMessage(c, account, msg)
-			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			writeChatCompletionsError(c, cyberClientStatus(code), "invalid_request_error", clientMsg)
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)

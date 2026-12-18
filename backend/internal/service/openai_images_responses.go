@@ -104,7 +104,7 @@ func (e *OpenAIImagesUpstreamError) clientMessage() string {
 // IsOpenAIImagesRetryableUpstreamError reports whether an Images error is an
 // upstream server failure that may be retried on another account.
 func IsOpenAIImagesRetryableUpstreamError(err *OpenAIImagesUpstreamError) bool {
-	return err != nil && err.StatusCode >= http.StatusInternalServerError && !strings.EqualFold(strings.TrimSpace(err.Code), "cyber_policy")
+	return err != nil && err.StatusCode >= http.StatusInternalServerError && classifyCyberError(err.Code, err.ErrorType, err.Message) == ""
 }
 
 func openAIImagesSSEErrorStatus(errType, code string) int {
@@ -112,8 +112,8 @@ func openAIImagesSSEErrorStatus(errType, code string) int {
 	code = strings.ToLower(strings.TrimSpace(code))
 
 	switch {
-	case code == "cyber_policy":
-		return http.StatusBadRequest
+	case classifyCyberError(code, errType, "") != "":
+		return cyberClientStatus(classifyCyberError(code, errType, ""))
 	case strings.Contains(errType, "rate_limit"), strings.Contains(code, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "authentication"), strings.Contains(code, "invalid_api_key"), code == "unauthorized":
@@ -1485,7 +1485,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		if !gjson.ValidBytes(dataBytes) {
 			return
 		}
-		if bytes.Contains(dataBytes, []byte(`"code"`)) && markOpenAICyberPolicyEvent(c, dataBytes, resp.StatusCode, &usage) {
+		if markOpenAICyberPolicyEvent(c, dataBytes, resp.StatusCode, &usage) {
 			processDataErr = errOpenAIImagesCyberPolicy
 			return
 		}

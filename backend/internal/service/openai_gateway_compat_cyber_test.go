@@ -56,6 +56,17 @@ func TestOpenAICyberPolicyStopsTokenEstimationAndEmbeddingFailover(t *testing.T)
 			mark := GetOpsCyberPolicy(c)
 			require.NotNil(t, mark)
 			require.Equal(t, tc.status, mark.UpstreamStatus)
+			if tc.name == "blocked" || tc.name == "plain" || tc.name == "message_sse" {
+				require.False(t, mark.IsPolicyHit())
+				require.NotContains(t, rec.Body.String(), "try again")
+				if tc.name == "blocked" {
+					require.Equal(t, 403, rec.Code)
+					require.Contains(t, rec.Body.String(), "网络安全")
+				} else {
+					require.Contains(t, rec.Body.String(), "Cyber warning")
+				}
+				return
+			}
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Empty(t, rec.Header().Get("Retry-After"))
 			require.Equal(t, 1, strings.Count(rec.Body.String(), "Policy blocked"))
@@ -77,6 +88,9 @@ func TestOpenAICyberPolicyStopsAllResponsesRetries(t *testing.T) {
 			payload string
 			stream  bool
 		}{
+			{"blocked", 403, `{"message":"该会话已被网络安全策略屏蔽，请开启新会话 / This session is blocked by cyber-security policy, please start a new session"}`, false},
+			{"plain", 503, "Cyber warning", false},
+			{"message_sse", 200, "data: " + `{"error":{"message":"Cyber warning"}}` + "\n\ndata: " + late + "\n\n", true},
 			{"field_repair", 400, warning, false},
 			{"rate_limit", 429, warning, false},
 			{"proxy_error", 503, warning, false},
