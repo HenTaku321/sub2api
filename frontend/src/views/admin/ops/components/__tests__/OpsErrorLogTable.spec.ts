@@ -125,6 +125,38 @@ describe('OpsErrorLogTable i18n keys exist in the errorLog namespace', () => {
 
 
 describe('inline retries', () => {
+  it('opens saved request details from the row and error messages without toggling attempts', async () => {
+    const wrapper = mountTable({
+      id: 72, outcome: 'failed', attempt_trace_id: 'saved',
+      attempts: [{ upstream_status_code: 503, message: 'provider busy' }],
+    })
+    await wrapper.setProps({ showOutcome: true })
+    await wrapper.get('tbody tr').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[72]])
+    expect(wrapper.find('.attempts').exists()).toBe(false)
+    await wrapper.get('tbody .error-col-message [title="provider busy"]').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[72], [72]])
+    await wrapper.get('.trace-action').trigger('click')
+    await wrapper.get('.attempts .attempt-message button').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[72], [72], [72]])
+    expect(wrapper.get('.trace-action').attributes('aria-expanded')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('only opens details after a live request has been saved', async () => {
+    const wrapper = mountTable({ id: 0, outcome: 'live', attempt_trace_id: 'trace', attempts: [{ message: 'temporary' }] })
+    await wrapper.setProps({ showOutcome: true })
+    await wrapper.get('tbody tr').trigger('click')
+    expect(wrapper.find('.attempts .attempt-message button').exists()).toBe(false)
+    await wrapper.get('.attempts .attempt-message').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toBeUndefined()
+    await wrapper.setProps({ rows: [{ ...wrapper.props('rows')[0], id: 91, outcome: 'recovered' }] })
+    await wrapper.get('tbody tr').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[91]])
+    expect(wrapper.find('.attempts').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('keeps the usage action column in flow and the full-width trace aligned with visible columns', async () => {
     const wrapper = mountTable({
       client_ip: '127.0.0.1',
@@ -225,9 +257,11 @@ describe('inline retries', () => {
     await wrapper.get('thead .error-col-status').trigger('click')
     expect(wrapper.emitted('sort')?.[0][0]).toEqual('status_code')
     await wrapper.get('tbody tr').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[1]])
+    await wrapper.get('.trace-action').trigger('click')
     await wrapper.get('.attempts button').trigger('click')
     expect(wrapper.emitted('userClick')).toEqual([[4, 'user@example.com']])
-    expect(wrapper.emitted('openErrorDetail')).toBeUndefined()
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[1]])
     wrapper.unmount()
   })
 })

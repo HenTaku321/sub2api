@@ -31,7 +31,8 @@
         @rowClick="openRow"
       >
         <template #full-row="{ row }">
-          <OpsAttemptRows :row="row.parent" :now="now ?? Date.now()" :query="query" :account="account" :status="status">
+          <OpsAttemptRows :row="row.parent" :now="now ?? Date.now()" :query="query" :account="account" :status="status"
+            @open-detail="openRow(row.parent)">
             <button v-if="userClickable && row.parent.user_id && row.parent.user_email" type="button"
               class="text-primary-600 hover:underline dark:text-primary-400" :title="t('admin.usage.clickToViewBalance')"
               @click.stop="emit('userClick', row.parent.user_id, row.parent.user_email)">
@@ -185,7 +186,7 @@
 
         <template #cell-message="{ row }">
           <div v-if="showOutcome" class="compact-field space-y-0.5">
-            <div class="truncate" :title="summary(row)">{{ summary(row) || '—' }}</div>
+            <div class="truncate" :class="{ 'hover:underline': row.id > 0 }" :title="summary(row)">{{ summary(row) || '—' }}</div>
             <button type="button" class="trace-action" :aria-expanded="isOpen(row)"
               :title="t('admin.ops.errorLog.attempts')" @click.stop="toggle(row)">
               <span class="truncate">{{ actionLabel(row) }}</span>
@@ -223,7 +224,8 @@
             type="button"
             class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-600 dark:hover:text-primary-400"
             :title="t('admin.ops.errorLog.details')"
-            @click.stop="emit('openErrorDetail', row.id)"
+            aria-haspopup="dialog"
+            @click.stop="openRow(row)"
           >
             <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
           </button>
@@ -419,8 +421,8 @@ function toggle(row: OpsErrorLog) {
 }
 function openRow(row: OpsErrorLog | DetailRow) {
   if (isDetail(row)) return
-  if (props.showOutcome) toggle(row)
-  else if (row.id > 0) emit('openErrorDetail', row.id)
+  if (row.id > 0) emit('openErrorDetail', row.id)
+  else if (props.showOutcome) toggle(row)
 }
 const summary = (row: OpsErrorLog) => lastAttempt(row)?.message || row.message
 const tableRows = computed(() => {

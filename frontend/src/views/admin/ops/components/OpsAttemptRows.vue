@@ -21,7 +21,12 @@
           </button>
           <strong v-if="a.account_id" class="max-w-full truncate font-semibold text-gray-800 dark:text-gray-200 md:max-w-[15rem]" :title="a.account_name">#{{ a.account_id }} {{ a.account_name }}</strong>
           <span v-if="a.upstream_model" class="max-w-full truncate text-gray-500 dark:text-gray-400 md:max-w-[13rem]" :title="a.upstream_model">{{ a.upstream_model }}</span>
-          <span class="min-w-0 flex-[1_1_16rem] whitespace-normal text-gray-700 dark:text-gray-200">{{ a.message || '—' }}</span>
+          <div class="attempt-message min-w-0 flex-[1_1_16rem] whitespace-normal text-gray-700 dark:text-gray-200">
+            <button v-if="row.id > 0 && a.message" type="button" aria-haspopup="dialog"
+              class="text-left hover:text-primary-600 hover:underline dark:hover:text-primary-400"
+              :title="t('admin.ops.errorLog.details')" @click="emit('openDetail')">{{ a.message }}</button>
+            <template v-else>{{ a.message || '—' }}</template>
+          </div>
           <div v-if="a.decision" class="flex flex-wrap gap-x-1.5 gap-y-1 tabular-nums text-primary-700 dark:text-primary-300">
             <span>{{ t('admin.ops.errorDetail.actions.' + a.decision.action) }}</span>
             <span v-if="a.decision.retry_count">{{ a.decision.retry_count }}{{ (a.decision.retry_limit || 0) > 0 ? '/' + a.decision.retry_limit : '' }}</span>
@@ -52,6 +57,7 @@ import { groupAttempts, lastAttempt, matchesAttempt, remainingDelay } from '@/ut
 import { statusCodeBadgeClass } from '@/utils/errorBadges'
 
 const props = defineProps<{ row: OpsErrorLog; now: number; account?: number | null; status?: number | null; query?: string }>()
+const emit = defineEmits<{ (e: 'openDetail'): void }>()
 const { t } = useI18n()
 const events = computed(() => props.row.attempts || [])
 const groups = computed(() => groupAttempts(events.value))
