@@ -10,7 +10,7 @@
       <div v-for="group in groups" :key="group.index" class="relative border-t border-gray-200/70 py-1.5 dark:border-dark-700">
         <span class="absolute -left-[14px] top-4 w-2.5 border-t-2 border-gray-200 dark:border-dark-600" />
         <div v-for="(a, i) in expanded.has(group.index) ? group.items : [group.last]" :key="i"
-          class="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded px-2 py-1" :class="matches(a) && 'bg-amber-100 dark:bg-amber-900/40'">
+          class="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded px-2 py-1" :class="{ 'bg-amber-100 dark:bg-amber-900/40': matches(a) }">
           <time v-if="a.at_unix_ms" class="font-mono text-gray-500 dark:text-gray-400">{{ clock(a.at_unix_ms) }}</time>
           <strong v-if="a.account_id" class="break-all">#{{ a.account_id }} {{ a.account_name }}</strong>
           <span v-if="a.upstream_model" class="break-all text-gray-500 dark:text-gray-400">{{ a.upstream_model }}</span>
