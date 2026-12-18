@@ -651,6 +651,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			return
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		service.BindRelayCyberService(c, h.openAIGatewayService)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature
 		// 注意：Gemini 原生 API 的 thoughtSignature 与具体上游账号强相关；跨账号透传会导致 400。
@@ -751,6 +752,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
+		}
+		if service.GetOpsCyberPolicy(c) != nil {
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, false, body, service.ChannelUsageFields{})
+			return
 		}
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError

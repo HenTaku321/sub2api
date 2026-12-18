@@ -1358,20 +1358,8 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
-		applyRelayCyberOutcome(c, entry)
 		service.AttachOpsTrace(c, entry, nil)
 		enqueueOpsErrorLog(ops, entry)
-	}
-}
-
-func applyRelayCyberOutcome(c *gin.Context, entry *service.OpsInsertErrorLogInput) {
-	if code := service.RelayCyberCode(c); code != "" {
-		entry.ErrorType = code
-		entry.ErrorPhase = "request"
-		entry.ErrorOwner = "provider"
-		entry.IsBusinessLimited = true
-		entry.Outcome = "failed"
-		entry.Severity = "P3"
 	}
 }
 
@@ -1696,7 +1684,6 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
-	applyRelayCyberOutcome(c, entry)
 	service.AttachOpsTrace(c, entry, &streamErr)
 	enqueueOpsErrorLog(ops, entry)
 }

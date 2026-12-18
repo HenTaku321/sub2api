@@ -19,9 +19,15 @@ import (
 // 由 gateway 服务层在检测到上游 error.code=="cyber_policy" 时设置，
 // handler 在 Forward 返回后读取以触发风控记录、邮件与 tokens=0 用量行。
 const opsCyberPolicyKey = "ops_cyber_policy"
-const opsRelayCyberCodeKey = "ops_relay_cyber_code"
+const relayCyberServiceKey = "relay_cyber_service"
 
-func RelayCyberCode(c *gin.Context) string { return c.GetString(opsRelayCyberCodeKey) }
+// Reuse the gateway's display setting for non-OpenAI providers. No lookup
+// happens until an actual rejection has been identified.
+func BindRelayCyberService(c *gin.Context, svc *OpenAIGatewayService) {
+	if c != nil && svc != nil {
+		c.Set(relayCyberServiceKey, svc)
+	}
+}
 
 // errOpenAICyberPolicyForwarded 表示 cyber_policy 已按当前端点格式透传给客户端
 // （error 已写出/下发）。compat 路径 ForwardAsChatCompletions / ForwardAsAnthropic 出口
@@ -392,16 +398,13 @@ func stopRelayCyber(c *gin.Context, a *Account, resp *http.Response, write compa
 }
 
 func writeRelayCyber(c *gin.Context, a *Account, upstreamStatus int, code, msg string, write compatErrorWriter) bool {
-	msg = sanitizeOpenAICyberPolicyClientMessage(a, msg, true)
-	c.Set(opsRelayCyberCodeKey, code)
-	setOpsUpstreamError(c, upstreamStatus, msg, "")
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: a.ID, AccountName: a.Name, Platform: a.Platform, Kind: "cyber", Reason: code, Message: msg, UpstreamStatusCode: upstreamStatus})
+	v, _ := c.Get(relayCyberServiceKey)
+	svc, _ := v.(*OpenAIGatewayService)
+	mark := CyberPolicyMark{Code: code, Message: msg, UpstreamStatus: upstreamStatus}
+	MarkOpsCyberPolicy(c, mark)
+	msg = svc.openAICyberHTTPMessage(c, a, &mark)
 	MarkResponseCommitted(c)
-	c.Writer.Header().Del("Retry-After")
 	status := cyberClientStatus(code)
-	if gatewaySSEStarted(c) {
-		MarkOpsStreamError(c, code, msg, status)
-	}
 	if write != nil {
 		write(c, status, "invalid_request_error", msg)
 	} else {

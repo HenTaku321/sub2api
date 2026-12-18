@@ -355,6 +355,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		service.BindRelayCyberService(c, h.openAIGatewayService)
 
 		// 未配置 Gemini 兼容服务时，池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止，
 		// 避免 Gemini 凭据误入 generic Anthropic 链。
@@ -545,8 +546,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
-		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		if service.GetOpsCyberPolicy(c) != nil {
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, delegated && err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			if err != nil {
+				return
+			}
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。

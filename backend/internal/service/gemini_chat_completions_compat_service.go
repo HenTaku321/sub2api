@@ -159,6 +159,11 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
 		}
 
+		if stopRelayCyber(c, account, resp, func(c *gin.Context, status int, kind, message string) {
+			_ = s.writeGeminiOpenAIError(c, opts.protocol, status, kind, message)
+		}) {
+			return nil, errOpenAICyberPolicyForwarded
+		}
 		checked, rebuilt := s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel)
 		resp = rebuilt
 		checkedPolicy = checked

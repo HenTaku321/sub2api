@@ -311,6 +311,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
+		service.BindRelayCyberService(c, h.openAIGatewayService)
 
 		// composite 账号池 per-attempt 平台策略：对实际选中平台补做 user×platform
 		// 配额预检与渠道映射/限制（准入 CheckBillingEligibility 时池没有 resolved
@@ -484,8 +485,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
-		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		if service.GetOpsCyberPolicy(c) != nil {
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, delegated && err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			if err != nil {
+				return
+			}
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。

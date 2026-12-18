@@ -411,6 +411,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				return
 			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
+			service.BindRelayCyberService(c, h.openAIGatewayService)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
 			if account.IsInterceptWarmupEnabled() {
@@ -504,6 +505,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
+			}
+			if service.GetOpsCyberPolicy(c) != nil {
+				h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, false, body, service.ChannelUsageFields{})
+				return
 			}
 			if err != nil {
 				var failoverErr *service.UpstreamFailoverError
@@ -794,6 +799,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			setOpsSelectedAccount(c, account.ID, account.Platform)
+			service.BindRelayCyberService(c, h.openAIGatewayService)
 
 			// [DEBUG-STICKY] 打印账号选择结果
 			reqLog.Info("sticky.account_selected",
@@ -1076,8 +1082,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
-			if delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			if service.GetOpsCyberPolicy(c) != nil {
+				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, delegated && err != nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+				if err != nil {
+					return
+				}
 			}
 
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
@@ -2488,6 +2497,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		excludedAccountIDs[account.ID] = struct{}{}
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
+	service.BindRelayCyberService(c, h.openAIGatewayService)
 
 	// 转发请求（不记录使用量）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {

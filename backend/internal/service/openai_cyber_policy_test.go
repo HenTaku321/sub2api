@@ -1,7 +1,10 @@
 package service
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -122,5 +125,34 @@ func TestRelayCyberFrameTypes(t *testing.T) {
 		require.True(t, hit)
 		require.Equal(t, cyberWarning, code)
 		require.Equal(t, payload, string(normalizedCyberFrame([]byte(payload), "response.output_text.delta")))
+	}
+}
+
+func TestRelayCyberNativeProvider(t *testing.T) {
+	for _, tc := range []struct {
+		body      string
+		status    int
+		violation bool
+	}{
+		{`{"error":{"code":"cyber_policy","message":"rejected"}}`, 400, true},
+		{`{"error":{"code":"cyber_policy","message":"该会话已被网络安全策略屏蔽"}}`, 403, false},
+		{"This session is blocked by cyber-security policy", 403, false},
+		{"Cyber warning", 400, false},
+		{"ordinary upstream error", 0, false},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+		resp := &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(tc.body))}
+		require.Equal(t, tc.status != 0, stopRelayCyber(c, &Account{ID: 1}, resp, writeAnthropicError))
+		if tc.status == 0 {
+			b, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, tc.body, string(b))
+			require.Nil(t, GetOpsCyberPolicy(c))
+			continue
+		}
+		require.Equal(t, tc.status, rec.Code)
+		require.Equal(t, tc.violation, GetOpsCyberPolicy(c).IsPolicyHit())
 	}
 }
