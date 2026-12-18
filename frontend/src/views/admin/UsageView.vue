@@ -138,19 +138,7 @@
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
         </div>
         <div v-show="activeTab === 'errors'" class="overflow-hidden rounded-b-2xl">
-          <div class="flex flex-wrap items-center gap-3 border-b border-gray-100 px-4 py-2 text-xs dark:border-dark-700">
-            <span class="inline-flex items-center gap-2 text-gray-600 dark:text-gray-300">
-              <span class="h-2 w-2 rounded-full" :class="liveEnabled && !paused ? 'bg-emerald-500' : 'bg-gray-400'" />
-              {{ liveEnabled ? t('admin.ops.errorLog.live') + ' · ' + liveRows.length : t('admin.ops.errorLog.offline') }}
-            </span>
-            <button class="text-primary-600 dark:text-primary-400" type="button" @click="paused = !paused">
-              {{ t(paused ? 'admin.ops.errorLog.resumeLive' : 'admin.ops.errorLog.pauseLive') }}
-            </button>
-            <button type="button" class="ml-auto text-gray-600 dark:text-gray-300" @click="errTable?.setExpanded(true)">{{ t('admin.ops.errorLog.expandAll') }}</button>
-            <button type="button" class="text-gray-600 dark:text-gray-300" @click="errTable?.setExpanded(false)">{{ t('admin.ops.errorLog.collapseAll') }}</button>
-          </div>
           <OpsErrorLogTable
-            ref="errTable"
             :now="now" :query="filters.error_query" :account="filters.account_id" :status="filters.status_code"
             flat
             show-outcome
@@ -163,7 +151,20 @@
             @sort="onErrSort"
             @update:page="onErrPage"
             @update:pageSize="onErrPageSize"
-            @ipGeoBatchFailed="handleIpGeoBatchFailed" />
+            @ipGeoBatchFailed="handleIpGeoBatchFailed"
+          >
+            <template #toolbar>
+              <div class="mr-auto flex flex-wrap items-center gap-3">
+                <span class="inline-flex items-center gap-2 text-gray-600 dark:text-gray-300">
+                  <span class="h-2 w-2 shrink-0 rounded-full" :class="liveEnabled && !paused ? 'bg-emerald-500' : 'bg-gray-400'" />
+                  {{ liveEnabled ? t('admin.ops.errorLog.live') + ' · ' + liveRows.length : t('admin.ops.errorLog.offline') }}
+                </span>
+                <button class="text-primary-600 dark:text-primary-400" type="button" @click="paused = !paused">
+                  {{ t(paused ? 'admin.ops.errorLog.resumeLive' : 'admin.ops.errorLog.pauseLive') }}
+                </button>
+              </div>
+            </template>
+          </OpsErrorLogTable>
         </div>
         <!-- 懒挂载：首次切到该 tab 才请求排行数据，之后随筛选自动刷新 -->
         <div v-if="rankingMounted" v-show="activeTab === 'ranking'" class="overflow-hidden rounded-b-2xl">
@@ -710,11 +711,11 @@ const toggleColumn = (key: string) => {
 }
 
 // ---- 错误请求 tab 列设置(与用量明细同机制,独立存储) ----
-const ERR_ALWAYS_VISIBLE = ['user', 'status', 'created_at', 'actions']
-const ERR_DEFAULT_HIDDEN_COLUMNS = ['user_agent']
-const ERR_HIDDEN_COLUMNS_KEY = 'usage-error-hidden-columns'
+const ERR_ALWAYS_VISIBLE = ['status', 'created_at', 'actions']
+const ERR_DEFAULT_HIDDEN_COLUMNS = ['user', 'api_key', 'platform', 'endpoint', 'type', 'category', 'user_agent']
+const ERR_HIDDEN_COLUMNS_KEY = 'usage-error-hidden-columns-compact'
 
-// key 集合须与 OpsErrorLogTable 内部 allColumns 一致
+// 账号与分组、时间与 IP 在表内合列，仍可分别控制可见性。
 const errAllColumns = computed(() => [
   { key: 'user', label: t('admin.ops.errorLog.user') },
   { key: 'api_key', label: t('admin.ops.errorLog.apiKey') },
@@ -726,7 +727,8 @@ const errAllColumns = computed(() => [
   { key: 'type', label: t('admin.ops.errorLog.type') },
   { key: 'category', label: t('usage.errors.category') },
   { key: 'status', label: t('admin.ops.errorLog.status') },
-  { key: 'message', label: t('admin.ops.errorLog.message') },
+  { key: 'message', label: t('admin.ops.errorLog.reasonAction') },
+  { key: 'elapsed', label: t('admin.ops.errorLog.duration') },
   { key: 'created_at', label: t('admin.ops.errorLog.time') },
   { key: 'user_agent', label: t('usage.userAgent') },
   { key: 'client_ip', label: t('admin.ops.errorLog.ip') },
@@ -761,8 +763,11 @@ const toggleErrColumn = (key: string) => {
 const loadSavedErrColumns = () => {
   try {
     const saved = localStorage.getItem(ERR_HIDDEN_COLUMNS_KEY)
-    const keys = saved ? (JSON.parse(saved) as string[]) : ERR_DEFAULT_HIDDEN_COLUMNS
-    keys.forEach((key) => errHiddenColumns.add(key))
+    const keys = saved ? JSON.parse(saved) : [
+      ...ERR_DEFAULT_HIDDEN_COLUMNS,
+      ...JSON.parse(localStorage.getItem('usage-error-hidden-columns') || '[]'),
+    ]
+    keys.forEach((key: string) => errHiddenColumns.add(key))
   } catch {
     ERR_DEFAULT_HIDDEN_COLUMNS.forEach((key) => errHiddenColumns.add(key))
   }
@@ -828,7 +833,6 @@ const switchTab = (tab: DetailTab) => {
 const errRows = ref<OpsErrorLog[]>([])
 const liveRows = ref<OpsErrorLog[]>([])
 const visibleErrors = computed(() => mergeAttemptRows(liveRows.value, errRows.value))
-const errTable = ref<InstanceType<typeof OpsErrorLogTable> | null>(null)
 const paused = ref(false)
 const liveEnabled = ref(true)
 const now = ref(Date.now())

@@ -1,11 +1,14 @@
 <template>
+  <div v-if="compact && entry.status !== 'idle'" class="truncate" :title="ip">{{ ip }}</div>
   <div v-if="entry.status === 'idle'" class="mt-0.5 text-xs">
     <button
       type="button"
-      class="text-primary-600 underline decoration-dashed underline-offset-2 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+      :class="compact ? 'block max-w-full truncate hover:text-primary-500' : 'text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300'"
+      class="underline decoration-dashed underline-offset-2"
+      :title="compact ? ip + ' · ' + t('usage.ipGeo.fetch') : undefined"
       @click="handleFetch"
     >
-      {{ t('usage.ipGeo.fetch') }}
+      {{ compact ? ip : t('usage.ipGeo.fetch') }}
     </button>
   </div>
 
@@ -64,7 +67,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { fetchOne, getEntry } from '@/utils/ipGeoLookup'
 
-const props = defineProps<{ ip: string }>()
+const props = defineProps<{ ip: string; compact?: boolean }>()
 const { t } = useI18n()
 
 const entry = computed(() => getEntry(props.ip))

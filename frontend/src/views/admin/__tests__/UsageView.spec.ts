@@ -703,7 +703,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vi.useRealTimers()
   })
 
-  it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
+  function mountErrorsView() {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
@@ -715,6 +715,23 @@ describe('admin UsageView errors tab filter forwarding', () => {
       } },
     })
     vi.advanceTimersByTime(120)
+    return wrapper
+  }
+
+  it('defaults to compact error columns and allows restoring the user column', async () => {
+    const wrapper = mountErrorsView()
+    await flushPromises()
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    const table = wrapper.findComponent({ name: 'OpsErrorLogTable' })
+    expect(table.props('visibleColumnKeys')).toEqual(['account', 'model', 'group', 'status', 'message', 'elapsed', 'created_at', 'client_ip', 'actions'])
+    await wrapper.get('button[title="admin.users.columnSettings"]').trigger('click')
+    await wrapper.get('[data-testid="usage-column-toggle-user"]').trigger('click')
+    expect(table.props('visibleColumnKeys')).toContain('user')
+    wrapper.unmount()
+  })
+
+  it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
+    const wrapper = mountErrorsView()
     await flushPromises()
 
     // 模拟用户在过滤器里选择了模型/账户/分组

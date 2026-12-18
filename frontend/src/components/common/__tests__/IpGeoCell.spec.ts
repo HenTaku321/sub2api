@@ -50,6 +50,14 @@ describe('IpGeoCell', () => {
     expect(mocks.fetchOne).toHaveBeenCalledWith('8.8.8.8')
   })
 
+  it('uses the IP itself to fetch the region in compact mode', async () => {
+    mocks.getEntry.mockReturnValue({ status: 'idle' })
+    const wrapper = mount(IpGeoCell, { props: { ip: '8.8.8.8', compact: true } })
+    expect(wrapper.get('button').text()).toBe('8.8.8.8')
+    await wrapper.get('button').trigger('click')
+    expect(mocks.fetchOne).toHaveBeenCalledWith('8.8.8.8')
+  })
+
   it('renders loading state', () => {
     mocks.getEntry.mockReturnValue({ status: 'loading' })
     const wrapper = mount(IpGeoCell, { props: { ip: '8.8.8.8' } })

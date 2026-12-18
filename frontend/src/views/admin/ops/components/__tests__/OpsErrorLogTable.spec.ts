@@ -125,7 +125,34 @@ describe('OpsErrorLogTable i18n keys exist in the errorLog namespace', () => {
 
 
 describe('inline retries', () => {
-  it('keeps collapsed traces collapsed when a request becomes history', async () => {
+  it('keeps the usage action column in flow and the full-width trace aligned with visible columns', async () => {
+    const wrapper = mountTable({
+      client_ip: '127.0.0.1',
+      attempts: [{ account_id: 42, upstream_status_code: 429, message: 'rate limited' }],
+    })
+    expect(wrapper.get('thead th:last-child').classes()).toContain('sticky-col-right')
+    await wrapper.setProps({ showOutcome: true, visibleColumnKeys: ['status', 'created_at', 'client_ip', 'actions'] })
+    expect(wrapper.find('.sticky-col').exists()).toBe(false)
+    expect(wrapper.find('tbody td[colspan]').exists()).toBe(false)
+    await wrapper.get('.chain').trigger('click')
+    expect(wrapper.get('tbody td[colspan]').attributes('colspan')).toBe('4')
+    expect(wrapper.text()).toContain('usage.ipGeo.batchFetch')
+    expect(wrapper.get('tbody .error-col-created_at').text()).toContain('127.0.0.1')
+
+    await wrapper.setProps({ visibleColumnKeys: ['status', 'created_at', 'actions'] })
+    expect(wrapper.text()).not.toContain('usage.ipGeo.batchFetch')
+    expect(wrapper.text()).not.toContain('127.0.0.1')
+    expect(wrapper.get('tbody td[colspan]').attributes('colspan')).toBe('4')
+    const control = (key: string) => wrapper.findAll('button').find(b => b.text() === 'admin.ops.errorLog.' + key)!
+    await control('collapseAll').trigger('click')
+    expect(wrapper.find('tbody td[colspan]').exists()).toBe(false)
+    await control('expandAll').trigger('click')
+    expect(wrapper.get('tbody td[colspan]').text()).toContain('rate limited')
+    expect(wrapper.emitted('openErrorDetail')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('groups consecutive attempts and keeps an open trace expanded when it becomes history', async () => {
     const wrapper = mountTable({
       id: 0, outcome: 'live', attempt_trace_id: 'one',
       attempts: [
@@ -134,15 +161,73 @@ describe('inline retries', () => {
         { account_id: 861, message: 'rate', upstream_status_code: 429 }
       ]
     })
-    await wrapper.setProps({ showOutcome: true })
-    expect(wrapper.text()).toContain('×2')
-    await wrapper.get('button[title="admin.ops.errorLog.attempts"]').trigger('click')
+    await wrapper.setProps({ showOutcome: true, status: 429 })
+    expect(wrapper.get('.chain').text()).toContain('403×2→429')
+    expect(wrapper.get('.chain .ring-2').text()).toBe('429')
     expect(wrapper.text()).not.toContain('repeated')
+    await wrapper.get('.trace-action').trigger('click')
+    expect(wrapper.get('.attempts').text()).toContain('repeated')
     const original = wrapper.props('rows')[0]
     await wrapper.setProps({ rows: [{ ...original, id: 23, outcome: 'failed' }] })
-    expect(wrapper.text()).not.toContain('repeated')
-    await wrapper.get('button[title="admin.ops.errorLog.attempts"]').trigger('click')
-    expect(wrapper.text()).toContain('repeated')
-    expect(wrapper.text()).toContain('429')
+    expect(wrapper.get('.attempts').text()).toContain('repeated')
+    await wrapper.get('.attempts button[title="admin.ops.errorLog.expandGroup"]').trigger('click')
+    expect(wrapper.get('.attempts').text().match(/repeated/g)).toHaveLength(2)
+    await wrapper.get('.chain').trigger('click')
+    expect(wrapper.find('.attempts').exists()).toBe(false)
+    expect(wrapper.emitted('openErrorDetail')).toBeUndefined()
+    await wrapper.get('button[title="admin.ops.errorLog.details"]').trigger('click')
+    expect(wrapper.emitted('openErrorDetail')).toEqual([[23]])
+    wrapper.unmount()
+  })
+
+  it('updates the countdown and keeps the actual message and confirmed recovery separate from planned switches', async () => {
+    const event = { account_id: 5, at_unix_ms: 3000, started_at_ms: 1000, upstream_status_code: 429, message: 'Upstream rate limit exceeded' }
+    const wrapper = mountTable({
+      id: 0, attempt_trace_id: 'trace', outcome: 'live', message: 'gateway',
+      attempts: [{ ...event, decision: { action: 'retry', retry_count: 2, retry_limit: 10, delay_ms: 10000 } }],
+    })
+    await wrapper.setProps({ showOutcome: true, now: 5000 })
+    expect(wrapper.get('tbody .error-col-message').text()).toContain(event.message)
+    expect(wrapper.get('.trace-action').text()).toContain('2/10 · admin.ops.errorLog.waiting 8s')
+    expect(wrapper.get('tbody .error-col-elapsed').text()).toContain('4.0s')
+    await wrapper.setProps({ now: 9000 })
+    expect(wrapper.get('.trace-action').text()).toContain('4s')
+    const row = wrapper.props('rows')[0]
+    await wrapper.setProps({ rows: [{ ...row, attempts: [{ ...event, decision: { action: 'switch', switch_count: 1 } }] }] })
+    expect(wrapper.get('tbody .error-col-elapsed').text()).toContain('admin.ops.errorLog.noSwitch')
+    await wrapper.setProps({ rows: [{ ...row, id: 24, outcome: 'recovered', attempts: [{ ...event, decision: { action: 'switch', next_account_id: 8 } }] }] })
+    expect(wrapper.get('.trace-action').text()).toContain('admin.ops.errorLog.recoveredOn #8')
+    expect(wrapper.get('tbody .error-col-elapsed').text()).toContain('admin.ops.errorLog.switchCount')
+    expect(wrapper.get('.chain').text()).toBe('429→✓')
+    expect(wrapper.find('.attempts').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the endpoints of long chains and reveals every intermediate error on click', async () => {
+    const wrapper = mountTable({ attempts: [503, 400, 502, 429].map(upstream_status_code => ({ upstream_status_code })) })
+    await wrapper.setProps({ showOutcome: true })
+    expect(wrapper.get('.chain').text()).toBe('503…429')
+    await wrapper.get('.chain').trigger('click')
+    expect(wrapper.findAll('.attempts b').map(b => b.text())).toEqual(['503', '400', '502', '429'])
+    wrapper.unmount()
+  })
+
+  it('supports routing errors without attempts and keeps balance and sort actions accessible', async () => {
+    const wrapper = mountTable({ outcome: 'failed', phase: 'routing', user_id: 4, user_email: 'user@example.com', group_name: 'Group 1', status_code: 503 })
+    await wrapper.setProps({ showOutcome: true, userClickable: true, visibleColumnKeys: ['model', 'account', 'group', 'status', 'message', 'created_at', 'elapsed', 'actions'] })
+    expect(wrapper.findAll('thead th').map(th => th.text().replace('admin.ops.errorLog.', ''))).toEqual([
+      'result', 'modelUpstream', 'accountGroup', 'attempts', 'reasonAction', 'duration', 'updated', '',
+    ])
+    expect(wrapper.get('.chain').text()).toBe('503')
+    expect(wrapper.get('tbody .error-col-message').text()).toContain('boom')
+    expect(wrapper.get('tbody .error-col-account').text()).toContain('Group 1')
+    expect(wrapper.get('tbody .error-col-elapsed').text()).toBe('—')
+    await wrapper.get('thead .error-col-status').trigger('click')
+    expect(wrapper.emitted('sort')?.[0][0]).toEqual('status_code')
+    await wrapper.get('tbody tr').trigger('click')
+    await wrapper.get('.attempts button').trigger('click')
+    expect(wrapper.emitted('userClick')).toEqual([[4, 'user@example.com']])
+    expect(wrapper.emitted('openErrorDetail')).toBeUndefined()
+    wrapper.unmount()
   })
 })
