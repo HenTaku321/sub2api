@@ -108,6 +108,11 @@
             </div>
           </div>
         </div>
+        <label class="mt-3 block text-xs font-medium text-gray-600 dark:text-gray-400">
+          {{ t('admin.scheduledTests.prompt') }}
+          <textarea v-model="newPlan.prompt" name="prompt" rows="2" class="input mt-1 w-full resize-y" />
+          <span class="mt-1 block font-normal">{{ t('admin.scheduledTests.promptHint') }}</span>
+        </label>
         <div class="mt-3 flex justify-end gap-2">
           <button
             @click="showAddForm = false; resetNewPlan()"
@@ -318,6 +323,11 @@
                 </div>
               </div>
             </div>
+            <label class="mt-3 block text-xs font-medium text-gray-600 dark:text-gray-400">
+              {{ t('admin.scheduledTests.prompt') }}
+              <textarea v-model="editForm.prompt" name="prompt" rows="2" class="input mt-1 w-full resize-y" />
+              <span class="mt-1 block font-normal">{{ t('admin.scheduledTests.promptHint') }}</span>
+            </label>
             <div class="mt-3 flex justify-end gap-2">
               <button
                 @click="cancelEdit"
@@ -512,6 +522,7 @@ const editingPlanId = ref<number | null>(null)
 const updating = ref(false)
 const editForm = reactive({
   model_id: '' as string,
+  prompt: '',
   cron_expression: '' as string,
   max_results: '100' as string,
   enabled: true,
@@ -520,6 +531,7 @@ const editForm = reactive({
 
 const newPlan = reactive({
   model_id: '' as string,
+  prompt: '',
   cron_expression: '' as string,
   max_results: '100' as string,
   enabled: true,
@@ -527,6 +539,7 @@ const newPlan = reactive({
 })
 
 const resetNewPlan = () => {
+  newPlan.prompt = ''
   newPlan.model_id = ''
   newPlan.cron_expression = ''
   newPlan.max_results = '100'
@@ -571,6 +584,7 @@ const handleCreate = async () => {
     await adminAPI.scheduledTests.create({
       account_id: props.accountId,
       model_id: newPlan.model_id,
+      prompt: newPlan.prompt.trim(),
       cron_expression: newPlan.cron_expression,
       enabled: newPlan.enabled,
       max_results: maxResults,
@@ -602,6 +616,7 @@ const handleToggleEnabled = async (plan: ScheduledTestPlan, enabled: boolean) =>
 
 const startEdit = (plan: ScheduledTestPlan) => {
   editingPlanId.value = plan.id
+  editForm.prompt = plan.prompt ?? ''
   editForm.model_id = plan.model_id
   editForm.cron_expression = plan.cron_expression
   editForm.max_results = String(plan.max_results)
@@ -619,6 +634,7 @@ const handleEdit = async () => {
   try {
     const updated = await adminAPI.scheduledTests.update(editingPlanId.value, {
       model_id: editForm.model_id,
+      prompt: editForm.prompt.trim(),
       cron_expression: editForm.cron_expression,
       max_results: Number(editForm.max_results) || 100,
       enabled: editForm.enabled,

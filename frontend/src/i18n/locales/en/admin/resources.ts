@@ -1,5 +1,7 @@
 export default {
     scheduledTests: {
+      prompt: 'Test message',
+      promptHint: 'Sent on every run. Leave blank for the default message (usually hi).',
       title: 'Scheduled Tests',
       addPlan: 'Add Plan',
       editPlan: 'Edit Plan',

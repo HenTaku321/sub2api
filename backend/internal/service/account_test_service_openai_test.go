@@ -788,3 +788,19 @@ func TestAccountTestService_OpenAIChatCompletionsPathRejectsNonJSONStream(t *tes
 	require.Contains(t, recorder.Body.String(), "/v1/chat/completions")
 	require.NotContains(t, recorder.Body.String(), `"success":true`)
 }
+
+func TestScheduledTestPrompt(t *testing.T) {
+	for _, tc := range []struct{ prompt, want string }{{"第一行\n第二行", "第一行\n第二行"}, {"", "hi"}, {"  ", "hi"}} {
+		resp := newJSONResponse(http.StatusOK, "data: {\"type\":\"response.completed\"}\n\n")
+		upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
+		account := &Account{ID: 90, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"}}
+		svc := &AccountTestService{httpUpstream: upstream, accountRepo: &accountTestLoggingRepo{account: account}}
+		result, err := svc.runTestBackground(context.Background(), account.ID, "gpt-5.4", tc.prompt)
+		require.NoError(t, err)
+		require.Equal(t, "success", result.Status, result.ErrorMessage)
+		require.Len(t, upstream.requests, 1)
+		body, err := io.ReadAll(upstream.requests[0].Body)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, gjson.GetBytes(body, "input.0.content.0.text").String())
+	}
+}

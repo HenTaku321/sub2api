@@ -15,11 +15,11 @@ function deferred<T>() {
 }
 
 import ScheduledTestsPanel from '../ScheduledTestsPanel.vue'
-const { listByAccount, listResults, showError } = vi.hoisted(() => ({
-  listByAccount: vi.fn(), listResults: vi.fn(), showError: vi.fn(),
+const { listByAccount, listResults, update, showError } = vi.hoisted(() => ({
+  update: vi.fn(), listByAccount: vi.fn(), listResults: vi.fn(), showError: vi.fn(),
 }))
-vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount, listResults } } }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError }) }))
+vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount, listResults, update } } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess: vi.fn() }) }))
 
 async function openPanel() {
   const wrapper = shallowMount(ScheduledTestsPanel, {
@@ -36,6 +36,22 @@ describe('scheduled test result selection', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     listByAccount.mockResolvedValue([1, 2].map(id => ({ id, model_id: `model-${id}`, enabled: true })))
+  })
+
+  it('loads, changes and clears the scheduled message', async () => {
+    const plan = { id: 1, enabled: true, auto_recover: false, max_results: 100, model_id: 'model-1', cron_expression: '* * * * *', prompt: 'old' }
+    listByAccount.mockResolvedValue([plan])
+    update.mockImplementation(async (id, data) => ({ id, ...data }))
+    const wrapper = await openPanel()
+    for (const [before, after] of [['old', 'one\ntwo'], ['one\ntwo', '']]) {
+      await wrapper.get('[title="admin.scheduledTests.editPlan"]').trigger('click')
+      const input = wrapper.get<HTMLTextAreaElement>('textarea[name="prompt"]')
+      expect(input.element.value).toBe(before)
+      await input.setValue(after)
+      await wrapper.findAll('button').find(b => b.text() === 'common.save')!.trigger('click')
+      await flushPromises()
+      expect(update).toHaveBeenLastCalledWith(1, expect.objectContaining({ prompt: after }))
+    }
   })
 
   it.each(['resolve', 'reject'] as const)('ignores an old plan request that later %ss', async outcome => {

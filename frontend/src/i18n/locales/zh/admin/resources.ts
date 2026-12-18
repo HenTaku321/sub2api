@@ -1,5 +1,7 @@
 export default {
     scheduledTests: {
+      prompt: '测试消息',
+      promptHint: '每次执行时发送这条消息。留空使用默认消息（通常为 hi）。',
       title: '定时测试',
       addPlan: '添加计划',
       editPlan: '编辑计划',
