@@ -208,6 +208,10 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
 		}()
 		retryTrace.forwarded(c, account, result, err)
+		if service.GetOpsCyberPolicy(c) != nil {
+			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, requestedModel, false, body, service.ChannelUsageFields{}, "")
+			return
+		}
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {

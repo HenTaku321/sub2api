@@ -19,6 +19,9 @@ import (
 // 由 gateway 服务层在检测到上游 error.code=="cyber_policy" 时设置，
 // handler 在 Forward 返回后读取以触发风控记录、邮件与 tokens=0 用量行。
 const opsCyberPolicyKey = "ops_cyber_policy"
+const opsRelayCyberCodeKey = "ops_relay_cyber_code"
+
+func RelayCyberCode(c *gin.Context) string { return c.GetString(opsRelayCyberCodeKey) }
 
 // errOpenAICyberPolicyForwarded 表示 cyber_policy 已按当前端点格式透传给客户端
 // （error 已写出/下发）。compat 路径 ForwardAsChatCompletions / ForwardAsAnthropic 出口
@@ -91,7 +94,7 @@ func (m *CyberPolicyMark) IsPolicyHit() bool {
 }
 func (m *CyberPolicyMark) ClientStatus() int { return cyberClientStatus(m.Code) }
 func CyberOpsMessage(a *Account, m *CyberPolicyMark) string {
-	return sanitizeOpenAICyberPolicyClientMessage(a, m.Message, true)
+	return redactOpsRetryText(a, sanitizeOpenAICyberPolicyClientMessage(a, m.Message, true))
 }
 func cyberClientStatus(code string) int {
 	if code == cyberSessionBlocked {
@@ -137,8 +140,11 @@ func detectCyberError(payload []byte, httpFailure bool) (bool, string, string) {
 		}
 		return false, "", ""
 	}
-	if !httpFailure && !bytes.Contains(raw, []byte(`"error"`)) && !bytes.Contains(raw, []byte(`"code"`)) && !bytes.Contains(raw, []byte("_error")) && !bytes.Contains(raw, []byte("response.failed")) && !bytes.Contains(bytes.ToLower(raw[:min(len(raw), 128)]), []byte("cyber")) {
-		return false, "", ""
+	if !httpFailure && !bytes.Contains(raw, []byte(`"error"`)) && !bytes.Contains(raw, []byte(`"code"`)) {
+		typ := gjson.GetBytes(raw, "type").Str
+		if typ != "response.failed" && !strings.HasSuffix(typ, "_error") && !strings.Contains(strings.ToLower(typ), "cyber") {
+			return false, "", ""
+		}
 	}
 	var best, message string
 	for _, prefix := range []string{"error.", "response.error.", ""} {
@@ -157,7 +163,13 @@ func detectCyberError(payload []byte, httpFailure bool) (bool, string, string) {
 			continue
 		}
 		if msg == "" {
-			msg = extractOpenAISSEErrorMessage(raw)
+			for _, key := range []string{"error.message", "response.error.message", "message"} {
+				if v := gjson.GetBytes(raw, key); v.Type == gjson.String {
+					msg = v.Str
+					break
+				}
+			}
+			kind = classifyCyberError(code, typ, msg)
 		}
 		msg = truncateString(msg, 2048)
 		if kind == cyberSessionBlocked {
@@ -220,7 +232,7 @@ func sanitizeOpenAICyberPolicyClientMessage(account *Account, message string, re
 }
 
 func redactOpenAIAccountErrorText(account *Account, message string, redactIdentity bool) string {
-	text := sanitizeUpstreamErrorMessage(strings.TrimSpace(message))
+	text := opsRetrySecret.ReplaceAllString(sanitizeUpstreamErrorMessage(strings.TrimSpace(message)), "[redacted]")
 	if account != nil && text != "" {
 		for _, key := range SensitiveCredentialKeys {
 			if secret := strings.TrimSpace(account.GetCredential(key)); secret != "" {
@@ -376,15 +388,21 @@ func stopRelayCyber(c *gin.Context, a *Account, resp *http.Response, write compa
 		return false
 	}
 	_ = resp.Body.Close()
+	return writeRelayCyber(c, a, resp.StatusCode, code, msg, write)
+}
+
+func writeRelayCyber(c *gin.Context, a *Account, upstreamStatus int, code, msg string, write compatErrorWriter) bool {
 	msg = sanitizeOpenAICyberPolicyClientMessage(a, msg, true)
-	setOpsUpstreamError(c, resp.StatusCode, msg, "")
-	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: a.ID, AccountName: a.Name, Platform: a.Platform, Kind: "http_error", Reason: code, Message: msg, UpstreamStatusCode: resp.StatusCode})
+	c.Set(opsRelayCyberCodeKey, code)
+	setOpsUpstreamError(c, upstreamStatus, msg, "")
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: a.ID, AccountName: a.Name, Platform: a.Platform, Kind: "cyber", Reason: code, Message: msg, UpstreamStatusCode: upstreamStatus})
 	MarkResponseCommitted(c)
 	c.Writer.Header().Del("Retry-After")
 	status := cyberClientStatus(code)
 	if gatewaySSEStarted(c) {
-		writeOpenAICompactSSEFailureWithCode(c, status, code, msg)
-	} else if write != nil {
+		MarkOpsStreamError(c, code, msg, status)
+	}
+	if write != nil {
 		write(c, status, "invalid_request_error", msg)
 	} else {
 		c.JSON(status, gin.H{"error": gin.H{"code": status, "status": "PERMISSION_DENIED", "message": msg}})

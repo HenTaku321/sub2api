@@ -110,3 +110,17 @@ func TestRelayCyberClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayCyberFrameTypes(t *testing.T) {
+	for _, payload := range []string{`{"error":"Cyber alert"}`, `{"type":"CYBER_security"}`, `{"type":"error","message":"网络安全策略屏蔽"}`} {
+		kind, _, _ := parseOpenAIWSEventEnvelope([]byte(payload))
+		require.Equal(t, "error", kind)
+	}
+	for _, payload := range []string{`{"message":"Cyber alert"}`, "Cyber warning"} {
+		frame := normalizedCyberFrame([]byte(payload), "error")
+		hit, code, _ := detectOpenAICyberPolicy(frame)
+		require.True(t, hit)
+		require.Equal(t, cyberWarning, code)
+		require.Equal(t, payload, string(normalizedCyberFrame([]byte(payload), "response.output_text.delta")))
+	}
+}

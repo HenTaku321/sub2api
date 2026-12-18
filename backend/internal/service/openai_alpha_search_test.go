@@ -822,7 +822,11 @@ func TestForwardAlphaSearchAPIKeyBadRequestRequestScopedPassesThrough(t *testing
 			require.NoError(t, err, "request-scoped 400 must not rotate accounts")
 			require.Nil(t, result)
 			require.Equal(t, http.StatusBadRequest, recorder.Code)
-			require.JSONEq(t, tt.body, recorder.Body.String())
+			if tt.name == "cyber_policy" {
+				require.JSONEq(t, `{"error":{"type":"invalid_request_error","code":"cyber_policy","message":"blocked by cyber policy"}}`, recorder.Body.String())
+			} else {
+				require.JSONEq(t, tt.body, recorder.Body.String())
+			}
 			require.Zero(t, repo.setErrorCalls)
 		})
 	}

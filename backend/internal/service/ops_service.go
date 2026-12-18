@@ -32,6 +32,7 @@ const (
 
 type opsRuntimeSettingsSnapshot struct {
 	monitoringEnabled bool
+	realtimeDisabled  bool
 	advanced          OpsAdvancedSettings
 }
 
@@ -198,6 +199,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyOpsMonitoringEnabled,
+		SettingKeyOpsRealtimeMonitoringEnabled,
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
 	})
@@ -217,7 +219,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	}
 	normalizeOpsAdvancedSettings(advanced)
 
-	s.runtimeSettings.Store(&opsRuntimeSettingsSnapshot{monitoringEnabled: monitoringEnabled, advanced: *advanced})
+	s.runtimeSettings.Store(&opsRuntimeSettingsSnapshot{monitoringEnabled: monitoringEnabled, realtimeDisabled: !parseOpsMonitoringEnabled(values[SettingKeyOpsRealtimeMonitoringEnabled]), advanced: *advanced})
 	if s.systemLogSink != nil {
 		persistAccessLogs := false
 		if raw, ok := values[SettingKeyOpsRuntimeLogConfig]; ok {
@@ -377,6 +379,7 @@ func (s *OpsService) SetMonitoringEnabled(enabled bool) {
 	next := &opsRuntimeSettingsSnapshot{monitoringEnabled: enabled, advanced: *defaultOpsAdvancedSettingsForConfig(s.cfg)}
 	if current != nil {
 		next.advanced = current.advanced
+		next.realtimeDisabled = current.realtimeDisabled
 	}
 	s.runtimeSettings.Store(next)
 	s.runtimeSettingsMu.Unlock()
@@ -391,6 +394,7 @@ func (s *OpsService) storeAdvancedSettingsSnapshot(cfg *OpsAdvancedSettings) {
 	next := &opsRuntimeSettingsSnapshot{monitoringEnabled: true, advanced: *cfg}
 	if current != nil {
 		next.monitoringEnabled = current.monitoringEnabled
+		next.realtimeDisabled = current.realtimeDisabled
 	}
 	s.runtimeSettings.Store(next)
 	s.runtimeSettingsMu.Unlock()

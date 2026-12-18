@@ -181,6 +181,11 @@ func parseOpenAIWSEventEnvelope(message []byte) (eventType string, responseID st
 	}
 	values := gjson.GetManyBytes(message, "type", "response.id", "id", "response")
 	eventType = strings.TrimSpace(values[0].String())
+	if eventType != "error" && eventType != "response.failed" && !strings.HasPrefix(eventType, "response.") {
+		if hit, _, _ := detectOpenAICyberPolicy(message); hit {
+			eventType = "error"
+		}
+	}
 	if id := strings.TrimSpace(values[1].String()); id != "" {
 		responseID = id
 	} else {

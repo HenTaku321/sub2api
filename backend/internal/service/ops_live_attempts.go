@@ -23,7 +23,7 @@ type liveAttemptStore interface {
 // reported headers, raw request data, URLs, or pointers to mutable decisions.
 func OpsAttemptSummaries(events []*OpsUpstreamErrorEvent) []*OpsUpstreamErrorEvent {
 	events = VisibleOpsUpstreamErrors(events)
-	skip := max(0, len(events)-256)
+	skip := max(0, len(events)-opsUpstreamErrorsMaxEvents)
 	out := make([]*OpsUpstreamErrorEvent, 0, len(events)-skip)
 	for _, ev := range events[skip:] {
 		a := &OpsUpstreamErrorEvent{AtUnixMs: ev.AtUnixMs, StartedAtMs: ev.StartedAtMs, AccountID: ev.AccountID, AccountName: truncateString(ev.AccountName, 128), UpstreamModel: truncateString(ev.UpstreamModel, 256), UpstreamStatusCode: ev.UpstreamStatusCode, Kind: truncateString(ev.Kind, 64), Message: truncateString(redactOpsRetryText(nil, ev.Message), 512), DroppedEarlierAttempts: ev.DroppedEarlierAttempts}
@@ -76,8 +76,16 @@ func currentLiveTrace(c *gin.Context) *liveTrace {
 	}
 	return nil
 }
+
+// Publishing shares the Ops settings snapshot. The admin read endpoint also
+// checks the current switch, so disabling realtime hides all instances at once.
+func (s *OpsService) livePublishingEnabled(ctx context.Context) bool {
+	snapshot := s.runtimeSettings.Load()
+	return s.IsMonitoringEnabled(ctx) && (snapshot == nil || !snapshot.realtimeDisabled)
+}
+
 func (s *OpsService) WatchAttempts(c *gin.Context, meta func() OpsErrorLog) {
-	if s != nil && s.liveStore != nil && s.IsMonitoringEnabled(c.Request.Context()) {
+	if s != nil && s.liveStore != nil && s.livePublishingEnabled(c.Request.Context()) {
 		c.Set(liveKey, &liveRequest{svc: s, meta: meta, started: time.Now()})
 	}
 }
@@ -95,7 +103,7 @@ func AttachOpsTrace(c *gin.Context, entry *OpsInsertErrorLogInput, stream *OpsSt
 	if stream != nil && stream.Turn > 0 {
 		t = stream.live
 	}
-	if t != nil {
+	if t != nil && !t.queued {
 		entry.AttemptTraceID = t.id
 		entry.live = t
 		t.queued = true
@@ -112,7 +120,7 @@ func PublishOpsAttempts(c *gin.Context) {
 		return
 	}
 	events := OpsAttemptEvents(c)
-	if c.GetBool(OpsSkipPassthroughKey) || len(events) == 0 || events[len(events)-1].SkipMonitoring {
+	if c.GetBool(OpsSkipPassthroughKey) || len(events) == 0 || events[len(events)-1] == nil || events[len(events)-1].SkipMonitoring {
 		if s.trace != nil {
 			s.trace.stop()
 			s.trace = nil
@@ -152,7 +160,12 @@ func PublishOpsAttempts(c *gin.Context) {
 	row.Phase = "upstream"
 	row.Type = "upstream_error"
 	row.Owner = "provider"
+	row.Source = "upstream_http"
 	row.Severity = "P2"
+	if events[len(events)-1].Stage == string(GatewayFailureStageAccountAuth) {
+		row.Phase = string(GatewayFailureStageAccountAuth)
+		row.Source = "gateway"
+	}
 	if last.Kind == "cyber" {
 		row.Type = "cyber_policy"
 		row.Phase = "request"
@@ -188,7 +201,7 @@ func (s *OpsService) runTrace(t *liveTrace) {
 		case row := <-t.update:
 			var err error
 			last, err = json.Marshal(row)
-			if err != nil || len(last) > 512*1024 {
+			if err != nil || len(last) > opsUpstreamErrorsQueueMaxBytes {
 				return
 			}
 		case <-tick.C:
@@ -197,7 +210,7 @@ func (s *OpsService) runTrace(t *liveTrace) {
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		enabled := s.IsRealtimeMonitoringEnabled(ctx)
+		enabled := s.livePublishingEnabled(ctx)
 		if enabled {
 			_ = s.liveStore.Put(ctx, t.id, last)
 		}
@@ -208,7 +221,7 @@ func (s *OpsService) runTrace(t *liveTrace) {
 	}
 }
 func (s *OpsService) AttemptsStored() {
-	if s.liveStore == nil {
+	if s.liveStore == nil || !s.livePublishingEnabled(context.Background()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -224,6 +237,9 @@ type OpsLiveList struct {
 
 func (s *OpsService) LiveErrors(ctx context.Context, f *OpsErrorLogFilter) OpsLiveList {
 	out := OpsLiveList{Items: []*OpsErrorLog{}}
+	if f == nil {
+		f = &OpsErrorLogFilter{}
+	}
 	if s.liveStore == nil || !s.IsRealtimeMonitoringEnabled(ctx) {
 		return out
 	}
@@ -250,6 +266,9 @@ func liveMatches(r *OpsErrorLog, f *OpsErrorLogFilter) bool {
 		return false
 	}
 	if !eq(f.UserID, r.UserID) || !eq(f.APIKeyID, r.APIKeyID) || !eq(f.GroupID, r.GroupID) || f.Platform != "" && f.Platform != r.Platform || f.Model != "" && f.Model != r.Model || f.Phase != "" && f.Phase != r.Phase {
+		return false
+	}
+	if f.Owner != "" && r.Owner != f.Owner || f.Source != "" && r.Source != f.Source || f.Resolved != nil && *f.Resolved || f.UserQuery != "" && !strings.Contains(strings.ToLower(r.UserEmail), strings.ToLower(f.UserQuery)) {
 		return false
 	}
 	if len(f.ErrorPhasesAny) > 0 && !slices.Contains(f.ErrorPhasesAny, r.Phase) || len(f.ErrorTypesAny) > 0 && !slices.Contains(f.ErrorTypesAny, r.Type) {

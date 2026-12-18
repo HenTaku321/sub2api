@@ -91,11 +91,11 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		return nil, fmt.Errorf("read alpha search response: %w", err)
 	}
 
+	if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		return nil, nil
+	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		if hit, _, _ := detectCyberError(respBody, true); hit {
-			s.WriteAlphaSearchResponse(c, http.StatusBadRequest, nil, respBody)
-			return nil, nil
-		}
+
 		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMessage, respBody) ||
 			isOpenAIAlphaSearchEndpointUnsupported(account, resp.StatusCode) {
@@ -198,6 +198,9 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 		return nil, fmt.Errorf("read alpha search responses fallback response: %w", err)
 	}
 
+	if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
+		return nil, nil
+	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMessage, respBody) {
@@ -230,6 +233,9 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 
 	if !account.IsShadow() {
 		s.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, resp.Header)
+	}
+	if _, payload, ok := extractOpenAISSETerminalEvent(string(respBody)); ok && s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, payload) {
+		return nil, nil
 	}
 	alphaRespBody, err := openAIAlphaSearchResponseFromResponsesSSE(respBody)
 	if err != nil {

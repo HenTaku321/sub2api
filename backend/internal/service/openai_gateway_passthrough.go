@@ -2490,6 +2490,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					sawResponseFailed = true
 				}
 				responseFailedPending = !codexFailureTerminal || eventType == "response.failed"
+				dataBytes = normalizedCyberFrame(dataBytes, eventType)
 				failedMessage = extractOpenAISSEErrorMessage(dataBytes)
 				if failedMessage == "" {
 					failedMessage = "Upstream response failed"

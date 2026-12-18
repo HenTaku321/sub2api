@@ -557,6 +557,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
+				if hit, code, msg := detectOpenAICyberPolicy([]byte(trimmed)); hit {
+					writeRelayCyber(c, account, resp.StatusCode, code, msg, writeAnthropicError)
+					return nil, errOpenAICyberPolicyForwarded
+				}
 				observer.ObserveAnthropic([]byte(trimmed))
 				if anthropicStreamEventIsTerminal("", trimmed) {
 					sawTerminalEvent = true
@@ -838,6 +842,10 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
 		return nil, err
+	}
+	if hit, code, msg := detectOpenAICyberPolicy(body); hit {
+		writeRelayCyber(c, account, resp.StatusCode, code, msg, writeAnthropicError)
+		return nil, errOpenAICyberPolicyForwarded
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {

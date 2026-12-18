@@ -1358,8 +1358,20 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		applyRelayCyberOutcome(c, entry)
 		service.AttachOpsTrace(c, entry, nil)
 		enqueueOpsErrorLog(ops, entry)
+	}
+}
+
+func applyRelayCyberOutcome(c *gin.Context, entry *service.OpsInsertErrorLogInput) {
+	if code := service.RelayCyberCode(c); code != "" {
+		entry.ErrorType = code
+		entry.ErrorPhase = "request"
+		entry.ErrorOwner = "provider"
+		entry.IsBusinessLimited = true
+		entry.Outcome = "failed"
+		entry.Severity = "P3"
 	}
 }
 
@@ -1405,6 +1417,16 @@ func logOpsUpstreamTelemetry(c *gin.Context, ops *service.OpsService, finalStatu
 		}
 	}
 
+	// Store the confirmed destination on the attempt itself. Keep the original
+	// failing account on the parent for provider-health attribution.
+	if outcome == "recovered" && len(entry.UpstreamErrors) > 0 {
+		last := entry.UpstreamErrors[len(entry.UpstreamErrors)-1]
+		if last != nil && last.Decision != nil && last.Decision.NextAccountID == 0 && (last.Decision.Action == "retry" || last.Decision.Action == "switch") {
+			if id := c.GetInt64(opsAccountIDKey); id > 0 {
+				last.Decision.NextAccountID = id
+			}
+		}
+	}
 	entry.ErrorPhase = "upstream"
 	entry.ErrorType = "upstream_error"
 	entry.ErrorSource = "upstream_http"
@@ -1674,6 +1696,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
+	applyRelayCyberOutcome(c, entry)
 	service.AttachOpsTrace(c, entry, &streamErr)
 	enqueueOpsErrorLog(ops, entry)
 }

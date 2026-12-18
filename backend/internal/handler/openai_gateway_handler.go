@@ -3361,6 +3361,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	ctx = service.WithAccountRetryState(ctx)
 	wsAttemptMessage := append([]byte(nil), firstMessage...)
+	// Proxy attempts restart their internal turn counter at 1. Keep the same
+	// trace when forwarding a retry and rotate only on a new client turn.
+	var wsRetryEvent *service.OpsUpstreamErrorEvent
+	var wsAttemptStart int
 	waitForWSSameAccountRetry := func(selection *service.AccountSelectionResult, failoverErr *service.UpstreamFailoverError) bool {
 		account := selection.Account
 		if account == nil || !wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
@@ -3679,7 +3683,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			TurnStarted:                 recordTurnStart,
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
-				service.BeginOpsStreamTurn(c, turn)
+				if turn != 1 || wsRetryEvent == nil {
+					service.BeginOpsStreamTurn(c, turn)
+					wsAttemptStart = 0
+				}
+				wsRetryEvent = nil
 				setCyberTurnBody(turn, payload)
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
@@ -3836,6 +3844,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					cyberMarked && !h.cyberPolicyLogOnly(c, apiKey),
 					turnErr,
 				)
+				if turnErr == nil && result != nil && service.GetOpsCyberPolicy(c) == nil && len(service.OpsAttemptEvents(c)) > 0 && h.opsService != nil {
+					logOpsUpstreamTelemetry(c, h.opsService, http.StatusOK, "recovered")
+					service.BeginOpsStreamTurn(c, turn)
+				}
 				if turnErr != nil {
 					if result == nil || result.ImageCount <= 0 {
 						return
@@ -3922,6 +3934,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			// Each proxy attempt starts at turn 1, and wsFirstMessage may carry
 			// a failover continuation payload rather than the initial frame.
 			resetCyberTurnBodies(wsFirstMessage)
+			if wsRetryEvent != nil && wsRetryEvent.Decision != nil {
+				wsRetryEvent.Decision.NextAccountID = account.ID
+				service.PublishOpsAttempts(c)
+			}
+			wsAttemptStart = len(service.OpsAttemptEvents(c))
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsAttemptCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))
@@ -3935,6 +3952,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				account.ApplySameAccountRetryPolicy(failoverErr)
+				wsRetryEvent = service.OpsFailoverEvent(c, wsAttemptStart, account, failoverErr)
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
@@ -5288,13 +5306,23 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		entry.ErrorBody = ""
 		entry.Outcome = "failed"
 		entry.UpstreamErrors = service.VisibleOpsUpstreamErrors(service.OpsAttemptEvents(c))
-		entry.UpstreamErrors = append(entry.UpstreamErrors, &service.OpsUpstreamErrorEvent{AtUnixMs: time.Now().UnixMilli(), AccountID: accountID, UpstreamModel: upstreamModel, Kind: "cyber", Message: entry.ErrorMessage, UpstreamStatusCode: mark.UpstreamStatus, Decision: &service.OpsRetryDecision{Action: "stop"}})
-		service.AttachOpsTrace(c, entry, nil)
-		if !mark.IsPolicyHit() {
-			entry.ErrorType = mark.Code
-			entry.StatusCode = mark.ClientStatus()
+		if account != nil {
+			entry.UpstreamEndpoint = upstreamEndpoint
 		}
-		enqueueOpsErrorLog(opsSvc, entry)
+		event := &service.OpsUpstreamErrorEvent{AtUnixMs: time.Now().UnixMilli(), AccountID: accountID, UpstreamModel: upstreamModel, Kind: "cyber", Message: entry.ErrorMessage, UpstreamStatusCode: mark.UpstreamStatus, Decision: &service.OpsRetryDecision{Action: "stop"}}
+		if account != nil {
+			event.AccountName = account.Name
+			event.Platform = account.Platform
+		}
+		if !service.HideCyberAttempt(c, event) {
+			entry.UpstreamErrors = append(entry.UpstreamErrors, event)
+			service.AttachOpsTrace(c, entry, nil)
+			if !mark.IsPolicyHit() {
+				entry.ErrorType = mark.Code
+				entry.StatusCode = mark.ClientStatus()
+			}
+			enqueueOpsErrorLog(opsSvc, entry)
+		}
 	}
 	var cyberUsageCtx context.Context
 	if forwardErrored {

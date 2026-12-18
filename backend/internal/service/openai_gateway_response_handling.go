@@ -596,6 +596,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				} else if codexFailureTerminal && eventType == "response.failed" {
 					sawResponseFailed = true
 				}
+				dataBytes = normalizedCyberFrame(dataBytes, eventType)
 				failedMessage = extractOpenAISSEErrorMessage(dataBytes)
 				if failedMessage == "" {
 					failedMessage = "Upstream response failed"
@@ -1206,7 +1207,26 @@ func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {
 	return frame, frame.Data != ""
 }
 
+// Relays sometimes set event: error but omit type, or send just a line
+// of text. Interpret unstructured data only with an explicit error event.
+func normalizedCyberFrame(payload []byte, eventType string) []byte {
+	if eventType != "error" && eventType != "response.failed" {
+		return payload
+	}
+	if ok, _, _ := detectOpenAICyberPolicy(payload); ok {
+		return payload
+	}
+	if hit, code, msg := detectCyberError(payload, true); hit {
+		body, _ := json.Marshal(gin.H{"type": "error", "error": gin.H{"code": code, "message": msg}})
+		return body
+	}
+	return payload
+}
+
 func openAICompatPayloadWithEventType(payload, eventType string) string {
+	if eventType == "error" || eventType == "response.failed" {
+		payload = string(normalizedCyberFrame([]byte(payload), eventType))
+	}
 	eventType = strings.TrimSpace(eventType)
 	if eventType == "" {
 		if hit, _, _ := detectOpenAICyberPolicy([]byte(payload)); hit {
@@ -1228,8 +1248,10 @@ func openAICompatPayloadWithEventType(payload, eventType string) string {
 
 func effectiveOpenAISSEEventType(payload []byte, eventType string) string {
 	if payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String()); payloadType != "" {
-		if strings.Contains(strings.ToLower(payloadType), "cyber") || strings.HasSuffix(payloadType, "_error") {
-			return "error"
+		if payloadType != "error" && payloadType != "response.failed" && !strings.HasPrefix(payloadType, "response.") {
+			if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+				return "error"
+			}
 		}
 		return payloadType
 	}

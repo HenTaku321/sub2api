@@ -122,3 +122,27 @@ describe('OpsErrorLogTable i18n keys exist in the errorLog namespace', () => {
     })
   }
 })
+
+
+describe('inline retries', () => {
+  it('keeps collapsed traces collapsed when a request becomes history', async () => {
+    const wrapper = mountTable({
+      id: 0, outcome: 'live', attempt_trace_id: 'one',
+      attempts: [
+        { account_id: 861, message: 'repeated', upstream_status_code: 403 },
+        { account_id: 861, message: 'repeated', upstream_status_code: 403 },
+        { account_id: 861, message: 'rate', upstream_status_code: 429 }
+      ]
+    })
+    await wrapper.setProps({ showOutcome: true })
+    expect(wrapper.text()).toContain('×2')
+    await wrapper.get('button[title="admin.ops.errorLog.attempts"]').trigger('click')
+    expect(wrapper.text()).not.toContain('repeated')
+    const original = wrapper.props('rows')[0]
+    await wrapper.setProps({ rows: [{ ...original, id: 23, outcome: 'failed' }] })
+    expect(wrapper.text()).not.toContain('repeated')
+    await wrapper.get('button[title="admin.ops.errorLog.attempts"]').trigger('click')
+    expect(wrapper.text()).toContain('repeated')
+    expect(wrapper.text()).toContain('429')
+  })
+})

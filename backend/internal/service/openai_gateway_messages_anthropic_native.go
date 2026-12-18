@@ -283,6 +283,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
+	if s.writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, body, writeAnthropicError) {
+		return nil, errOpenAICyberPolicyForwarded
+	}
 	observer.ObserveAnthropic(body)
 
 	var raw json.RawMessage
@@ -500,6 +503,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
+				if s.writeOpenAICompatCyberPolicyResponse(c, account, resp.StatusCode, []byte(trimmed), writeAnthropicError) {
+					return nil, errOpenAICyberPolicyForwarded
+				}
 				observer.ObserveAnthropic([]byte(trimmed))
 				if anthropicStreamEventIsTerminal("", trimmed) {
 					sawTerminalEvent = true

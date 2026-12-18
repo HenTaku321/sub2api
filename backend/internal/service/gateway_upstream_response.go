@@ -928,6 +928,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 		}
 
+		if hit, code, msg := detectCyberError([]byte(dataLine), eventName == "error"); hit {
+			writeRelayCyber(c, account, resp.StatusCode, code, msg, writeAnthropicError)
+			return nil, dataLine, nil, errOpenAICyberPolicyForwarded
+		}
 		if eventName == "error" {
 			return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
 		}
@@ -1596,6 +1600,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
 		return nil, err
+	}
+	if hit, code, msg := detectOpenAICyberPolicy(body); hit {
+		writeRelayCyber(c, account, resp.StatusCode, code, msg, writeAnthropicError)
+		return nil, errOpenAICyberPolicyForwarded
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {

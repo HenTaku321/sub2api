@@ -52,19 +52,21 @@ jobs:
           src/views/admin/__tests__/AccountsView.selectAllResults.spec.ts
           src/utils/__tests__/accountSearch.spec.ts
           src/utils/__tests__/opsAttempts.spec.ts
+          src/views/admin/ops/components/__tests__/OpsErrorLogTable.spec.ts
+          src/views/admin/ops/components/__tests__/OpsErrorDetailModal.spec.ts
       - name: Account duplication and upstream regression tests
         working-directory: backend
         run: >-
           go test -tags=unit
           ./internal/service ./internal/handler/admin ./internal/repository
-          ./internal/handler ./internal/pkg/openai ./internal/pkg/apicompat
-          -run 'TestDuplicateAccount|TestAccountHandlerSyncUpstreamModels|Test.*ServiceTier|Test.*GPT63|Test.*AutoResetCredit|Test.*RPM|Test.*FillMissing|TestOpenAICodexPreservedHeaders|TestOpenAIBuildUpstreamRequest|TestOpsLive|TestOpsInsertErrorLogArgs|Test.*Cyber|TestImageStream|TestCodexDirectImages'
+          ./internal/handler ./internal/pkg/openai ./internal/pkg/apicompat ./internal/pkg/opslive
+          -run 'TestDuplicateAccount|TestAccountHandlerSyncUpstreamModels|Test.*ServiceTier|Test.*GPT63|Test.*AutoResetCredit|Test.*RPM|Test.*FillMissing|TestOpenAICodexPreservedHeaders|TestOpenAIBuildUpstreamRequest|TestOpsLive|TestOpsRuntimeSettings|TestForwardAlphaSearchAPIKeyBadRequest|TestOpsInsertErrorLogArgs|Test.*Cyber|TestImageStream|TestCodexDirectImages'
           -count=1 -timeout=10m
       - name: Account duplication and search database integration tests
         working-directory: backend
         run: >-
           go test -tags=integration ./internal/repository
-          -run '^(TestOpsLiveAttemptHistory|TestCreateWithAccountGroupsPersistsPausedCopyAtomically|TestAccountRepoSuite)$/^TestAccountNameSearch$'
+          -run '^(TestOpsRequestOutcomePagination|TestOpsLiveAttemptHistory|TestCreateWithAccountGroupsPersistsPausedCopyAtomically|TestAccountRepoSuite)$/^TestAccountNameSearch$'
           -count=1 -timeout=10m
       - name: Fork header forwarding and updater regression tests
         working-directory: backend

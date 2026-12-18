@@ -817,3 +817,9 @@ func safeUpstreamURL(rawURL string) string {
 	}
 	return rawURL
 }
+
+// HideCyberAttempt applies the same monitoring rule as the generic sink.
+func HideCyberAttempt(c *gin.Context, ev *OpsUpstreamErrorEvent) bool {
+	checkSkipMonitoringForUpstreamEvent(c, ev)
+	return ev.SkipMonitoring || c.GetBool(OpsSkipPassthroughKey)
+}
