@@ -4,22 +4,34 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 )
+
+// ResponsesToAnthropicOptions applies to one Responses ↔ Messages exchange.
+// The zero value keeps the existing model-specific conversion rules.
+type ResponsesToAnthropicOptions struct {
+	RemoveTools                []string
+	PreserveThinkingSignatures bool
+}
 
 // ResponsesToAnthropicRequest converts a Responses API request into an
 // Anthropic Messages request. This is the reverse of AnthropicToResponses and
 // enables Anthropic platform groups to accept OpenAI Responses API requests
 // by converting them to the native /v1/messages format before forwarding upstream.
 func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, error) {
+	return ResponsesToAnthropicRequestWithOptions(req, ResponsesToAnthropicOptions{})
+}
+
+func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, options ResponsesToAnthropicOptions) (*AnthropicRequest, error) {
 	isOpus55 := claude.IsOpus55(req.Model)
 	isSonnet55 := claude.IsSonnet55(req.Model)
 	isHaiku55 := claude.IsHaiku55(req.Model)
 	isFableOrMythos52 := claude.IsFable52(req.Model) || claude.IsMythos52(req.Model)
 	isAdaptiveModel := isOpus55 || isSonnet55 || isHaiku55 || isFableOrMythos52
-	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, isAdaptiveModel)
+	system, messages, err := convertResponsesInputToAnthropicWithOptions(req.Instructions, req.Input, isAdaptiveModel, options)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +69,9 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
 		out.ToolChoice = tc
+	}
+	if len(options.RemoveTools) > 0 && len(out.Tools) > 0 {
+		filterResponsesHostedTools(out, options.RemoveTools)
 	}
 
 	// The 5.5 models and Fable/Mythos 5.2 reject manual thinking.
@@ -205,6 +220,10 @@ func mapResponsesEffortToAnthropic(effort string) string {
 // a Responses API instructions + input array. Returns the system as raw JSON
 // (for Anthropic's polymorphic system field) and a list of Anthropic messages.
 func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage, preserveThinking bool) (json.RawMessage, []AnthropicMessage, error) {
+	return convertResponsesInputToAnthropicWithOptions(instructions, inputRaw, preserveThinking, ResponsesToAnthropicOptions{})
+}
+
+func convertResponsesInputToAnthropicWithOptions(instructions string, inputRaw json.RawMessage, preserveThinking bool, options ResponsesToAnthropicOptions) (json.RawMessage, []AnthropicMessage, error) {
 	var systemParts []string
 	if strings.TrimSpace(instructions) != "" {
 		systemParts = append(systemParts, strings.TrimSpace(instructions))
@@ -224,6 +243,10 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 	var items []ResponsesInputItem
 	if err := json.Unmarshal(inputRaw, &items); err != nil {
 		return nil, nil, fmt.Errorf("parse responses input: %w", err)
+	}
+
+	if options.PreserveThinkingSignatures && !preserveThinking {
+		keepToolTurnThinking(items)
 	}
 
 	var messages []AnthropicMessage
@@ -271,7 +294,7 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 		case item.Type == "reasoning":
 			// Only decode marked Anthropic bridge envelopes, not arbitrary
 			// OpenAI ciphertext. The upstream remains responsible for signature validation.
-			if preserveThinking && strings.HasPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix) {
+			if (preserveThinking || options.PreserveThinkingSignatures) && strings.HasPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix) {
 				raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix))
 				if err != nil {
 					return nil, nil, fmt.Errorf("invalid Anthropic thinking envelope: %w", err)
@@ -280,7 +303,7 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 				if err := json.Unmarshal(raw, &block); err != nil {
 					return nil, nil, fmt.Errorf("invalid Anthropic thinking block: %w", err)
 				}
-				if (block.Type != "thinking" || block.Signature == "") && (block.Type != "redacted_thinking" || block.Data == "") {
+				if !isSignedAnthropicThinking(block) {
 					return nil, nil, fmt.Errorf("invalid Anthropic signed thinking block")
 				}
 				content, err := json.Marshal([]AnthropicContentBlock{block})
@@ -349,7 +372,7 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 	// the pairing pass may re-split a user turn (e.g. when an injected message
 	// sat between a call and its output), so a second merge restores alternation.
 	messages = mergeConsecutiveMessages(messages)
-	messages = normalizeAnthropicToolPairing(messages)
+	messages = normalizeAnthropicToolPairing(messages, options.PreserveThinkingSignatures)
 	messages = mergeConsecutiveMessages(messages)
 
 	var system json.RawMessage
@@ -358,6 +381,30 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 	}
 
 	return system, messages, nil
+}
+
+// Non-adaptive upstreams may still sign tool calls. Scan the decoded history
+// backwards so only reasoning followed by an answered call in the same turn
+// is replayed. An unanswered call will be removed during pairing.
+func keepToolTurnThinking(items []ResponsesInputItem) {
+	answered := make(map[string]bool)
+	keep := false
+	for i := len(items) - 1; i >= 0; i-- {
+		item := &items[i]
+		switch {
+		case item.Type == "function_call_output":
+			answered[fromResponsesCallIDToAnthropic(item.CallID)] = true
+			keep = false
+		case item.Type == "function_call":
+			keep = answered[fromResponsesCallIDToAnthropic(item.CallID)]
+		case item.Type == "reasoning":
+			if !keep {
+				item.EncryptedContent = ""
+			}
+		case item.Role != "assistant":
+			keep = false
+		}
+	}
 }
 
 func responsesFunctionOutputToAnthropicContent(item ResponsesInputItem) json.RawMessage {
@@ -427,7 +474,7 @@ func responsesFunctionOutputToAnthropicContent(item ResponsesInputItem) json.Raw
 // orphan tool_results with no announcing tool_use are dropped. Non-tool content
 // passes through in place. This mirrors normalizeChatMessages on the
 // Responses→Chat path.
-func normalizeAnthropicToolPairing(messages []AnthropicMessage) []AnthropicMessage {
+func normalizeAnthropicToolPairing(messages []AnthropicMessage, preserveOrder bool) []AnthropicMessage {
 	// Index every tool_result block by its tool_use id (last wins on dup).
 	results := make(map[string]AnthropicContentBlock)
 	for _, m := range messages {
@@ -446,41 +493,35 @@ func normalizeAnthropicToolPairing(messages []AnthropicMessage) []AnthropicMessa
 		blocks := parseContentBlocks(m.Content)
 		switch m.Role {
 		case "assistant":
-			var toolUses, others []AnthropicContentBlock
+			// Normally tool_use blocks follow all text. With signature replay,
+			// keep interleaved thinking and calls at their original positions.
+			kept := blocks[:0]
+			var trailingCalls, resBlocks []AnthropicContentBlock
+			hasCalls := false
 			for _, b := range blocks {
 				if b.Type == "tool_use" {
-					toolUses = append(toolUses, b)
-				} else {
-					others = append(others, b)
+					hasCalls = true
+					result, ok := results[b.ID]
+					if !ok {
+						continue
+					}
+					resBlocks = append(resBlocks, result)
+					if !preserveOrder {
+						trailingCalls = append(trailingCalls, b)
+						continue
+					}
 				}
+				kept = append(kept, b)
 			}
-			if len(toolUses) == 0 {
+			kept = append(kept, trailingCalls...)
+			if !hasCalls {
 				out = append(out, m)
-				continue
+			} else if len(kept) > 0 {
+				out = append(out, anthropicMessageFromBlocks("assistant", kept))
 			}
-			kept := make([]AnthropicContentBlock, 0, len(toolUses))
-			for _, tu := range toolUses {
-				if _, ok := results[tu.ID]; ok {
-					kept = append(kept, tu)
-				}
+			if len(resBlocks) > 0 {
+				out = append(out, anthropicMessageFromBlocks("user", resBlocks))
 			}
-			if len(kept) == 0 {
-				// No answered calls: keep any non-tool content, else drop.
-				if len(others) > 0 {
-					out = append(out, anthropicMessageFromBlocks("assistant", others))
-				}
-				continue
-			}
-			asstBlocks := make([]AnthropicContentBlock, 0, len(others)+len(kept))
-			asstBlocks = append(asstBlocks, others...)
-			asstBlocks = append(asstBlocks, kept...)
-			out = append(out, anthropicMessageFromBlocks("assistant", asstBlocks))
-
-			resBlocks := make([]AnthropicContentBlock, 0, len(kept))
-			for _, tu := range kept {
-				resBlocks = append(resBlocks, results[tu.ID])
-			}
-			out = append(out, anthropicMessageFromBlocks("user", resBlocks))
 
 		case "user":
 			var nonResult []AnthropicContentBlock
@@ -742,13 +783,65 @@ func parseContentBlocks(raw json.RawMessage) []AnthropicContentBlock {
 	return nil
 }
 
+// Use the converted type, never the name: functions, including namespaced
+// client tools, have no Anthropic type even if named "web_search".
+func responsesHostedToolType(typ string) string {
+	switch {
+	case strings.HasPrefix(typ, "web_search"), typ == "google_search":
+		return "web_search"
+	case typ == "image_generation", typ == "file_search", typ == "code_interpreter":
+		return typ
+	default:
+		return ""
+	}
+}
+
+func filterResponsesHostedTools(req *AnthropicRequest, remove []string) {
+	var choice struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if len(req.ToolChoice) > 0 && json.Unmarshal(req.ToolChoice, &choice) != nil {
+		return
+	}
+	forced := responsesHostedToolType(choice.Type)
+	switch choice.Type {
+	case "", "none", "auto", "any":
+	case "tool":
+		// A named function can share a name with a hosted tool.
+		if !slices.ContainsFunc(req.Tools, func(t AnthropicTool) bool { return t.Type == "" && t.Name == choice.Name }) {
+			forced = responsesHostedToolType(choice.Name)
+			if forced == "" {
+				return
+			}
+		}
+	default:
+		if forced == "" {
+			return // Unknown choice constraints must stay intact.
+		}
+	}
+	shouldRemove := func(t AnthropicTool) bool {
+		typ := responsesHostedToolType(t.Type)
+		return typ != "" && typ != forced && slices.Contains(remove, typ)
+	}
+	// "required" becomes "any". Keep the original selection if every
+	// remaining candidate would be removed.
+	if choice.Type == "any" && !slices.ContainsFunc(req.Tools, func(t AnthropicTool) bool { return !shouldRemove(t) }) {
+		return
+	}
+	req.Tools = slices.DeleteFunc(req.Tools, shouldRemove)
+	if len(req.Tools) == 0 {
+		req.ToolChoice = nil
+	}
+}
+
 // convertResponsesToAnthropicTools maps Responses API tools to Anthropic format.
 // Reverse of convertAnthropicToolsToResponses.
 func convertResponsesToAnthropicTools(tools []ResponsesTool) []AnthropicTool {
 	var out []AnthropicTool
 	for _, t := range tools {
 		switch {
-		case strings.HasPrefix(t.Type, "web_search"), t.Type == "google_search":
+		case responsesHostedToolType(t.Type) == "web_search":
 			out = append(out, AnthropicTool{
 				Type: "web_search_20250305",
 				Name: "web_search",

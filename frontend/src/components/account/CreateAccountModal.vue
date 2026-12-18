@@ -3563,6 +3563,12 @@
         </div>
       </div>
 
+      <AnthropicResponsesSettings
+        v-if="form.platform === 'anthropic' && accountCategory === 'apikey'"
+        v-model:remove-tools="anthropicResponses.removeTools"
+        v-model:preserve-thinking-signatures="anthropicResponses.preserveThinkingSignatures"
+      />
+
       <!-- Anthropic API Key: Web Search Emulation (hidden when global disabled) -->
       <div
         v-if="form.platform === 'anthropic' && accountCategory === 'apikey' && webSearchGlobalEnabled"
@@ -4436,6 +4442,8 @@
 
 <script setup lang="ts">
 import AccountRetrySettings from './AccountRetrySettings.vue'
+import AnthropicResponsesSettings from './AnthropicResponsesSettings.vue'
+import { readAnthropicResponses, writeAnthropicResponses } from './anthropicResponses'
 import { accountRetryValidationError, applyAccountRetrySettings, loadAccountRetrySettings } from '@/utils/accountRetry'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -5197,6 +5205,7 @@ const codexFingerprintModeOptions = computed(() => [
 ])
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicResponses = ref(readAnthropicResponses())
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
@@ -5737,6 +5746,7 @@ watch(
     }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
+      anthropicResponses.value = readAnthropicResponses()
       anthropicAPIKeyAuthScheme.value = 'x_api_key'
       webSearchEmulationMode.value = 'default'
     }
@@ -6175,6 +6185,7 @@ const resetForm = () => {
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
+  anthropicResponses.value = readAnthropicResponses()
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
   webSearchEmulationMode.value = 'default'
   // Reset quota control state
@@ -6359,6 +6370,7 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
   }
 
   const extra: Record<string, unknown> = { ...(base || {}) }
+  writeAnthropicResponses(extra, anthropicResponses.value)
   if (anthropicPassthroughEnabled.value) {
     extra.anthropic_passthrough = true
   } else {

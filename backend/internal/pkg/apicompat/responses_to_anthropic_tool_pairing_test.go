@@ -64,6 +64,72 @@ func convertAnthropic(t *testing.T, input string) []AnthropicMessage {
 	return messages
 }
 
+func TestAnthropicPairing_SignedParallelCalls(t *testing.T) {
+	blocks := []AnthropicContentBlock{
+		{Type: "thinking", Signature: "signed-A"},
+		{Type: "tool_use", ID: "call_A", Name: "lookup", Input: json.RawMessage(`{}`)},
+		{Type: "text", Text: "progress"},
+		{Type: "redacted_thinking", Data: "signed-B"},
+		{Type: "tool_use", ID: "call_B", Name: "lookup", Input: json.RawMessage(`{}`)},
+	}
+	options := ResponsesToAnthropicOptions{PreserveThinkingSignatures: true}
+	resp := AnthropicToResponsesResponseWithOptions(&AnthropicResponse{Model: "reported-model", Content: blocks}, options)
+	raw, err := json.Marshal(resp.Output)
+	require.NoError(t, err)
+	var items []ResponsesInputItem
+	require.NoError(t, json.Unmarshal(raw, &items))
+	items = append(items,
+		ResponsesInputItem{Type: "function_call_output", CallID: "call_B", Output: "B"},
+		ResponsesInputItem{Type: "function_call_output", CallID: "call_A", Output: "A"},
+	)
+	raw, err = json.Marshal(items)
+	require.NoError(t, err)
+	// With the option off, discard the extra envelopes and keep the legacy
+	// text-before-calls order, even if the client retained old signatures.
+	legacy := convertAnthropic(t, string(raw))
+	require.Len(t, legacy, 2)
+	require.Equal(t, []AnthropicContentBlock{blocks[2], blocks[1], blocks[4]}, parseContentBlocks(legacy[0].Content))
+	_, msgs, err := convertResponsesInputToAnthropicWithOptions("", raw, false, options)
+	require.NoError(t, err)
+	assertAnthropicPairing(t, msgs)
+	require.Len(t, msgs, 2)
+	require.Equal(t, blocks, parseContentBlocks(msgs[0].Content))
+	results := parseContentBlocks(msgs[1].Content)
+	require.Len(t, results, 2)
+	require.Equal(t, "call_A", results[0].ToolUseID)
+	require.Equal(t, "call_B", results[1].ToolUseID)
+}
+
+func TestAnthropicPairing_SkipUnrelatedThinking(t *testing.T) {
+	signed := func(sig string) ResponsesInputItem {
+		return ResponsesInputItem{Type: "reasoning", EncryptedContent: encodeAnthropicThinking(AnthropicContentBlock{Type: "thinking", Signature: sig})}
+	}
+	items := []ResponsesInputItem{
+		signed("old-turn"),
+		{Role: "user", Content: json.RawMessage(`"question"`)},
+		signed("unanswered"),
+		{Type: "function_call", CallID: "call_missing", Name: "lookup"},
+		{Type: "reasoning", EncryptedContent: "unrelated-ciphertext"},
+		signed("valid"),
+		{Type: "function_call", CallID: "call_A", Name: "lookup"},
+		signed("before-result"),
+		{Type: "function_call_output", CallID: "call_A", Output: "A"},
+		{Type: "function_call", CallID: "call_B", Name: "lookup"},
+		{Type: "function_call_output", CallID: "call_B", Output: "B"},
+	}
+	raw, err := json.Marshal(items)
+	require.NoError(t, err)
+	_, msgs, err := convertResponsesInputToAnthropicWithOptions("", raw, false, ResponsesToAnthropicOptions{PreserveThinkingSignatures: true})
+	require.NoError(t, err)
+	assertAnthropicPairing(t, msgs)
+	require.Len(t, msgs, 5)
+	first := parseContentBlocks(msgs[1].Content)
+	require.Len(t, first, 2)
+	require.Equal(t, "valid", first[0].Signature)
+	require.Equal(t, "call_A", first[1].ID)
+	require.Len(t, parseContentBlocks(msgs[3].Content), 1)
+}
+
 // Tests use call_-prefixed ids because fromResponsesCallIDToAnthropic passes
 // those through unchanged (matching codex's real call_00_... ids); bare ids
 // would be rewritten to toolu_<id>.

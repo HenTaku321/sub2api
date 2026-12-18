@@ -5,8 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/tidwall/gjson"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +13,172 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func responsesBridgeTestAccount(extra map[string]any) *Account {
+	return &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Extra: extra, Credentials: map[string]any{
+		"api_key": "fixture-key", "base_url": "https://relay.example", "model_mapping": map[string]any{"public": "mapped-model"},
+	}}
+}
+
+func TestForwardAsResponsesRemoveTools(t *testing.T) {
+	const body = `{"model":"public","input":"hello","stream":true,"tool_choice":"auto","tools":[
+		{"type":"web_search"},{"type":"image_generation"},{"type":"file_search"},{"type":"code_interpreter"},
+		{"type":"function","name":"web_search"},
+		{"type":"namespace","name":"app","tools":[{"type":"function","name":"lookup"}]},
+		{"type":"local_shell","name":"shell"}
+	]}`
+	types := []string{"web_search", "image_generation", "file_search", "code_interpreter"}
+	for mask := 0; mask < 1<<len(types); mask++ {
+		t.Run(fmt.Sprintf("mask=%04b", mask), func(t *testing.T) {
+			var remove []any
+			var want []string
+			for i, typ := range types {
+				if mask&(1<<i) != 0 {
+					remove = append(remove, typ)
+					continue
+				}
+				if typ == "web_search" {
+					typ = "web_search_20250305"
+				}
+				want = append(want, typ)
+			}
+			account := responsesBridgeTestAccount(map[string]any{"anthropic_responses_remove_tools": remove})
+			stub := &queuedHTTPUpstreamStub{responses: []*http.Response{{
+				StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(namespaceToolAnthropicStream())),
+			}}}
+			svc := &GatewayService{cfg: &config.Config{}, httpUpstream: stub}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			_, err := svc.ForwardAsResponses(c.Request.Context(), c, account, []byte(body), nil)
+			require.NoError(t, err)
+			require.Contains(t, rec.Body.String(), "response.completed")
+			require.Equal(t, 1, stub.callCount)
+			var req apicompat.AnthropicRequest
+			require.NoError(t, json.Unmarshal(stub.requestBodies[0], &req))
+			require.Equal(t, "mapped-model", req.Model)
+			require.JSONEq(t, `{"type":"auto"}`, string(req.ToolChoice))
+			require.Len(t, req.Tools, len(want)+3)
+			for i, typ := range want {
+				require.Equal(t, typ, req.Tools[i].Type)
+			}
+			remaining := req.Tools[len(want):]
+			require.Empty(t, remaining[0].Type)
+			require.Equal(t, "web_search", remaining[0].Name)
+			require.Equal(t, "app__lookup", remaining[1].Name)
+			require.Equal(t, "local_shell", remaining[2].Type)
+		})
+	}
+}
+
+func TestForwardAsResponsesToolSettingsStayOnAccount(t *testing.T) {
+	const body = `{"model":"public","input":"hello","tools":[{"type":"web_search"},{"type":"image_generation"}]}`
+	const rejected = `{"error":{"message":"hosted tools are not supported"}}`
+	stub := &queuedHTTPUpstreamStub{}
+	svc := &GatewayService{cfg: &config.Config{}, httpUpstream: stub}
+	configured := responsesBridgeTestAccount(map[string]any{"anthropic_responses_remove_tools": []string{"web_search"}})
+	other := responsesBridgeTestAccount(nil)
+	other.ID = 2
+	for i, account := range []*Account{configured, other, configured} {
+		if i == 2 {
+			delete(configured.Extra, "anthropic_responses_remove_tools")
+		}
+		stub.responses = append(stub.responses, &http.Response{StatusCode: 500, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(rejected))})
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		_, err := svc.ForwardAsResponses(c.Request.Context(), c, account, []byte(body), nil)
+		var failover *UpstreamFailoverError
+		require.ErrorAs(t, err, &failover)
+		require.JSONEq(t, rejected, string(failover.ResponseBody))
+		require.Equal(t, i+1, stub.callCount, "a tool rejection must not trigger an extra request")
+		if i == 0 {
+			require.JSONEq(t, `["image_generation"]`, gjson.GetBytes(stub.requestBodies[i], "tools.#.type").Raw)
+		} else {
+			require.JSONEq(t, `["web_search_20250305","image_generation"]`, gjson.GetBytes(stub.requestBodies[i], "tools.#.type").Raw)
+		}
+	}
+}
+
+func TestAnthropicResponsesOptionsScope(t *testing.T) {
+	account := responsesBridgeTestAccount(map[string]any{
+		"anthropic_responses_remove_tools":                 "web_search",
+		"anthropic_responses_preserve_thinking_signatures": "true",
+	})
+	require.Zero(t, account.anthropicResponsesOptions())
+	account.Extra["anthropic_responses_remove_tools"] = []any{"web_search", 123}
+	account.Extra["anthropic_responses_preserve_thinking_signatures"] = true
+	require.Equal(t, apicompat.ResponsesToAnthropicOptions{RemoveTools: []string{"web_search"}, PreserveThinkingSignatures: true}, account.anthropicResponsesOptions())
+	account.Platform = PlatformOpenAI
+	require.Zero(t, account.anthropicResponsesOptions())
+	account.Platform, account.Type = PlatformAnthropic, AccountTypeOAuth
+	require.Zero(t, account.anthropicResponsesOptions())
+}
+
+func TestForwardAsResponsesSignedToolRoundTrip(t *testing.T) {
+	// The reported model can differ from both the public alias and the mapped model.
+	payload := strings.Join([]string{
+		"event: message_start\n" + `data: {"type":"message_start","message":{"id":"msg_1","model":"reported-model","content":[],"usage":{"input_tokens":10}}}`,
+		"event: content_block_start\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		"event: content_block_delta\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed-"}}`,
+		"event: content_block_delta\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"lookup"}}`,
+		"event: content_block_stop\n" + `data: {"type":"content_block_stop","index":0}`,
+		"event: content_block_start\n" + `data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_demo","name":"lookup","input":{}}}`,
+		"event: content_block_stop\n" + `data: {"type":"content_block_stop","index":1}`,
+		"event: message_delta\n" + `data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}`,
+		"event: message_stop\n" + `data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	for _, stream := range []string{"false", "true"} {
+		t.Run("stream="+stream, func(t *testing.T) {
+			account := responsesBridgeTestAccount(nil)
+			upstream := &anthropicHTTPUpstreamRecorder{}
+			svc := &GatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			forward := func(input string) string {
+				t.Helper()
+				body := `{"model":"public","tools":[{"type":"function","name":"lookup"}],"stream":` + stream + `,"input":[` + input + `]}`
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+				upstream.resp = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload))}
+				_, err := svc.ForwardAsResponses(c.Request.Context(), c, account, []byte(body), nil)
+				require.NoError(t, err)
+				return rec.Body.String()
+			}
+
+			const user = `{"role":"user","content":"hello"}`
+			require.NotContains(t, forward(user), "anthropic-thinking-v1:")
+			account.Extra = map[string]any{"anthropic_responses_preserve_thinking_signatures": true}
+			response := forward(user)
+			output := gjson.Get(response, "output")
+			if stream == "true" {
+				_, event, ok := strings.Cut(response, "event: response.completed\ndata: ")
+				require.True(t, ok)
+				output = gjson.Get(event, "response.output")
+			}
+			require.JSONEq(t, `["reasoning","function_call"]`, output.Get("#.type").Raw)
+			require.Contains(t, output.Get("0.encrypted_content").String(), "anthropic-thinking-v1:")
+			require.Equal(t, "call_demo", output.Get("1.call_id").String())
+
+			history := user + "," + output.Get("0").Raw + "," + output.Get("1").Raw + `,{"type":"function_call_output","call_id":"call_demo","output":"ok"}`
+			forward(history)
+			wire := gjson.ParseBytes(upstream.lastBody)
+			require.False(t, wire.Get("thinking").Exists())
+			require.JSONEq(t, `["thinking","tool_use"]`, wire.Get("messages.1.content.#.type").Raw)
+			require.Equal(t, "signed-lookup", wire.Get("messages.1.content.0.signature").String())
+			require.Equal(t, "call_demo", wire.Get("messages.1.content.1.id").String())
+			require.Equal(t, "call_demo", wire.Get("messages.2.content.0.tool_use_id").String())
+
+			account.Extra = nil
+			forward(history)
+			require.JSONEq(t, `["tool_use"]`, gjson.GetBytes(upstream.lastBody, "messages.1.content.#.type").Raw)
+		})
+	}
+}
 
 func TestAdaptResponsesClientToolsForAnthropic_FlattensNamespace(t *testing.T) {
 	t.Parallel()

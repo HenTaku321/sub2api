@@ -21,6 +21,26 @@ import (
 	"go.uber.org/zap"
 )
 
+// Read the selected account on every attempt, including after pool failover.
+func (a *Account) anthropicResponsesOptions() apicompat.ResponsesToAnthropicOptions {
+	var options apicompat.ResponsesToAnthropicOptions
+	if a == nil || a.Platform != PlatformAnthropic || a.Type != AccountTypeAPIKey {
+		return options
+	}
+	options.PreserveThinkingSignatures, _ = a.Extra["anthropic_responses_preserve_thinking_signatures"].(bool)
+	switch tools := a.Extra["anthropic_responses_remove_tools"].(type) {
+	case []string:
+		options.RemoveTools = tools
+	case []any:
+		for _, tool := range tools {
+			if typ, ok := tool.(string); ok {
+				options.RemoveTools = append(options.RemoveTools, typ)
+			}
+		}
+	}
+	return options
+}
+
 // ForwardAsResponses accepts an OpenAI Responses API request body, converts it
 // to Anthropic Messages format, forwards to the Anthropic upstream, and converts
 // the response back to Responses format. This enables OpenAI Responses API
@@ -84,7 +104,8 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, err
 	}
 	responsesReq.Model = mappedModel
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(&responsesReq)
+	options := account.anthropicResponsesOptions()
+	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(&responsesReq, options)
 	if err != nil {
 		if isClaude55SignedThinkingModel(mappedModel) {
 			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -92,7 +113,7 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, fmt.Errorf("convert responses to anthropic: %w", err)
 	}
 
-	// 3. Force upstream streaming (Anthropic works best with streaming)
+	// 4. Force upstream streaming (Anthropic works best with streaming)
 	anthropicReq.Stream = true
 	reqStream := true
 
@@ -244,7 +265,7 @@ func (s *GatewayService) ForwardAsResponses(
 	var handleErr error
 	if clientStream {
 		writerSizeBeforeStream := c.Writer.Size()
-		result, handleErr = s.handleResponsesStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
+		result, handleErr = s.handleResponsesStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping, options)
 		var sseErr *sseStreamErrorEventError
 		switch {
 		case errors.As(handleErr, &sseErr):
@@ -253,7 +274,7 @@ func (s *GatewayService) ForwardAsResponses(
 			s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 		}
 	} else {
-		result, handleErr = s.handleResponsesBufferedStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
+		result, handleErr = s.handleResponsesBufferedStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping, options)
 	}
 
 	return result, handleErr
@@ -485,6 +506,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	reasoningEffort *string,
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
+	options ...apicompat.ResponsesToAnthropicOptions,
 ) (*ForwardResult, error) {
 	observer := beginUpstreamResponseModelObservation(c)
 	requestID := resp.Header.Get("x-request-id")
@@ -607,7 +629,11 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	if isClaude55SignedThinkingModel(mappedModel) {
 		finalResp.Model = mappedModel
 	}
-	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
+	var conversion apicompat.ResponsesToAnthropicOptions
+	if len(options) > 0 {
+		conversion = options[0]
+	}
+	responsesResp := apicompat.AnthropicToResponsesResponseWithOptions(finalResp, conversion)
 	responsesResp.Model = originalModel // Use original model name
 
 	if s.responseHeaderFilter != nil {
@@ -655,6 +681,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	reasoningEffort *string,
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
+	options ...apicompat.ResponsesToAnthropicOptions,
 ) (*ForwardResult, error) {
 	observer := beginUpstreamResponseModelObservation(c)
 	requestID := resp.Header.Get("x-request-id")
@@ -670,7 +697,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	state := apicompat.NewAnthropicEventToResponsesState()
 	state.Model = originalModel
-	state.PreserveThinkingSignatures = isClaude55SignedThinkingModel(mappedModel)
+	state.PreserveThinkingSignatures = isClaude55SignedThinkingModel(mappedModel) || (len(options) > 0 && options[0].PreserveThinkingSignatures)
 	clientToolRestorer := apicompat.NewResponsesClientToolStreamRestorer(clientToolMapping)
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	var usage ClaudeUsage

@@ -1,7 +1,9 @@
 export default {
     accounts: {
       dubias: {
-        bank: 'Active bank',
+        bank: 'Dubias reference bank',
+        codexVersion: 'Codex request version',
+        codexHint: 'Tests sent in Codex format include this version in the request headers.',
         embedded: 'Bundled',
         online: 'Online',
         cache: 'Cache',
@@ -12,7 +14,7 @@ export default {
         checked: 'Last check',
         nextCheck: 'Next check',
         cacheWarning: 'Could not persist this update. It will be lost on restart.',
-        check: 'Check for updates',
+        check: 'Check for reference updates',
         manual: 'Manual',
         synced: 'Synced',
         create: 'New plan',
@@ -1011,6 +1013,16 @@ export default {
         apiKeyAuthSchemeDesc: 'Choose the API key auth header used when forwarding to an Anthropic-compatible upstream. Ollama Cloud uses Authorization: Bearer.',
         apiKeyAuthSchemeXApiKey: 'x-api-key',
         apiKeyAuthSchemeBearer: 'Authorization: Bearer',
+        removeTools: 'Remove built-in upstream tools',
+        removeToolsDesc: 'Remove the selected tools before forwarding Responses requests. Explicitly required tools and functions with the same name are kept. All tools are kept by default.',
+        tools: {
+          web_search: 'Web search',
+          image_generation: 'Image generation',
+          file_search: 'Cloud file search',
+          code_interpreter: 'Cloud code interpreter'
+        },
+        preserveThinkingSignatures: 'Preserve thinking signatures for tool calls',
+        preserveThinkingSignaturesDesc: 'Enable if the upstream reports a missing thinking signature. Responses will carry the signature so it can be sent back with tool results.',
         webSearchEmulation: 'Web Search Emulation',
         webSearchEmulationDesc:
           'Enable web search emulation for this API Key account. When a pure web_search request is detected, the gateway calls a third-party search API and constructs the response locally. Default follows channel config.',
