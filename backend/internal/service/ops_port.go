@@ -62,6 +62,8 @@ type OpsRepository interface {
 }
 
 type OpsInsertErrorLogInput struct {
+	AttemptTraceID  string
+	live            *liveTrace
 	RequestID       string
 	ClientRequestID string
 

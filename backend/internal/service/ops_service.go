@@ -43,6 +43,7 @@ type OpsRuntimeSettingsRefreshHealth struct {
 
 // OpsService provides ingestion and query APIs for the Ops monitoring module.
 type OpsService struct {
+	liveStore   liveAttemptStore
 	opsRepo     OpsRepository
 	settingRepo SettingRepository
 	cfg         *config.Config
@@ -614,7 +615,8 @@ func sanitizeOpsUpstreamErrors(entry *OpsInsertErrorLogInput) error {
 			out.AtUnixMs = 0
 		}
 
-		msg := sanitizeUpstreamErrorMessage(strings.TrimSpace(out.Message))
+		out.UpstreamModel = truncateString(out.UpstreamModel, 256)
+		msg := redactOpsRetryText(nil, strings.TrimSpace(out.Message))
 		msg = truncateString(msg, messageMaxLen)
 		out.Message = msg
 

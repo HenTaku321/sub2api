@@ -56,17 +56,6 @@ func TestOpenAICyberPolicyStopsTokenEstimationAndEmbeddingFailover(t *testing.T)
 			mark := GetOpsCyberPolicy(c)
 			require.NotNil(t, mark)
 			require.Equal(t, tc.status, mark.UpstreamStatus)
-			if tc.name == "blocked" || tc.name == "plain" || tc.name == "message_sse" {
-				require.False(t, mark.IsPolicyHit())
-				require.NotContains(t, rec.Body.String(), "try again")
-				if tc.name == "blocked" {
-					require.Equal(t, 403, rec.Code)
-					require.Contains(t, rec.Body.String(), "网络安全")
-				} else {
-					require.Contains(t, rec.Body.String(), "Cyber warning")
-				}
-				return
-			}
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Empty(t, rec.Header().Get("Retry-After"))
 			require.Equal(t, 1, strings.Count(rec.Body.String(), "Policy blocked"))
@@ -130,6 +119,17 @@ func TestOpenAICyberPolicyStopsAllResponsesRetries(t *testing.T) {
 				mark := GetOpsCyberPolicy(c)
 				require.NotNil(t, mark)
 				require.Equal(t, tc.status, mark.UpstreamStatus)
+				if tc.name == "blocked" || tc.name == "plain" || tc.name == "message_sse" {
+					require.False(t, mark.IsPolicyHit())
+					require.NotContains(t, rec.Body.String(), "try again")
+					if tc.name == "blocked" {
+						require.Equal(t, 403, rec.Code)
+						require.Contains(t, rec.Body.String(), "网络安全")
+					} else {
+						require.Contains(t, rec.Body.String(), "Cyber warning")
+					}
+					return
+				}
 				require.Contains(t, rec.Body.String(), "cyber_policy")
 				require.Equal(t, 1, strings.Count(rec.Body.String(), "Policy blocked"))
 				require.NotContains(t, rec.Body.String(), "private review")

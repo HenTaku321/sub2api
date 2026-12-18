@@ -136,6 +136,9 @@
       <div v-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
         <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
         <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
+        <div v-if="detail?.message && detail.message !== rootCauseMessage" class="mt-2 break-words text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.ops.errorLog.gatewayMessage') }} · {{ detail.message }}
+        </div>
       </div>
 
       <section v-if="attempts.length" class="rounded-xl bg-gray-50 p-5 dark:bg-dark-900" data-testid="retry-timeline">
@@ -355,7 +358,7 @@ type DiagnosticPayloadKey = 'client' | 'upstream_message' | 'upstream_detail' | 
 const rootCauseMessage = computed(() => {
   const current = detail.value
   if (!current) return ''
-  for (const candidate of [current.upstream_error_message, current.upstream_error_detail, current.message, current.error_body]) {
+  for (const candidate of [...attempts.value.slice().reverse().map(a => a.message), current.upstream_error_message, current.upstream_error_detail, current.message, current.error_body]) {
     const value = meaningfulPayload(candidate)
     if (value) return value
   }

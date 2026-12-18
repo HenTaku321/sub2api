@@ -24,6 +24,9 @@ export function mapErrorCategory(phase?: string | null, errType?: string | null)
           return 'quota'
         case 'invalid_request_error':
           return 'invalid_request'
+        case 'cyber_warning':
+        case 'session_blocked_by_cyber_policy':
+        case 'cyber_policy_session_blocked':
         case 'cyber_policy':
           return 'cyber'
       }

@@ -81,7 +81,9 @@ func applyOpsErrorSortParams(c *gin.Context, filter *service.OpsErrorLogFilter) 
 }
 
 // GET /api/v1/admin/ops/errors
-func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
+func (h *OpsHandler) GetErrorLogs(c *gin.Context)  { h.getErrorLogs(c, false) }
+func (h *OpsHandler) GetLiveErrors(c *gin.Context) { h.getErrorLogs(c, true) }
+func (h *OpsHandler) getErrorLogs(c *gin.Context, live bool) {
 	if h.opsService == nil {
 		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
 		return
@@ -121,8 +123,14 @@ func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
 	// buildOpsErrorLogsWhere 以 COALESCE(requested_model, model) 比对。
 	filter.Model = strings.TrimSpace(c.Query("model"))
 
+	filter.IncludeAttempts = c.Query("include_attempts") == "true"
 	filter.Outcome = strings.TrimSpace(c.Query("outcome"))
 	switch filter.Outcome {
+	case "live":
+		if !live {
+			response.BadRequest(c, "Invalid outcome")
+			return
+		}
 	case "", "all", "failed", "recovered":
 	default:
 		response.BadRequest(c, "Invalid outcome")
@@ -204,6 +212,11 @@ func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
 		filter.StatusCodes = out
 	}
 
+	if live {
+		c.Header("Cache-Control", "no-store")
+		response.Success(c, h.opsService.LiveErrors(c.Request.Context(), filter))
+		return
+	}
 	applyOpsErrorSortParams(c, filter)
 
 	result, err := h.opsService.GetErrorLogs(c.Request.Context(), filter)

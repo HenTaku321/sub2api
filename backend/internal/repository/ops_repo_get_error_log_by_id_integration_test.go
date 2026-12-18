@@ -106,3 +106,25 @@ func TestOpsRequestOutcomePagination(t *testing.T) {
 		}
 	}
 }
+
+func TestOpsLiveAttemptHistory(t *testing.T) {
+	ctx := context.Background()
+	repo := NewOpsRepository(integrationDB).(*opsRepository)
+	raw := `[{"account_id":861,"message":"first warning","upstream_status_code":403,"detail":"private"},{"account_id":862,"message":"limit","upstream_status_code":429}]`
+	trace := "ee3c23c6-31e5-4816-8c87-6d2a7c72bdb7"
+	_, err := repo.InsertErrorLog(ctx, &service.OpsInsertErrorLogInput{RequestID: trace, AttemptTraceID: trace, ErrorPhase: "upstream", ErrorType: "upstream_error", Severity: "P1", Outcome: "recovered", StatusCode: 200, CreatedAt: time.Now(), UpstreamErrorsJSON: &raw})
+	require.NoError(t, err)
+	id := int64(861)
+	filter := &service.OpsErrorLogFilter{Outcome: "all", IncludeAttempts: true, RequestID: trace, AccountID: &id, StatusCodes: []int{403}, Query: "first warning"}
+	list, err := repo.ListErrorLogs(ctx, filter)
+	require.NoError(t, err)
+	require.Len(t, list.Errors, 1)
+	row := list.Errors[0]
+	require.Equal(t, trace, row.AttemptTraceID)
+	require.Len(t, row.Attempts, 2)
+	require.Empty(t, row.Attempts[0].Detail)
+	filter.StatusCodes = []int{429}
+	list, err = repo.ListErrorLogs(ctx, filter)
+	require.NoError(t, err)
+	require.Empty(t, list.Errors)
+}

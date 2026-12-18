@@ -23,8 +23,10 @@ type OpsSystemLog struct {
 }
 
 type OpsErrorLog struct {
-	ID        int64     `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
+	AttemptTraceID string                   `json:"attempt_trace_id,omitempty"`
+	Attempts       []*OpsUpstreamErrorEvent `json:"attempts,omitempty"`
+	ID             int64                    `json:"id"`
+	CreatedAt      time.Time                `json:"created_at"`
 
 	// Standardized classification
 	// - phase: request|auth|account_auth|routing|upstream|network|internal
@@ -107,8 +109,9 @@ type OpsErrorLogDetail struct {
 }
 
 type OpsErrorLogFilter struct {
-	StartTime *time.Time
-	EndTime   *time.Time
+	IncludeAttempts bool
+	StartTime       *time.Time
+	EndTime         *time.Time
 
 	Platform  string
 	GroupID   *int64

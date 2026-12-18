@@ -5,15 +5,20 @@
 
       <DataTable
         :columns="columns"
-        :data="rows"
+        :data="tableRows"
+        :row-key="rowKey"
+        :full-width-row="isDetail"
         :loading="loading"
         clickable-rows
         server-side-sort
         default-sort-key="created_at"
         default-sort-order="desc"
         @sort="onSort"
-        @rowClick="(row) => emit('openErrorDetail', row.id)"
+        @rowClick="openRow"
       >
+        <template #full-row="{ row }">
+          <OpsAttemptRows :row="row.parent" :now="now ?? Date.now()" :query="query" :account="account" :status="status" />
+        </template>
         <template #cell-created_at="{ row }">
           <span
             class="text-sm text-gray-600 dark:text-gray-400"
@@ -127,10 +132,10 @@
 
         <template #cell-message="{ row }">
           <span
-            v-if="row.message"
+            v-if="summary(row)"
             class="block max-w-[280px] truncate text-sm text-gray-600 dark:text-gray-400"
-            :title="row.message"
-          >{{ formatSmartMessage(row.message) || '-' }}</span>
+            :title="summary(row)"
+          >{{ formatSmartMessage(summary(row)) || '-' }}</span>
           <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
         </template>
 
@@ -154,7 +159,11 @@
         </template>
 
         <template #cell-actions="{ row }">
-          <button
+          <button v-if="showOutcome && row.attempts?.length" type="button" class="mr-1 rounded px-2 py-1 text-primary-600 dark:text-primary-400"
+            :aria-expanded="isOpen(row)" :title="t('admin.ops.errorLog.attempts')" @click.stop="toggle(row)">
+            {{ isOpen(row) ? '▾' : '▸' }} {{ row.attempts.length }}
+          </button>
+          <button v-if="row.id > 0"
             type="button"
             class="rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-600 dark:hover:text-primary-400"
             :title="t('admin.ops.errorLog.details')"
@@ -182,7 +191,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, ref } from 'vue'
+import OpsAttemptRows from './OpsAttemptRows.vue'
 import { useI18n } from 'vue-i18n'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -289,6 +299,10 @@ function getTypeBadge(log: OpsErrorLog): { label: string; className: string } {
 }
 
 interface Props {
+  now?: number
+  query?: string
+  account?: number | null
+  status?: number | null
   showOutcome?: boolean
   rows: OpsErrorLog[]
   total: number
@@ -316,6 +330,38 @@ interface Emits {
 
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
+
+type DetailRow = { parent: OpsErrorLog }
+const isDetail = (row: OpsErrorLog | DetailRow): row is DetailRow => 'parent' in row
+const key = (row: OpsErrorLog) => row.attempt_trace_id || String(row.id)
+const rowKey = (row: OpsErrorLog | DetailRow) => isDetail(row) ? 'attempts-' + key(row.parent) : key(row)
+const expanded = ref(true)
+const exceptions = reactive(new Set<string>())
+const isOpen = (row: OpsErrorLog) => expanded.value !== exceptions.has(key(row))
+function toggle(row: OpsErrorLog) {
+  if (exceptions.has(key(row))) exceptions.delete(key(row))
+  else exceptions.add(key(row))
+}
+function openRow(row: OpsErrorLog | DetailRow) {
+  if (isDetail(row)) return
+  if (row.id > 0) emit('openErrorDetail', row.id)
+  else toggle(row)
+}
+const summary = (row: OpsErrorLog) => row.attempts?.[row.attempts.length - 1]?.message || row.message
+const tableRows = computed(() => {
+  if (!props.showOutcome) return props.rows
+  const result: (OpsErrorLog | DetailRow)[] = []
+  for (const row of props.rows) {
+    result.push(row)
+    if (row.attempts?.length && isOpen(row)) result.push({ parent: row })
+  }
+  return result
+})
+function setExpanded(value: boolean) {
+  expanded.value = value
+  exceptions.clear()
+}
+defineExpose({ setExpanded })
 
 function onSort(key: string, order: 'asc' | 'desc') {
   emit('sort', mapErrorSortKey(key), order)

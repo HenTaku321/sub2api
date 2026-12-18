@@ -3376,6 +3376,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		limit := sameAccountRetryLogLimit(failoverErr, effectiveSameAccountRetryLimit(failoverErr, account))
 		fields := retryLogFields(account, failoverErr, sameAccountRetryCount[account.ID], limit, retryDelay, sameAccountRetryBudgetRemaining(failoverErr))
+		recordOpsDecision(c, account.ID, service.OpsRetryDecision{Action: "retry", RetryCount: sameAccountRetryCount[account.ID], RetryLimit: limit, DelayMs: retryDelay.Milliseconds(), BudgetMs: sameAccountRetryBudgetRemaining(failoverErr).Milliseconds(), RetryAfterMs: failoverErr.UpstreamRetryAfter.Milliseconds()})
 		reqLog.Warn("openai.websocket.same_account_retry", append(fields, zap.String("upstream_summary", service.OpsRetrySummary(account, failoverErr, "")))...)
 		select {
 		case <-ctx.Done():
@@ -3418,6 +3419,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			zap.Int("switch_count", switchCount),
 			zap.Int("max_switches", maxAccountSwitches),
 		}, failoverErr)
+		recordOpsDecision(c, account.ID, service.OpsRetryDecision{Action: "switch", SwitchCount: switchCount, MaxSwitches: maxAccountSwitches})
 		reqLog.Warn("openai.websocket_upstream_failover_switching", append(wsSwitchFields, zap.String("switch_reason", retryCause(failoverErr)), zap.String("upstream_summary", service.OpsRetrySummary(account, failoverErr, "")))...)
 		if ctx.Err() != nil {
 			return false
@@ -5284,6 +5286,10 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		entry.ErrorMessage = service.CyberOpsMessage(account, mark)
 		entry.UpstreamModel = upstreamModel
 		entry.ErrorBody = ""
+		entry.Outcome = "failed"
+		entry.UpstreamErrors = service.VisibleOpsUpstreamErrors(service.OpsAttemptEvents(c))
+		entry.UpstreamErrors = append(entry.UpstreamErrors, &service.OpsUpstreamErrorEvent{AtUnixMs: time.Now().UnixMilli(), AccountID: accountID, UpstreamModel: upstreamModel, Kind: "cyber", Message: entry.ErrorMessage, UpstreamStatusCode: mark.UpstreamStatus, Decision: &service.OpsRetryDecision{Action: "stop"}})
+		service.AttachOpsTrace(c, entry, nil)
 		if !mark.IsPolicyHit() {
 			entry.ErrorType = mark.Code
 			entry.StatusCode = mark.ClientStatus()

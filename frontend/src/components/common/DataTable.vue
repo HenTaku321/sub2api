@@ -55,7 +55,8 @@
         }"
         @click="clickableRows && emit('rowClick', row)"
       >
-        <div class="space-y-3">
+        <slot v-if="fullWidthRow?.(row)" name="full-row" :row="row" />
+        <div v-else class="space-y-3">
           <div v-if="selectable" class="flex justify-end">
             <input
               type="checkbox"
@@ -220,6 +221,10 @@
             }"
             @click="clickableRows && emit('rowClick', item.row)"
           >
+            <td v-if="fullWidthRow?.(item.row)" :colspan="tableColumnCount" class="p-0">
+              <slot name="full-row" :row="item.row" />
+            </td>
+            <template v-else>
             <td v-if="selectable" class="w-11 min-w-11 px-3 py-4 text-center">
               <input
                 type="checkbox"
@@ -250,6 +255,7 @@
                    : item.row[column.key] }}
               </slot>
             </td>
+            </template>
           </tr>
           <tr v-if="virtualPaddingBottom > 0" aria-hidden="true">
             <td :colspan="tableColumnCount"
@@ -437,6 +443,7 @@ interface Props {
   stickyActionsColumn?: boolean
   expandableActions?: boolean
   actionsCount?: number // 操作按钮总数，用于判断是否需要展开功能
+  fullWidthRow?: (row: any) => boolean
   rowKey?: string | ((row: any) => string | number)
   /**
    * Default sort configuration (only applied when there is no persisted sort state)

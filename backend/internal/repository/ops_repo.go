@@ -56,9 +56,9 @@ INSERT INTO ops_error_logs (
   time_to_first_token_ms,
   created_at,
   api_key_prefix,
-  request_outcome
+  request_outcome, attempt_trace_id
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37, $38,$39,$40
 )`
 
 func NewOpsRepository(db *sql.DB) service.OpsRepository {
@@ -168,7 +168,7 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		opsNullInt64(input.TimeToFirstTokenMs),
 		input.CreatedAt,
 		opsNullString(input.APIKeyPrefix),
-		opsNullString(input.Outcome),
+		opsNullString(input.Outcome), opsNullString(input.AttemptTraceID),
 	}
 }
 
@@ -238,6 +238,10 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 
 	offset := (page - 1) * pageSize
 	argsWithLimit := append(args, pageSize, offset)
+	attemptColumns := ""
+	if filter.IncludeAttempts {
+		attemptColumns = `, COALESCE(e.attempt_trace_id::text,''), COALESCE(e.upstream_errors::text,'')`
+	}
 	selectSQL := `
 SELECT
   e.id,
@@ -275,7 +279,7 @@ SELECT
   COALESCE(e.user_agent, ''),
   e.request_type,
   COALESCE(ak.name, ''),
-  ak.deleted_at
+  ak.deleted_at` + attemptColumns + `
 FROM ops_error_logs e
 LEFT JOIN accounts a ON e.account_id = a.id
 LEFT JOIN groups g ON e.group_id = g.id
@@ -310,7 +314,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 		var requestType sql.NullInt64
 		var apiKeyName string
 		var apiKeyDeletedAt sql.NullTime
-		if err := rows.Scan(
+		dest := []any{
 			&item.ID,
 			&item.CreatedAt,
 			&item.Phase,
@@ -347,8 +351,19 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 			&requestType,
 			&apiKeyName,
 			&apiKeyDeletedAt,
-		); err != nil {
+		}
+		var rawAttempts string
+		if filter.IncludeAttempts {
+			dest = append(dest, &item.AttemptTraceID, &rawAttempts)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
+		}
+		if rawAttempts != "" {
+			var events []*service.OpsUpstreamErrorEvent
+			if json.Unmarshal([]byte(rawAttempts), &events) == nil {
+				item.Attempts = service.OpsAttemptSummaries(events)
+			}
 		}
 		if resolvedAt.Valid {
 			t := resolvedAt.Time
@@ -960,7 +975,7 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 		args = append(args, *filter.GroupID)
 		clauses = append(clauses, "e.group_id = $"+itoa(len(args)))
 	}
-	if filter.AccountID != nil && *filter.AccountID > 0 {
+	if !filter.IncludeAttempts && filter.AccountID != nil && *filter.AccountID > 0 {
 		args = append(args, *filter.AccountID)
 		clauses = append(clauses, "e.account_id = $"+itoa(len(args)))
 	}
@@ -1001,7 +1016,27 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 		// treat unknown as default 'errors'
 		clauses = append(clauses, "COALESCE(e.is_business_limited,false) = false")
 	}
-	if len(filter.StatusCodes) > 0 {
+	if filter.IncludeAttempts && (filter.AccountID != nil || len(filter.StatusCodes) > 0) {
+		// Match both predicates on the same attempt. Do not combine a recovered
+		// account with the last failed attempt's display status.
+		var parent, attempt []string
+		if filter.AccountID != nil {
+			args = append(args, *filter.AccountID)
+			n := itoa(len(args))
+			parent = append(parent, "e.account_id = $"+n)
+			attempt = append(attempt, "a->>'account_id' = ($"+n+"::bigint)::text")
+		}
+		if len(filter.StatusCodes) > 0 {
+			args = append(args, pq.Array(filter.StatusCodes))
+			n := itoa(len(args))
+			parent = append(parent, "COALESCE(e.upstream_status_code,e.status_code,0) = ANY($"+n+"::int[])")
+			attempt = append(attempt, "COALESCE(a->>'upstream_status_code','0') = ANY(($"+n+"::int[])::text[])")
+		}
+		if filter.AccountID != nil && len(filter.StatusCodes) > 0 {
+			parent = append(parent, "(e.request_outcome IS DISTINCT FROM 'recovered' OR e.upstream_errors IS NULL)")
+		}
+		clauses = append(clauses, "(("+strings.Join(parent, " AND ")+") OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.upstream_errors)='array' THEN e.upstream_errors ELSE '[]'::jsonb END) a WHERE "+strings.Join(attempt, " AND ")+"))")
+	} else if len(filter.StatusCodes) > 0 {
 		args = append(args, pq.Array(filter.StatusCodes))
 		clauses = append(clauses, "COALESCE(e.upstream_status_code, e.status_code, 0) = ANY($"+itoa(len(args))+")")
 	} else if filter.StatusCodesOther {
@@ -1021,10 +1056,16 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 	}
 
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + q + "%"
-		args = append(args, like)
+		if filter.IncludeAttempts {
+			q = escapeLikePattern(q)
+		}
+		args = append(args, "%"+q+"%")
 		n := itoa(len(args))
-		clauses = append(clauses, "(e.request_id ILIKE $"+n+" OR e.client_request_id ILIKE $"+n+" OR e.error_message ILIKE $"+n+")")
+		extra := ""
+		if filter.IncludeAttempts {
+			extra = " OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.upstream_errors)='array' THEN e.upstream_errors ELSE '[]'::jsonb END) a WHERE a->>'message' ILIKE $" + n + ")"
+		}
+		clauses = append(clauses, "(e.request_id ILIKE $"+n+" OR e.client_request_id ILIKE $"+n+" OR e.error_message ILIKE $"+n+extra+")")
 	}
 
 	if userQuery := strings.TrimSpace(filter.UserQuery); userQuery != "" {

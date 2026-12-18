@@ -179,6 +179,9 @@ func flushOpsErrorLogBatch(batch []opsErrorLogJob) {
 		return
 	}
 	defer func() {
+		for _, job := range batch {
+			job.entry.FinishLive()
+		}
 		if r := recover(); r != nil {
 			log.Printf("[OpsErrorLogger] worker panic: %v\n%s", r, debug.Stack())
 		}
@@ -202,7 +205,9 @@ func flushOpsErrorLogBatch(batch []opsErrorLogJob) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), opsErrorLogTimeout)
-		_ = opsSvc.RecordErrorBatch(ctx, entries)
+		if opsSvc.RecordErrorBatch(ctx, entries) == nil {
+			opsSvc.AttemptsStored()
+		}
 		cancel()
 	}
 	opsErrorLogProcessed.Add(processed)
@@ -212,6 +217,12 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 	if ops == nil || entry == nil {
 		return
 	}
+	queued := false
+	defer func() {
+		if !queued {
+			entry.FinishLive()
+		}
+	}()
 	entry.UserAgent = normalizeOpsPersistentUserAgent(entry.UserAgent)
 	if entry.ErrorBody != "" {
 		originalBody := entry.ErrorBody
@@ -255,6 +266,7 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 
 	select {
 	case opsErrorLogQueue <- opsErrorLogJob{ops: ops, entry: entry, queuedBytes: queuedBytes}:
+		queued = true
 		opsErrorLogEnqueued.Add(1)
 	default:
 		opsErrorLogQueueLen.Add(-1)
@@ -1115,6 +1127,34 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			releaseOpsCaptureWriter(w)
 		}()
 		c.Writer = w
+		if ops != nil {
+			ops.WatchAttempts(c, func() service.OpsErrorLog {
+				key := getOpsAPIKey(c)
+				path := c.Request.URL.Path
+				row := service.OpsErrorLog{RequestPath: path, Model: c.GetString(opsModelKey), RequestedModel: c.GetString(opsModelKey), Stream: c.GetBool(opsStreamKey), InboundEndpoint: GetInboundEndpoint(c), RequestID: c.Writer.Header().Get("X-Request-Id"), Platform: resolveOpsPlatform(c.Request.Context(), key, guessPlatformFromPath(path))}
+				row.ClientRequestID, _ = c.Request.Context().Value(ctxkey.ClientRequestID).(string)
+				row.UpstreamEndpoint = GetUpstreamEndpoint(c, row.Platform)
+				if key != nil {
+					id := key.ID
+					row.APIKeyID = &id
+					row.APIKeyName = key.Name
+					if key.GroupID != nil {
+						gid := *key.GroupID
+						row.GroupID = &gid
+					}
+					if key.Group != nil {
+						row.GroupName = key.Group.Name
+					}
+					if key.User != nil {
+						uid := key.User.ID
+						row.UserID = &uid
+						row.UserEmail = key.User.Email
+					}
+				}
+				return row
+			})
+			defer service.ResetOpsLiveTurn(c)
+		}
 		c.Next()
 		w.finalizeCapture()
 
@@ -1318,6 +1358,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		service.AttachOpsTrace(c, entry, nil)
 		enqueueOpsErrorLog(ops, entry)
 	}
 }
@@ -1435,6 +1476,7 @@ func logOpsUpstreamTelemetry(c *gin.Context, ops *service.OpsService, finalStatu
 		entry.ClientIP = &clientIP
 	}
 	applyOpsLatencyFieldsFromContext(c, entry)
+	service.AttachOpsTrace(c, entry, nil)
 	enqueueOpsErrorLog(ops, entry)
 }
 
@@ -1632,6 +1674,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
+	service.AttachOpsTrace(c, entry, &streamErr)
 	enqueueOpsErrorLog(ops, entry)
 }
 

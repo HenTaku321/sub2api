@@ -15,6 +15,7 @@ const opsForwardIncompleteKey = "ops_openai_forward_incomplete"
 // One trace per HTTP request. A planned retry can actually route to a different
 // account. Keep that score pending until we know which accounts were abandoned.
 type openAIRetryTrace struct {
+	ctx     *gin.Context
 	start   int
 	event   *service.OpsUpstreamErrorEvent
 	pending map[int64]openAIPendingFailure
@@ -27,8 +28,10 @@ type openAIPendingFailure struct {
 }
 
 func (t *openAIRetryTrace) begin(c *gin.Context, account *service.Account) {
+	t.ctx = c
 	if t.event != nil {
 		t.event.Decision.NextAccountID = account.ID
+		service.PublishOpsAttempts(c)
 		t.event = nil
 	}
 	// A fresh attempt supersedes the previous outcome for this account.
@@ -129,6 +132,7 @@ func (t *openAIRetryTrace) wait(ctx context.Context, c *gin.Context, log *zap.Lo
 			log.Warn(name, append(fields, zap.String("upstream_summary", ev.Message))...)
 		}
 	}
+	service.PublishOpsAttempts(c)
 	service.SetOpenAIAccountRetryTarget(ctx, selection, f.AccountRetryConfigured)
 	if !waitForAccountRetry(ctx, c, delay) {
 		if t.event != nil {
@@ -150,5 +154,6 @@ func (t *openAIRetryTrace) switching(log *zap.Logger, name string, fields []zap.
 	if ev.Reason == "" {
 		ev.Reason = retryCause(f)
 	}
+	service.PublishOpsAttempts(t.ctx)
 	log.Warn(name, append(fields, zap.String("switch_reason", ev.Reason), zap.String("upstream_summary", ev.Message))...)
 }

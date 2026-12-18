@@ -155,6 +155,11 @@
           <Select v-model="filters.error_outcome" :options="errorOutcomeOptions" @change="emitChange" />
         </div>
 
+        <div v-if="mode === 'errors'" class="w-full sm:w-56">
+          <label class="input-label" for="error-query">{{ t('admin.ops.errorLog.searchAttempts') }}</label>
+          <input id="error-query" v-model.trim="filters.error_query" type="search" class="input" maxlength="200" @change="emitChange" />
+        </div>
+
         <!-- Error Phase Filter (errors only) -->
         <div v-if="mode === 'errors'" class="w-full sm:w-auto sm:min-w-[180px]">
           <label class="input-label">{{ t('admin.ops.errorLog.type') }}</label>
@@ -299,6 +304,7 @@ const billingTypeOptions = ref<SelectOption[]>([
 
 const errorOutcomeOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('common.all') },
+  { value: 'live', label: t('admin.ops.errorLog.live') },
   { value: 'failed', label: t('admin.ops.errorLog.failed') },
   { value: 'recovered', label: t('admin.ops.errorLog.recovered') },
 ])

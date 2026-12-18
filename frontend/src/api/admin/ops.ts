@@ -14,6 +14,8 @@ export interface OpsRequestOptions {
 }
 
 export type OpsUpstreamErrorEvent = {
+  started_at_ms?: number
+  upstream_model?: string
   at_unix_ms?: number
   platform?: string
   account_id?: number
@@ -916,7 +918,9 @@ export interface OpsSystemLogSinkHealth {
 }
 
 export interface OpsErrorLog {
-  outcome?: 'failed' | 'recovered' | 'telemetry' | null
+  outcome?: 'live' | 'failed' | 'recovered' | 'telemetry' | null
+  attempt_trace_id?: string
+  attempts?: OpsUpstreamErrorEvent[]
   id: number
   created_at: string
 
@@ -1110,7 +1114,8 @@ export async function getOpenAITokenStats(
 export type OpsErrorListView = 'errors' | 'excluded' | 'all'
 
 export type OpsErrorListQueryParams = {
-  outcome?: 'all' | 'failed' | 'recovered'
+  outcome?: 'all' | 'live' | 'failed' | 'recovered'
+  include_attempts?: boolean
   page?: number
   page_size?: number
   time_range?: string
@@ -1139,6 +1144,13 @@ export type OpsErrorListQueryParams = {
   // 服务端排序,列白名单见后端 opsErrorLogsOrderBy(created_at/model/status_code)
   sort_by?: string
   sort_order?: 'asc' | 'desc'
+}
+
+export async function listLiveErrors(params: OpsErrorListQueryParams, signal?: AbortSignal) {
+  const { data } = await apiClient.get<{ items: OpsErrorLog[]; revision: number; enabled: boolean }>(
+    '/admin/ops/errors/live', { params, signal }
+  )
+  return data
 }
 
 // Legacy unified endpoints
@@ -1348,6 +1360,7 @@ export const opsAPI = {
   getRealtimeTrafficSummary,
   subscribeQPS,
 
+  listLiveErrors,
   // Legacy unified endpoints
   listErrorLogs,
   getErrorLogDetail,

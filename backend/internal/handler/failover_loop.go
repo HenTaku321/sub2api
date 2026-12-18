@@ -285,6 +285,21 @@ func (s *FailoverState) allExclusionsAreProfitVetoed() bool {
 	return true
 }
 
+func recordOpsDecision(c *gin.Context, id int64, d service.OpsRetryDecision) {
+	if c == nil {
+		return
+	}
+	events := service.OpsAttemptEvents(c)
+	if len(events) == 0 {
+		return
+	}
+	ev := events[len(events)-1]
+	if ev != nil && ev.AccountID == id {
+		ev.Decision = &d
+		service.PublishOpsAttempts(c)
+	}
+}
+
 // HandleFailoverError 处理 UpstreamFailoverError，返回下一步动作。
 // 包含：缓存计费判断、同账号重试、临时封禁、切换计数、Antigravity 延时。
 func (s *FailoverState) HandleFailoverError(
@@ -334,6 +349,7 @@ func (s *FailoverState) HandleFailoverError(
 		if len(writers) > 0 {
 			c = writers[0]
 		}
+		recordOpsDecision(c, accountID, service.OpsRetryDecision{Action: "retry", RetryCount: s.SameAccountRetryCount[accountID], RetryLimit: sameAccountRetryLogLimit(failoverErr, retryLimit), DelayMs: retryDelay.Milliseconds(), BudgetMs: sameAccountRetryBudgetRemaining(failoverErr).Milliseconds(), RetryAfterMs: failoverErr.UpstreamRetryAfter.Milliseconds()})
 		if !waitForAccountRetry(ctx, c, retryDelay) {
 			return FailoverCanceled
 		}
@@ -361,6 +377,9 @@ func (s *FailoverState) HandleFailoverError(
 		zap.Int("switch_count", s.SwitchCount),
 		zap.Int("max_switches", s.MaxSwitches),
 	}, failoverErr)
+	if len(writers) > 0 {
+		recordOpsDecision(writers[0], accountID, service.OpsRetryDecision{Action: "switch", SwitchCount: s.SwitchCount, MaxSwitches: s.MaxSwitches})
+	}
 	logger.FromContext(ctx).Warn("gateway.failover_switch_account", switchFields...)
 
 	// Antigravity 平台换号线性递增延时

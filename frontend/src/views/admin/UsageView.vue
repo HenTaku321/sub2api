@@ -138,10 +138,23 @@
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
         </div>
         <div v-show="activeTab === 'errors'" class="overflow-hidden rounded-b-2xl">
+          <div class="flex flex-wrap items-center gap-3 border-b border-gray-100 px-4 py-2 text-xs dark:border-dark-700">
+            <span class="inline-flex items-center gap-2 text-gray-600 dark:text-gray-300">
+              <span class="h-2 w-2 rounded-full" :class="liveEnabled && !paused ? 'bg-emerald-500' : 'bg-gray-400'" />
+              {{ liveEnabled ? t('admin.ops.errorLog.live') + ' · ' + liveRows.length : t('admin.ops.errorLog.offline') }}
+            </span>
+            <button class="text-primary-600 dark:text-primary-400" type="button" @click="paused = !paused">
+              {{ t(paused ? 'admin.ops.errorLog.resumeLive' : 'admin.ops.errorLog.pauseLive') }}
+            </button>
+            <button type="button" class="ml-auto text-gray-600 dark:text-gray-300" @click="errTable?.setExpanded(true)">{{ t('admin.ops.errorLog.expandAll') }}</button>
+            <button type="button" class="text-gray-600 dark:text-gray-300" @click="errTable?.setExpanded(false)">{{ t('admin.ops.errorLog.collapseAll') }}</button>
+          </div>
           <OpsErrorLogTable
+            ref="errTable"
+            :now="now" :query="filters.error_query" :account="filters.account_id" :status="filters.status_code"
             flat
             show-outcome
-            :rows="errRows" :total="errTotal" :loading="errLoading"
+            :rows="visibleErrors" :total="errTotal" :loading="errLoading"
             :page="errPage" :page-size="errPageSize"
             :visible-column-keys="errVisibleColumnKeys"
             user-clickable
@@ -202,7 +215,8 @@ import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
-import { listErrorLogs } from '@/api/admin/ops'
+import { listErrorLogs, listLiveErrors, type OpsErrorListQueryParams } from '@/api/admin/ops'
+import { mergeAttemptRows } from '@/utils/opsAttempts'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'; import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'; import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
@@ -806,12 +820,22 @@ const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 
 const switchTab = (tab: DetailTab) => {
   activeTab.value = tab
-  if (tab === 'errors' && errRows.value.length === 0) loadAdminErrors()
+  if (tab === 'errors') void loadAdminErrors()
   if (tab === 'ranking') rankingMounted.value = true
 }
 
 // Error tab state
 const errRows = ref<OpsErrorLog[]>([])
+const liveRows = ref<OpsErrorLog[]>([])
+const visibleErrors = computed(() => mergeAttemptRows(liveRows.value, errRows.value))
+const errTable = ref<InstanceType<typeof OpsErrorLogTable> | null>(null)
+const paused = ref(false)
+const liveEnabled = ref(true)
+const now = ref(Date.now())
+let pollTimer: ReturnType<typeof setInterval> | undefined
+let liveController: AbortController | undefined
+let lastRevision: number | undefined
+let lastHistory = 0
 let errRequestSeq = 0
 const errLoading = ref(false)
 const errPage = ref(1)
@@ -826,39 +850,101 @@ const selectedErrorId = ref<number | null>(null)
 const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined =>
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
-const loadAdminErrors = async () => {
+const errorParams = (): OpsErrorListQueryParams => ({
+  include_attempts: true,
+  q: filters.value.error_query || undefined,
+  page: errPage.value,
+  page_size: errPageSize.value,
+  view: 'all',
+  outcome: filters.value.error_outcome ?? 'all',
+  start_time: toRFC3339(filters.value.start_date),
+  end_time: toRFC3339(filters.value.end_date, true),
+  user_id: filters.value.user_id ?? undefined,
+  api_key_id: filters.value.api_key_id ?? undefined,
+  account_id: filters.value.account_id ?? undefined,
+  group_id: filters.value.group_id ?? undefined,
+  model: filters.value.model || undefined,
+  phase: filters.value.error_phase || undefined,
+  category: filters.value.error_category || undefined,
+  status_codes: filters.value.status_code != null ? String(filters.value.status_code) : undefined,
+  sort_by: errSortBy.value,
+  sort_order: errSortOrder.value,
+})
+
+const loadAdminErrors = async (quiet = false) => {
   const seq = ++errRequestSeq
-  errLoading.value = true
+  if (!quiet) {
+    errLoading.value = true
+    liveController?.abort()
+    liveController = undefined
+    liveRows.value = []
+    if (activeTab.value === 'errors' && !document.hidden) void pollErrors(true)
+  }
   try {
-    const resp = await listErrorLogs({
-      page: errPage.value,
-      page_size: errPageSize.value,
-      view: 'all',
-      outcome: filters.value.error_outcome ?? 'all',
-      start_time: toRFC3339(filters.value.start_date),
-      end_time: toRFC3339(filters.value.end_date, true),
-      user_id: filters.value.user_id ?? undefined,
-      api_key_id: filters.value.api_key_id ?? undefined,
-      account_id: filters.value.account_id ?? undefined,
-      group_id: filters.value.group_id ?? undefined,
-      model: filters.value.model || undefined,
-      phase: filters.value.error_phase || undefined,
-      category: filters.value.error_category || undefined,
-      status_codes: filters.value.status_code != null ? String(filters.value.status_code) : undefined,
-      sort_by: errSortBy.value,
-      sort_order: errSortOrder.value,
-    })
+    if (filters.value.error_outcome === 'live') {
+      errRows.value = []
+      errTotal.value = 0
+      return
+    }
+    const resp = await listErrorLogs(errorParams())
     if (seq !== errRequestSeq) return
+    lastHistory = Date.now()
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
     if (seq !== errRequestSeq) return
     console.error('Failed to load admin errors:', error)
-    appStore.showError(t('usage.errors.failedToLoad'))
+    if (!quiet) appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
     if (seq === errRequestSeq) errLoading.value = false
   }
 }
+
+async function pollErrors(initial = false) {
+  if (liveController || document.hidden || activeTab.value !== 'errors' || (!initial && paused.value)) return
+  const controller = new AbortController()
+  liveController = controller
+  try {
+    const data = await listLiveErrors(errorParams(), controller.signal)
+    if (controller.signal.aborted) return
+    liveEnabled.value = data.enabled
+    const changed = lastRevision !== data.revision || liveRows.value.some(row => !data.items.some(next => next.attempt_trace_id === row.attempt_trace_id))
+    if (!initial && !errLoading.value && (changed || Date.now() - lastHistory > 30000)) await loadAdminErrors(true)
+    if (controller.signal.aborted) return
+    lastRevision = data.revision
+    liveRows.value = data.enabled ? data.items : []
+  } catch {
+    if (controller.signal.aborted) return
+    liveEnabled.value = false
+    liveRows.value = []
+    if (!initial && !errLoading.value && Date.now() - lastHistory > 30000) await loadAdminErrors(true)
+  } finally {
+    if (liveController === controller) liveController = undefined
+  }
+}
+function syncPoll() {
+  clearInterval(pollTimer)
+  if (paused.value || document.hidden || activeTab.value !== 'errors') {
+    liveController?.abort()
+    liveController = undefined
+    return
+  }
+  now.value = Date.now()
+  void pollErrors()
+  let ticks = 0
+  pollTimer = setInterval(() => {
+    now.value = Date.now()
+    if (++ticks % 2 === 0) void pollErrors()
+  }, 1000)
+}
+watch([activeTab, paused], syncPoll)
+onMounted(() => document.addEventListener('visibilitychange', syncPoll))
+onUnmounted(() => {
+  errRequestSeq++
+  clearInterval(pollTimer)
+  liveController?.abort()
+  document.removeEventListener('visibilitychange', syncPoll)
+})
 
 const onErrSort = (sortBy: string, sortOrder: 'asc' | 'desc') => {
   errSortBy.value = sortBy
