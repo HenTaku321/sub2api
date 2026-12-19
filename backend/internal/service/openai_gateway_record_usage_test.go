@@ -69,6 +69,74 @@ func TestOpenAIGatewayServiceRecordUsage_RejectsNilInput(t *testing.T) {
 	require.Error(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{}))
 }
 
+func TestOpenAIGatewayServiceRecordUsage_DefaultPricingWarnings(t *testing.T) {
+	logs, restore := captureStructuredLog(t)
+	defer restore()
+	const warning = "[Pricing] OpenAI fallback to default model "
+	usage := &openAIRecordUsageLogRepoStub{inserted: true}
+	billing := &openAIRecordUsageBillingRepoStub{}
+	svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usage, billing, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	svc.billingService.pricingService = &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"gpt-5.4":       openAIGPT54FallbackPricing,
+		"gpt-6.3-astra": openAIGPT62AstraFallbackPricing,
+		"gpt-6.1-sol":   openAIGPT61SolFallbackPricing,
+	}}
+	key := openAIRecordUsageAPIKeyWithGroup(svc, 10, true)
+	key.GroupID = &key.Group.ID
+	key.Group.RateMultiplier = 1
+	for _, tc := range []struct {
+		alias, upstream string
+		cost            float64
+	}{
+		{"gpt-6.3-astra-tmp", "gpt-6.3-astra", 0.08},
+		{"gpt-6.1-sol-w", "gpt-6.1-sol", 0.02},
+	} {
+		message := warning + tc.alias + " -> gpt-5.4"
+		record := func(id, model string, want float64) {
+			t.Helper()
+			mapping := ChannelMappingResult{ChannelID: 1, MappedModel: model, BillingModelSource: BillingModelSourceRequested}
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{
+					RequestID: id + tc.alias, Model: model, BillingModel: tc.upstream, UpstreamModel: tc.upstream,
+					Usage: OpenAIUsage{InputTokens: 10000}, Duration: time.Second,
+				},
+				APIKey: key, User: &User{ID: 20}, Account: &Account{ID: 30, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+				ChannelUsageFields: mapping.ToUsageFields(model, tc.upstream),
+			})
+			require.NoError(t, err)
+			require.NotNil(t, usage.lastLog)
+			require.InDelta(t, want, usage.lastLog.ActualCost, 1e-10)
+		}
+
+		key.Group.Platform = PlatformComposite
+		record("mapped", tc.alias, tc.cost)
+		require.False(t, logs.ContainsMessage(message), "discarded alias price")
+
+		key.Group.Platform = PlatformOpenAI
+		price := 7e-6
+		key.Group.ModelPricing = []ChannelModelPricing{{Models: []string{tc.alias}, InputPrice: &price}}
+		record("custom", tc.alias, 0.07)
+		key.Group.ModelPricing = nil
+		billing.result = &UsageBillingApplyResult{Applied: false}
+		record("duplicate", tc.alias, 0.025)
+		require.False(t, logs.ContainsMessage(message), "custom price or skipped settlement")
+
+		billing.result = nil
+		record("charged", tc.alias, 0.025)
+		require.True(t, logs.ContainsMessageAtLevel(message, "warn"))
+		record("repeat", strings.ToUpper(tc.alias), 0.025)
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	var warnings int
+	for _, event := range logs.events {
+		if strings.Contains(event.Message, warning) {
+			warnings++
+		}
+	}
+	require.Equal(t, 2, warnings, "one warning per normalized model")
+}
+
 func TestRecordCyberPolicyUsageLog_BillsRealUpstreamTokens(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	userRepo := &openAIRecordUsageUserRepoStub{}

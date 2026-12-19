@@ -454,6 +454,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		// usage row instead of dropping it on the Standard re-evaluation.
 		if standardErr == nil && cost != nil && standardCost != nil {
 			cost.ActualCost = standardCost.ActualCost
+			cost.openAIDefaultFor = standardCost.openAIDefaultFor
 		}
 	}
 
@@ -945,6 +946,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 		combined.CacheReadCost += turnCost.CacheReadCost
 		combined.TotalCost += turnCost.TotalCost
 		combined.ActualCost += turnCost.ActualCost
+		if turnCost.openAIDefaultFor != "" {
+			combined.openAIDefaultFor = turnCost.openAIDefaultFor
+		}
 		if turnCost.LongContextBillingApplied {
 			combined.LongContextBillingApplied = true
 		}

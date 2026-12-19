@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -156,6 +157,61 @@ func TestGPT6AstraDedicatedFallbacksUseOfficialRates(t *testing.T) {
 			require.InDelta(t, 1.5, pricing.LongContextOutputMultiplier, 1e-12)
 		})
 	}
+}
+
+func TestDefaultPriceWarningsBoundedWindow(t *testing.T) {
+	var warnings defaultPriceWarnings
+	now := time.Unix(100, 0)
+	for i := range maxDefaultPriceWarnings {
+		require.True(t, warnings.allow(strconv.Itoa(i), now))
+	}
+	require.False(t, warnings.allow("overflow", now))
+	require.False(t, warnings.allow("0", now.Add(59*time.Minute)))
+	require.True(t, warnings.allow("0", now.Add(time.Hour)))
+	require.True(t, warnings.allow("overflow", now.Add(time.Hour)))
+}
+
+func TestBillingService_DefaultPricingOnlyForChargedRates(t *testing.T) {
+	const alias = "gpt-6.3-astra-tmp"
+	catalog := newStubPricingServiceFromJSON(t, openAILadderCatalogJSON)
+	bs := NewBillingService(&config.Config{}, catalog)
+	resolver := NewModelPricingResolver(nil, bs)
+	price, multiplier := 7e-6, 2.0
+	for _, tc := range []struct {
+		name     string
+		tokens   UsageTokens
+		interval PricingInterval
+		want     string
+	}{
+		{"custom input", UsageTokens{InputTokens: 10}, PricingInterval{}, ""},
+		{"unpriced output", UsageTokens{InputTokens: 10, OutputTokens: 1}, PricingInterval{}, alias},
+		{"interval output", UsageTokens{InputTokens: 10, OutputTokens: 1}, PricingInterval{OutputPrice: &price}, ""},
+		{"multiplier only", UsageTokens{CacheReadTokens: 10}, PricingInterval{CacheReadMultiplier: &multiplier}, alias},
+		{"custom read", UsageTokens{CacheReadTokens: 10}, PricingInterval{CacheReadPrice: &price}, ""},
+		{"custom 12h", UsageTokens{CacheCreationTokens: 10, CacheCreation12hTokens: 10}, PricingInterval{CacheWrite12hPrice: &price}, ""},
+		{"mixed writes", UsageTokens{CacheCreationTokens: 10, CacheCreation30mTokens: 1, CacheCreation12hTokens: 9}, PricingInterval{CacheWrite12hPrice: &price}, alias},
+		{"custom 1h", UsageTokens{CacheCreationTokens: 10, CacheCreation1hTokens: 10}, PricingInterval{CacheWrite1hPrice: &price}, ""},
+		{"image at custom input", UsageTokens{InputTokens: 10, ImageInputTokens: 10}, PricingInterval{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved := resolver.resolveConfiguredPricing(&ChannelModelPricing{
+				InputPrice: &price, Intervals: []PricingInterval{tc.interval},
+			}, alias, PricingSourceChannel)
+			cost, err := bs.CalculateCostUnified(CostInput{
+				Model: alias, Tokens: tc.tokens, RateMultiplier: 1, Resolver: resolver, Resolved: resolved,
+			})
+			require.NoError(t, err)
+			require.Positive(t, cost.ActualCost)
+			require.Equal(t, tc.want, cost.openAIDefaultFor)
+		})
+	}
+	// 试价不能污染共享的 gpt-5.4 价卡，免费请求也不能触发告警。
+	exact, err := bs.CalculateCost("gpt-5.4", UsageTokens{InputTokens: 10}, 1)
+	require.NoError(t, err)
+	require.Empty(t, exact.openAIDefaultFor)
+	free, err := bs.CalculateCost(alias, UsageTokens{InputTokens: 10}, 0)
+	require.NoError(t, err)
+	require.Empty(t, free.openAIDefaultFor)
 }
 
 func TestPricingServiceBareGPT6AliasUsesAstra(t *testing.T) {

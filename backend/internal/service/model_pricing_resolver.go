@@ -346,6 +346,7 @@ func applyChannelImagePriceOverrides(chPricing *ChannelModelPricing, pricing *Mo
 		pricing.ImageOutputPriceExplicit = true
 	}
 	if chPricing.ImageInputPrice != nil {
+		pricing.defaultRates.imageInput = false
 		pricing.ImageInputPricePerToken = *chPricing.ImageInputPrice
 	}
 }
@@ -415,6 +416,7 @@ func intervalToModelPricing(iv *PricingInterval, base *ModelPricing, chPricing *
 		return value * *multiplier
 	}
 	if iv.InputPrice != nil {
+		pricing.defaultRates.input = false
 		pricing.InputPricePerTokenPriority = channelTierOverridePrice(pricing.InputPricePerToken, pricing.InputPricePerTokenPriority, *iv.InputPrice)
 		pricing.InputPricePerToken = *iv.InputPrice
 	} else if iv.InputMultiplier != nil {
@@ -422,6 +424,7 @@ func intervalToModelPricing(iv *PricingInterval, base *ModelPricing, chPricing *
 		pricing.InputPricePerTokenPriority = applyMultiplier(pricing.InputPricePerTokenPriority, iv.InputMultiplier)
 	}
 	if iv.OutputPrice != nil {
+		pricing.defaultRates.output = false
 		pricing.OutputPricePerTokenPriority = channelTierOverridePrice(pricing.OutputPricePerToken, pricing.OutputPricePerTokenPriority, *iv.OutputPrice)
 		pricing.OutputPricePerToken = *iv.OutputPrice
 	} else if iv.OutputMultiplier != nil {
@@ -447,15 +450,18 @@ func intervalToModelPricing(iv *PricingInterval, base *ModelPricing, chPricing *
 		}
 	}
 	if iv.CacheWrite12hPrice != nil {
+		pricing.defaultRates.write12h = false
 		pricing.CacheCreation12hPricePerToken = iv.CacheWrite12hPrice
 	} else if iv.CacheWritePrice != nil {
 		pricing.CacheCreation12hPricePerToken = nil
 	}
 	if iv.CacheWrite1hPrice != nil {
+		pricing.defaultRates.write1h = false
 		pricing.CacheCreation1hPrice = *iv.CacheWrite1hPrice
 		pricing.SupportsCacheBreakdown = true
 	}
 	if iv.CacheReadPrice != nil {
+		pricing.defaultRates.cacheRead = false
 		pricing.CacheReadPricePerTokenPriority = channelTierOverridePrice(pricing.CacheReadPricePerToken, pricing.CacheReadPricePerTokenPriority, *iv.CacheReadPrice)
 		pricing.CacheReadPricePerToken = *iv.CacheReadPrice
 	} else if iv.CacheReadMultiplier != nil {

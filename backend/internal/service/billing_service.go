@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
@@ -94,6 +95,23 @@ type BillingCache interface {
 	BatchGetUserPlatformQuotaCache(ctx context.Context, keys []UserPlatformQuotaKey) ([]*UserPlatformQuotaCacheEntry, error)
 }
 
+// 默认价卡可能只被部分覆盖。单价覆盖会清除对应标记，倍率不会。
+type defaultTokenRates struct {
+	model string
+
+	input, output, imageInput, cacheRead, write1h, write12h bool
+}
+
+func openAIDefaultRates(model string) defaultTokenRates {
+	if model == "" {
+		return defaultTokenRates{}
+	}
+	return defaultTokenRates{
+		model: model, input: true, output: true, imageInput: true,
+		cacheRead: true, write1h: true, write12h: true,
+	}
+}
+
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
 	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
@@ -108,6 +126,7 @@ type ModelPricing struct {
 	CacheCreationPricePerTokenPriority float64 // priority service tier 下缓存创建每token价格 (USD)
 	CacheCreationPriceExplicit         bool    // 是否由渠道/区间定价显式设定（为 true 时即使 == 0 也不回退）
 	priceOverrides                     tokenPriceOverrides
+	defaultRates                       defaultTokenRates
 	CacheReadPricePerToken             float64            // 缓存读取每token价格 (USD)
 	CacheReadPricePerTokenPriority     float64            // priority service tier 下缓存读取每token价格 (USD)
 	FastMultiplier                     *float64           // 渠道显式 Fast/priority 倍率；nil 时沿用模型目录行为
@@ -209,6 +228,7 @@ type UsageTokens struct {
 // CostBreakdown 费用明细
 type CostBreakdown struct {
 	missingPrice              bool
+	openAIDefaultFor          string
 	InputCost                 float64 // 文本输入费用（不含图片输入，图片输入单独记入 ImageInputCost）
 	ImageInputCost            float64 // 图片输入 token 费用（如 gpt-image-2 图片编辑）
 	OutputCost                float64
@@ -233,6 +253,9 @@ func applyCostBreakdownMultiplier(cost *CostBreakdown, multiplier float64) {
 	cost.CacheReadCost *= multiplier
 	cost.TotalCost *= multiplier
 	cost.ActualCost *= multiplier
+	if cost.ActualCost == 0 {
+		cost.openAIDefaultFor = ""
+	}
 }
 
 func isClaudeFable51Model(model string) bool {
@@ -335,7 +358,40 @@ type BillingService struct {
 	// fallbackWarnSeen 记录已打过 fallback 警告日志的(已小写化)模型名,
 	// 让 "[Billing] Using fallback pricing" 每个模型每进程最多打一条,
 	// 避免热路径上每请求刷屏(issue #3394)。零值即可用,无需在构造函数初始化。
-	fallbackWarnSeen sync.Map
+	fallbackWarnSeen     sync.Map
+	defaultPriceWarnings defaultPriceWarnings
+}
+
+// 模型名来自请求。每个小时窗口内同名只提醒一次，同时限制不同别名的数量。
+const maxDefaultPriceWarnings = 1024
+
+type defaultPriceWarnings struct {
+	mu      sync.Mutex
+	resetAt time.Time
+	seen    map[string]struct{}
+}
+
+func (w *defaultPriceWarnings) allow(model string, now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !now.Before(w.resetAt) {
+		w.seen = make(map[string]struct{})
+		w.resetAt = now.Add(time.Hour)
+	}
+	if _, seen := w.seen[model]; seen || len(w.seen) >= maxDefaultPriceWarnings {
+		return false
+	}
+	w.seen[model] = struct{}{}
+	return true
+}
+
+func (s *BillingService) warnDefaultPricing(cost *CostBreakdown) {
+	if s == nil || cost == nil || cost.openAIDefaultFor == "" || cost.ActualCost <= 0 {
+		return
+	}
+	if s.defaultPriceWarnings.allow(cost.openAIDefaultFor, time.Now()) {
+		logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI fallback to default model %s -> %s", cost.openAIDefaultFor, openai.DefaultTestModel)
+	}
 }
 
 // NewBillingService 创建计费服务实例
@@ -1743,6 +1799,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 			enableBreakdown := price1h > 0 && price1h > price5m
 			return s.applyModelSpecificPricingPolicyEx(model, &ModelPricing{
 				priceOverrides:                     litellmPricing.priceOverrides,
+				defaultRates:                       openAIDefaultRates(litellmPricing.openAIDefaultFor),
 				InputPricePerToken:                 litellmPricing.InputCostPerToken,
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
@@ -1823,11 +1880,13 @@ func applyChannelTokenPriceOverrides(pricing *ModelPricing, channelPricing *Chan
 		return
 	}
 	if channelPricing.InputPrice != nil {
+		pricing.defaultRates.input = false
 		priority := channelTierOverridePrice(pricing.InputPricePerToken, pricing.InputPricePerTokenPriority, *channelPricing.InputPrice)
 		pricing.InputPricePerToken = *channelPricing.InputPrice
 		pricing.InputPricePerTokenPriority = priority
 	}
 	if channelPricing.OutputPrice != nil {
+		pricing.defaultRates.output = false
 		priority := channelTierOverridePrice(pricing.OutputPricePerToken, pricing.OutputPricePerTokenPriority, *channelPricing.OutputPrice)
 		pricing.OutputPricePerToken = *channelPricing.OutputPrice
 		pricing.OutputPricePerTokenPriority = priority
@@ -1845,16 +1904,19 @@ func applyChannelTokenPriceOverrides(pricing *ModelPricing, channelPricing *Chan
 		}
 	}
 	if channelPricing.CacheWrite1hPrice != nil {
+		pricing.defaultRates.write1h = false
 		pricing.CacheCreation1hPrice = *channelPricing.CacheWrite1hPrice
 		pricing.SupportsCacheBreakdown = true
 	}
 	if channelPricing.CacheWrite12hPrice != nil {
+		pricing.defaultRates.write12h = false
 		pricing.CacheCreation12hPricePerToken = channelPricing.CacheWrite12hPrice
 	} else if channelPricing.CacheWritePrice != nil {
 		// An existing flat operator price remains flat until 12h is configured.
 		pricing.CacheCreation12hPricePerToken = nil
 	}
 	if channelPricing.CacheReadPrice != nil {
+		pricing.defaultRates.cacheRead = false
 		priority := channelTierOverridePrice(pricing.CacheReadPricePerToken, pricing.CacheReadPricePerTokenPriority, *channelPricing.CacheReadPrice)
 		pricing.CacheReadPricePerToken = *channelPricing.CacheReadPrice
 		pricing.CacheReadPricePerTokenPriority = priority
@@ -2124,8 +2186,37 @@ func (s *BillingService) computeTokenBreakdown(
 		bd.CacheCreationCost + bd.CacheReadCost
 	bd.ActualCost = bd.TotalCost * rateMultiplier
 	bd.LongContextBillingApplied = baselineCost != nil && bd.ActualCost > baselineCost.ActualCost
+	if pricing.defaultRates.model != "" && bd.ActualCost > 0 && cacheCreationPricing.usesDefaultRate(bd, tokens, cacheCreationPrice) {
+		bd.openAIDefaultFor = pricing.defaultRates.model
+	}
 
 	return bd
+}
+
+// 只检查实际产生费用的项目。图片未单独定价时沿用文本价，缓存写入按命中的 TTL 分档。
+func (p *ModelPricing) usesDefaultRate(cost *CostBreakdown, tokens UsageTokens, writePrice float64) bool {
+	r := p.defaultRates
+	if p.ImageInputPricePerToken == 0 {
+		r.imageInput = r.input
+	}
+	imageOutput := !p.ImageOutputPriceExplicit && (p.ImageOutputPricePerToken > 0 || r.output)
+	imageCache := tokens.ImageCacheReadTokens > 0 && p.ImageCacheReadPricePerToken > 0
+	if cost.InputCost > 0 && r.input || cost.OutputCost > 0 && r.output ||
+		cost.ImageInputCost > 0 && r.imageInput || cost.ImageOutputCost > 0 && imageOutput ||
+		cost.CacheReadCost > 0 && (r.cacheRead || imageCache) {
+		return true
+	}
+	if cost.CacheCreationCost <= 0 || p.CacheCreationPriceExplicit {
+		return false
+	}
+	if _, ok := openAICacheCreationTTLCost(tokens, writePrice, p.CacheCreation12hPricePerToken); ok {
+		return r.write12h || tokens.CacheCreation30mTokens > 0 && writePrice > 0
+	}
+	if !r.write1h && p.SupportsCacheBreakdown && (p.CacheCreation5mPrice > 0 || p.CacheCreation1hPrice > 0) {
+		short, _ := allocateCacheCreationBillingTokens(tokens)
+		return short > 0 && p.CacheCreation5mPrice > 0
+	}
+	return true
 }
 
 // computeCacheCreationCost handles OpenAI 30m/12h, Anthropic 5m/1h, or aggregate writes.
