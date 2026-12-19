@@ -297,6 +297,48 @@ func TestAstraCodexToolCapabilitiesUseAccountScopeAndSharedDeclarations(t *testi
 	require.Equal(t, "3000", model["comp_hash"])
 }
 
+func TestCodexCatalogAnthropicApplyPatch(t *testing.T) {
+	const alias, target = "gemini-4-neon-any", "gemini-4-neon-cc-format"
+	newAccount := func(id int64) Account {
+		return Account{ID: id, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"model_mapping": map[string]any{alias: target}}}
+	}
+	plain := newAccount(1)
+	synced := newAccount(2)
+	synced.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		target: {ID: target, ContextWindow: 128_000},
+	}})
+	disabled := newAccount(3)
+	disabled.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		target: {ID: target, CodexToolCapabilities: map[string]json.RawMessage{"apply_patch_tool_type": json.RawMessage("null")}},
+	}})
+	oauth := newAccount(4)
+	oauth.Type = AccountTypeOAuth
+	native := newAccount(5)
+	native.Platform = PlatformGemini
+	for _, tc := range []struct {
+		name, platform string
+		accounts       []Account
+		want           any
+	}{
+		{"anthropic without snapshot", PlatformAnthropic, []Account{plain}, "freeform"},
+		{"composite without snapshot", PlatformComposite, []Account{plain}, "freeform"},
+		{"metadata without tool declaration", PlatformComposite, []Account{synced}, "freeform"},
+		{"explicit null", PlatformAnthropic, []Account{disabled}, nil},
+		{"conflicting declarations", PlatformComposite, []Account{plain, disabled}, nil},
+		{"oauth", PlatformAnthropic, []Account{oauth}, nil},
+		{"native gemini", PlatformGemini, []Account{native}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := buildCodexModelsManifestForAccounts(tc.platform, []string{alias}, tc.accounts, nil, nil, true)
+			require.NoError(t, err)
+			model := decodeCodexManifestModels(t, body)[0]
+			require.Equal(t, alias, model["slug"])
+			require.Equal(t, tc.want, model["apply_patch_tool_type"])
+		})
+	}
+}
+
 func TestCodexToolCapabilitiesNeverAdvertiseNullServiceTiers(t *testing.T) {
 	newAccount := func(id int64, tiers string) Account {
 		account := Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{

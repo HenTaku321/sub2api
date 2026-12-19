@@ -21,6 +21,18 @@ import (
 	"go.uber.org/zap"
 )
 
+// Lowering removes Codex's grammar and replaces freeform input with an object.
+// The original description explicitly forbids the JSON wrapper we now require.
+const anthropicApplyPatchDescription = `Edit files by calling apply_patch with the complete patch as a single string in the "input" field. Use real newlines, not Markdown fences. Example value of input:
+*** Begin Patch
+*** Update File: file.txt
+@@
+ context line
+-old line
++new line
+*** End Patch
+For new files use "*** Add File: path" and prefix each line with +. For deletions use "*** Delete File: path".`
+
 // Read the selected account on every attempt, including after pool failover.
 func (a *Account) anthropicResponsesOptions() apicompat.ResponsesToAnthropicOptions {
 	var options apicompat.ResponsesToAnthropicOptions
@@ -78,6 +90,13 @@ func (s *GatewayService) ForwardAsResponses(
 	var responsesReq apicompat.ResponsesRequest
 	if err := json.Unmarshal(adaptedBody, &responsesReq); err != nil {
 		return nil, fmt.Errorf("parse responses request: %w", err)
+	}
+	if account.IsAnthropic() && account.Type == AccountTypeAPIKey && clientToolMapping.CustomTools["apply_patch"] {
+		for i, tool := range responsesReq.Tools {
+			if tool.Type == "function" && tool.Name == "apply_patch" {
+				responsesReq.Tools[i].Description = anthropicApplyPatchDescription
+			}
+		}
 	}
 	originalModel := responsesReq.Model
 	clientStream := responsesReq.Stream

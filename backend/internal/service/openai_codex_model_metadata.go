@@ -89,6 +89,13 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 	if metadata, ok := account.GetUpstreamModelMetadata(modelID); ok {
 		applyCodexToolCapabilities(capabilities, metadata.CodexToolCapabilities, true)
 	}
+	if account.IsAnthropic() && account.Type == AccountTypeAPIKey {
+		// Codex omits apply_patch without this declaration. The Messages bridge
+		// supports freeform calls even when the upstream has no Codex catalog.
+		applyCodexToolCapabilities(capabilities, map[string]json.RawMessage{
+			"apply_patch_tool_type": json.RawMessage(`"freeform"`),
+		}, false)
+	}
 	if account.IsOpenAI() && shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
 		// This bridge implements client-side tool discovery, even without a native manifest.
 		applyCodexToolCapabilities(capabilities, map[string]json.RawMessage{"supports_search_tool": json.RawMessage("true")}, false)

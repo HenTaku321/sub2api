@@ -180,6 +180,76 @@ func TestForwardAsResponsesSignedToolRoundTrip(t *testing.T) {
 	}
 }
 
+func TestForwardAsResponsesAnthropicApplyPatch(t *testing.T) {
+	const user = `{"role":"user","content":"Edit file.txt"}`
+	const customTool = `{"type":"custom","name":"apply_patch","description":"This is a FREEFORM tool, so do not wrap the patch in JSON.","format":{"type":"grammar","syntax":"lark","definition":"start: begin_patch hunk+ end_patch"}}`
+	const patch = "*** Begin Patch\n*** Update File: file.txt\n@@\n-old\n+new \"text\"\n*** End Patch\n"
+	args, err := json.Marshal(map[string]string{"input": patch})
+	require.NoError(t, err)
+	payload := strings.Join([]string{
+		"event: message_start\n" + `data: {"type":"message_start","message":{"id":"msg_1","model":"gemini-4-neon-cc-format","content":[],"usage":{"input_tokens":10}}}`,
+		"event: content_block_start\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_edit","name":"apply_patch","input":{}}}`,
+		"event: content_block_delta\n" + fmt.Sprintf(`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, args),
+		"event: content_block_stop\n" + `data: {"type":"content_block_stop","index":0}`,
+		"event: message_delta\n" + `data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}`,
+		"event: message_stop\n" + `data: {"type":"message_stop"}`,
+	}, "\n\n") + "\n\n"
+	account := responsesBridgeTestAccount(map[string]any{"anthropic_responses_remove_tools": []string{"web_search"}})
+	account.Credentials["model_mapping"] = map[string]any{"gemini-4-neon-any": "gemini-4-neon-cc-format"}
+	upstream := &anthropicHTTPUpstreamRecorder{}
+	svc := &GatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	forward := func(t *testing.T, stream bool, tools, input string) (gjson.Result, string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"model":"gemini-4-neon-any","tools":[{"type":"web_search"},%s],"stream":%t,"input":[%s]}`, tools, stream, input)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		upstream.resp = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload))}
+		_, err := svc.ForwardAsResponses(c.Request.Context(), c, account, []byte(body), nil)
+		require.NoError(t, err)
+		return gjson.ParseBytes(upstream.lastBody), rec.Body.String()
+	}
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			wire, response := forward(t, stream, customTool, user)
+			require.Equal(t, "gemini-4-neon-cc-format", wire.Get("model").String())
+			require.JSONEq(t, `["apply_patch"]`, wire.Get("tools.#.name").Raw)
+			tool := wire.Get("tools.0")
+			require.Equal(t, "string", tool.Get("input_schema.properties.input.type").String())
+			require.JSONEq(t, `["input"]`, tool.Get("input_schema.required").Raw)
+			call := gjson.Get(response, "output.0")
+			if stream {
+				require.NotContains(t, response, "response.function_call_arguments")
+				_, done, ok := strings.Cut(response, "event: response.custom_tool_call_input.done\ndata: ")
+				require.True(t, ok)
+				require.Equal(t, patch, gjson.Get(done, "input").String())
+				_, completed, ok := strings.Cut(response, "event: response.completed\ndata: ")
+				require.True(t, ok)
+				call = gjson.Get(completed, "response.output.0")
+			}
+			require.Equal(t, "custom_tool_call", call.Get("type").String())
+			require.Equal(t, "apply_patch", call.Get("name").String())
+			require.Equal(t, "toolu_edit", call.Get("call_id").String())
+			require.Equal(t, patch, call.Get("input").String())
+			history := user + "," + call.Raw + `,{"type":"custom_tool_call_output","call_id":"toolu_edit","output":"ok"}`
+			next, _ := forward(t, stream, customTool, history)
+			require.Equal(t, "toolu_edit", next.Get("messages.1.content.0.id").String())
+			require.Equal(t, patch, next.Get("messages.1.content.0.input.input").String())
+			require.Equal(t, "toolu_edit", next.Get("messages.2.content.0.tool_use_id").String())
+			description := tool.Get("description").String()
+			require.NotContains(t, description, "do not wrap the patch in JSON")
+			require.Contains(t, description, "input")
+			require.Contains(t, description, "*** Begin Patch")
+			require.Contains(t, description, "*** End Patch")
+		})
+	}
+	t.Run("ordinary function and unrelated custom tool", func(t *testing.T) {
+		wire, response := forward(t, false, `{"type":"function","name":"apply_patch","description":"My editor"},{"type":"custom","name":"other","description":"Other tool"}`, user)
+		require.JSONEq(t, `["My editor","Other tool"]`, wire.Get("tools.#.description").Raw)
+		require.Equal(t, "function_call", gjson.Get(response, "output.0.type").String())
+	})
+}
+
 func TestAdaptResponsesClientToolsForAnthropic_FlattensNamespace(t *testing.T) {
 	t.Parallel()
 
