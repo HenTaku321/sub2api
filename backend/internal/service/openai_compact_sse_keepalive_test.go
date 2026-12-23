@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -316,6 +318,45 @@ func TestOpenAICompactKeepaliveAdjustedWrittenSize_ExcludesHeartbeatBytes(t *tes
 	require.NoError(t, err)
 	require.Equal(t, len("real-bytes"), OpenAICompactKeepaliveAdjustedWrittenSize(c))
 	require.Contains(t, rec.Body.String(), ": keepalive\n\n")
+}
+
+func TestHandleChatStreamingResponse_IdleAfterKeepaliveAllowsNextAccount(t *testing.T) {
+	c, rec := newCompatStreamContext("/v1/chat/completions", nil)
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	stop := time.AfterFunc(8*time.Second, func() { _ = pw.Close() })
+	defer stop.Stop()
+	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{
+		StreamDataIntervalTimeout: 2, StreamKeepaliveInterval: 1,
+	}}}
+	resp := &http.Response{StatusCode: http.StatusOK, Body: pr}
+	_, err := svc.handleChatStreamingResponse(resp, c, &Account{ID: 1, Platform: PlatformOpenAI}, "model", "model", "model", time.Now(), 0)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.True(t, failover.ShouldRetryNextAccount())
+	require.Equal(t, OpenAIUpstreamStreamReadErrorCode, gjson.GetBytes(failover.ResponseBody, "error.code").String())
+	require.True(t, c.Writer.Written())
+	require.NotEmpty(t, rec.Body.String())
+	require.Empty(t, stripKeepaliveComments(rec.Body.String()))
+	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+
+	// 新账号接管同一条 SSE 连接，角色帧应恰好出现一次，且在正文前。
+	stream := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"attempt-2"}}`,
+		`data: {"type":"response.output_text.delta","delta":"answer"}`,
+		`data: {"type":"response.completed","response":{"id":"attempt-2","status":"completed"}}`,
+		"",
+	}, "\n\n")
+	next := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream))}
+	_, err = svc.handleChatStreamingResponse(next, c, &Account{ID: 2, Platform: PlatformOpenAI}, "model", "model", "model", time.Now(), 0)
+	require.NoError(t, err)
+	body := stripKeepaliveComments(rec.Body.String())
+	require.Equal(t, 1, strings.Count(body, `"role":"assistant"`))
+	require.Contains(t, body, `"content":"answer"`)
+	require.Less(t, strings.Index(body, `"role":"assistant"`), strings.Index(body, `"content":"answer"`))
+	require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+	require.True(t, openAIStreamClientOutputStarted(c, false))
 }
 
 func TestOpenAIStreamClientOutputStarted_IgnoresCompactKeepaliveBytes(t *testing.T) {

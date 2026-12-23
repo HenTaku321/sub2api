@@ -336,7 +336,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if isPoolAttempt {
 			forwardBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
-		writerSizeBeforeForward := c.Writer.Size()
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		retryTrace.begin(c, account)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -437,12 +437,16 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						)
 						return
 					}
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if c.Writer.Written() && !gatewayStreamHasOnlyHeartbeats(c) {
 						if failoverErr.UpstreamRule == nil {
 							h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						}
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
+					}
+					// 排队和转发心跳不阻止换号，但已提交的 SSE 流只能用流内错误收尾。
+					if c.Writer.Written() {
+						streamStarted = true
 					}
 					retryTrace.track(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), failoverErr)
 					if !ruleBudget.allow(reqLog, account.ID, failoverErr, switchCount, maxAccountSwitches) {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -591,6 +592,89 @@ func (r *openAIChatStreamReadErrorCloser) Read(p []byte) (int, error) {
 
 func (r *openAIChatStreamReadErrorCloser) Close() error { return nil }
 
+func TestHandleChatStreamingResponse_FailsOverBeforeClientOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"attempt-1\"}}\n\n"
+	for _, tc := range []struct {
+		name      string
+		body      io.ReadCloser
+		keepalive int
+		wantCode  string
+	}{
+		{
+			name:     "http2 reset before first event",
+			body:     &openAIChatStreamReadErrorCloser{err: errors.New("stream error: stream ID 5; INTERNAL_ERROR; received from peer")},
+			wantCode: OpenAIUpstreamHTTP2StreamErrorCode,
+		},
+		{
+			name:      "reset after role metadata with async scanner",
+			body:      &openAIChatStreamReadErrorCloser{payload: []byte(created), err: io.ErrUnexpectedEOF},
+			keepalive: 15,
+			wantCode:  OpenAIUpstreamStreamReadErrorCode,
+		},
+		{
+			name:     "clean EOF after role metadata",
+			body:     io.NopCloser(strings.NewReader(created)),
+			wantCode: OpenAIUpstreamStreamTruncatedCode,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newCompatStreamContext("/v1/chat/completions", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"upstream-rid"}},
+				Body:       tc.body,
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			svc.cfg.Gateway.StreamKeepaliveInterval = tc.keepalive
+			account := &Account{ID: 1, Platform: PlatformOpenAI}
+			result, err := svc.handleChatStreamingResponse(resp, c, account, "model", "model", "model", time.Now(), 0)
+			require.NotNil(t, result)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.True(t, failoverErr.ShouldRetryNextAccount())
+			require.True(t, failoverErr.SafeToFailoverAfterWrite)
+			require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+			require.Equal(t, "upstream-rid", failoverErr.ResponseHeaders.Get("X-Request-Id"))
+			require.Equal(t, tc.wantCode, gjson.GetBytes(failoverErr.ResponseBody, "error.code").String())
+			require.NotContains(t, string(failoverErr.ResponseBody), "stream ID")
+			require.Empty(t, rec.Body.String())
+			require.False(t, c.Writer.Written(), "a retry must not append to a committed response")
+		})
+	}
+}
+
+func TestHandleChatStreamingResponse_NoFailoverForCancellationOrLocalLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cause         error
+		cancelRequest bool
+	}{
+		{"request canceled before EOF", io.EOF, true},
+		{"request canceled before reset", io.ErrUnexpectedEOF, true},
+		{"read canceled", context.Canceled, false},
+		{"read deadline exceeded", context.DeadlineExceeded, false},
+		{"oversized line", bufio.ErrTooLong, false},
+		{"oversized response", ErrUpstreamResponseBodyTooLarge, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newCompatStreamContext("/v1/chat/completions", nil)
+			if tc.cancelRequest {
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				cancel()
+				c.Request = c.Request.WithContext(ctx)
+			}
+			resp := &http.Response{Body: &openAIChatStreamReadErrorCloser{err: tc.cause}}
+			svc := &OpenAIGatewayService{}
+			_, err := svc.handleChatStreamingResponse(resp, c, &Account{ID: 1}, "model", "model", "model", time.Now(), 0)
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.NotErrorAs(t, err, &failover)
+			require.False(t, c.Writer.Written())
+		})
+	}
+}
+
 func TestHandleChatStreamingResponse_ClassifiesHTTP2ReadError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -624,6 +708,8 @@ func TestHandleChatStreamingResponse_ClassifiesHTTP2ReadError(t *testing.T) {
 	require.Error(t, err)
 	require.NotNil(t, result)
 	require.True(t, c.Writer.Written(), "partial output must make replay unsafe")
+	var failover *UpstreamFailoverError
+	require.NotErrorAs(t, err, &failover)
 	code, message, ok := OpenAIUpstreamStreamReadErrorDetails(err)
 	require.True(t, ok)
 	require.Equal(t, OpenAIUpstreamHTTP2StreamErrorCode, code)
@@ -1671,8 +1757,11 @@ func TestForwardAsChatCompletions_DoneSentinelWithoutTerminalReturnsError(t *tes
 	}
 
 	result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "gpt-5.1")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "missing terminal event")
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.True(t, failover.ShouldRetryNextAccount())
+	require.Equal(t, OpenAIUpstreamStreamTruncatedCode, gjson.GetBytes(failover.ResponseBody, "error.code").String())
+	require.False(t, c.Writer.Written())
 	require.NotNil(t, result)
 	require.Zero(t, result.Usage.InputTokens)
 	require.Zero(t, result.Usage.OutputTokens)

@@ -743,7 +743,13 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 
 	finalResponse, usage, acc, priorModels, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai chat_completions buffered", requestID)
 	if err != nil {
-		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err)
+		var readErr *openAICompatBufferedReadError
+		if errors.As(err, &readErr) && readErr != nil {
+			if failover := s.newOpenAICompatReadFailoverError(c, account, resp, requestID, readErr.cause); failover != nil {
+				return nil, failover
+			}
+		}
+		return nil, err
 	}
 
 	if finalResponse == nil {
@@ -843,30 +849,23 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	return result, nil
 }
 
-func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
+// 流式与聚合路径共用读取错误分类，不把上游连接细节写进客户端错误体。
+func (s *OpenAIGatewayService) newOpenAICompatReadFailoverError(
 	c *gin.Context,
 	account *Account,
 	resp *http.Response,
 	requestID string,
-	err error,
-) error {
-	var readErr *openAICompatBufferedReadError
-	if !errors.As(err, &readErr) || readErr == nil || errors.Is(readErr.cause, bufio.ErrTooLong) {
-		return err
-	}
+	cause error,
+) *UpstreamFailoverError {
 	var requestContext context.Context
 	if c != nil && c.Request != nil {
 		requestContext = c.Request.Context()
 	}
-	if !shouldClassifyOpenAIUpstreamStreamReadError(readErr.cause, requestContext) {
-		return err
+	if errors.Is(cause, bufio.ErrTooLong) || !shouldClassifyOpenAIUpstreamStreamReadError(cause, requestContext) {
+		return nil
 	}
 
-	classifiedErr := newOpenAIUpstreamStreamReadError(readErr.cause)
-	code, message, ok := OpenAIUpstreamStreamReadErrorDetails(classifiedErr)
-	if !ok {
-		return err
-	}
+	code, message := classifyOpenAIUpstreamStreamReadError(cause)
 	payload, _ := json.Marshal(gin.H{
 		"error": gin.H{
 			"type":    "upstream_error",
@@ -1086,7 +1085,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					)
 					continue
 				}
-				if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
+				// response.created 仅生成 assistant 角色帧。和首个有效 chunk 一起
+				// 发送，避免断流换号时向同一客户端暴露两组响应 ID。
+				if !clientOutputStarted && (event.Type == "response.created" || !refusalDetector.ShouldReleaseClientOutput()) {
 					pendingSSE = append(pendingSSE, sse)
 					continue
 				}
@@ -1206,16 +1207,29 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		return resultWithUsage(), nil
 	}
 
-	handleScanErr := func(err error) {
-		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			logger.FromContext(c.Request.Context()).Warn("openai chat_completions stream: read error",
-				zap.Error(err),
-				zap.String("upstream_request_id", requestID),
-			)
+	// 本次尝试只认实际发出的 Chat chunk；排队时可能已发过心跳，handler
+	// 会在换号前再核对整个请求的写入记录，防止重放已开始的回答。
+	streamFailure := func(cause, fallback error) (*OpenAIForwardResult, error) {
+		if !clientDisconnected && !clientOutputStarted {
+			if failover := s.newOpenAICompatReadFailoverError(c, account, resp, requestID, cause); failover != nil {
+				failover.SafeToFailoverAfterWrite = true
+				return resultWithUsage(), failover
+			}
 		}
+		return resultWithUsage(), fallback
+	}
+	handleScanErr := func(err error) (*OpenAIForwardResult, error) {
+		if clientDisconnected || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+		}
+		logger.FromContext(c.Request.Context()).Warn("openai chat_completions stream: read error",
+			zap.Error(err),
+			zap.String("upstream_request_id", requestID),
+		)
+		return streamFailure(err, newOpenAIUpstreamStreamReadError(err))
 	}
 	missingTerminalErr := func() (*OpenAIForwardResult, error) {
-		return resultWithUsage(), fmt.Errorf("stream usage incomplete: missing terminal event")
+		return streamFailure(ErrOpenAIUpstreamStreamTruncated, errors.New("stream usage incomplete: missing terminal event"))
 	}
 	processFrame := func(frame openAICompatSSEFrame) bool {
 		payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
@@ -1248,11 +1262,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			handleScanErr(err)
-			if clientDisconnected || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
-			}
-			return resultWithUsage(), newOpenAIUpstreamStreamReadError(err)
+			return handleScanErr(err)
 		}
 		if frame, ok := parser.Finish(); ok {
 			if strings.TrimSpace(frame.Data) == "[DONE]" {
@@ -1331,11 +1341,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				return missingTerminalErr()
 			}
 			if ev.err != nil {
-				handleScanErr(ev.err)
-				if clientDisconnected || errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", ev.err)
-				}
-				return resultWithUsage(), newOpenAIUpstreamStreamReadError(ev.err)
+				return handleScanErr(ev.err)
 			}
 			lastDataAt = time.Now()
 			line := ev.line
@@ -1363,7 +1369,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				zap.String("model", originalModel),
 				zap.Duration("interval", streamInterval),
 			)
-			return resultWithUsage(), fmt.Errorf("stream data interval timeout")
+			return streamFailure(errAnthropicNativeStreamIdle, errAnthropicNativeStreamIdle)
 
 		case <-keepaliveCh:
 			if clientDisconnected {
@@ -1375,15 +1381,19 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if time.Since(lastDataAt) < keepaliveInterval {
 				continue
 			}
-			// Send SSE comment as keepalive
-			writeStreamHeaders()
-			if _, err := fmt.Fprint(c.Writer, ":\n\n"); err != nil {
+			// 输出前只发送通用 SSE 头，不能提前暴露可能被换掉的账号响应头。
+			if !clientOutputStarted {
+				setSSEHeaders(c)
+			}
+			n, err := fmt.Fprint(c.Writer, ":\n\n")
+			if err != nil {
 				logger.L().Info("openai chat_completions stream: client disconnected during keepalive",
 					zap.String("request_id", requestID),
 				)
 				clientDisconnected = true
 				continue
 			}
+			recordOpenAIStreamKeepaliveBytes(c, n)
 			c.Writer.Flush()
 		}
 	}
