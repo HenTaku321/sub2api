@@ -131,7 +131,7 @@ export default {
         matched: '命中「{name}」',
         remove: '从草稿中删除「{name}」？保存后生效。'
       },
-      capacitySortHint: '按当前活跃并发数排序（容量数字左侧的数值），不按最大容量或占用比例。',
+      capacitySortHint: '先按当前活跃并发数排序，并发数相同时按当前分钟的 RPM 排序，再按账号 ID 排序。',
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',
       createAccount: '添加账号',

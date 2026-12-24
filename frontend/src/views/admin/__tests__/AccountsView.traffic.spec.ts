@@ -237,6 +237,25 @@ describe('account traffic column', () => {
 
 
 describe('account capacity refresh', () => {
+  it('updates RPM when all accounts stay idle, including a reset to zero', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] })
+    localStorage.setItem('account-table-sort', JSON.stringify({ key: 'capacity', order: 'desc' }))
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    const idle = (index: number, rpm: number) => ({ ...rows[index], current_concurrency: 0, base_rpm: 20, current_rpm: rpm })
+    listAccounts.mockResolvedValueOnce({ items: [idle(0, 5), idle(1, 2)], total: 2, pages: 1 })
+    listWithEtag.mockResolvedValueOnce({
+      etag: 'rpm', notModified: false,
+      data: { items: [idle(1, 3), idle(0, 0)], total: 2, pages: 1 }
+    })
+    wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(6000)
+    await flushPromises()
+    expect(wrapper.getComponent(DataTableStub).props('data')).toMatchObject([
+      { id: 8, current_rpm: 3 }, { id: 7, current_rpm: 0 }
+    ])
+  })
+
   it.each([200, 304])('ignores a late %i and its ETag after a manual refresh', async (status) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] })
     localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))

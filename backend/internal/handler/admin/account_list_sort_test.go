@@ -55,7 +55,24 @@ func (c *capacitySortConcurrencyCache) GetAccountConcurrencyBatch(_ context.Cont
 	return c.counts, c.err
 }
 
+type capacitySortRPMCache struct {
+	service.RPMCache
+	counts   map[int64]int
+	requests [][]int64
+	err      error
+}
+
+func (c *capacitySortRPMCache) GetRPMBatch(_ context.Context, ids []int64) (map[int64]int, error) {
+	c.requests = append(c.requests, slices.Clone(ids))
+	return c.counts, c.err
+}
+
 func setupCapacitySortRouter(t *testing.T) (*gin.Engine, *capacitySortAdminService, *capacitySortConcurrencyCache) {
+	t.Helper()
+	return setupCapacitySortRouterWithRPM(t, nil)
+}
+
+func setupCapacitySortRouterWithRPM(t *testing.T, rpm service.RPMCache) (*gin.Engine, *capacitySortAdminService, *capacitySortConcurrencyCache) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	admin := &capacitySortAdminService{stubAdminService: newStubAdminService(), ids: []int64{11, 12, 13, 14}}
@@ -66,7 +83,7 @@ func setupCapacitySortRouter(t *testing.T) (*gin.Engine, *capacitySortAdminServi
 		{ID: 14, Name: "idle", Platform: "openai", Type: "apikey", Concurrency: 1000, Status: "active"},
 	}
 	cache := &capacitySortConcurrencyCache{counts: map[int64]int{11: 2, 12: 9, 13: 2}}
-	handler := NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, service.NewConcurrencyService(cache), nil, nil, nil, nil)
+	handler := NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, service.NewConcurrencyService(cache), nil, nil, rpm, nil)
 	router := gin.New()
 	router.GET("/accounts", handler.List)
 	router.GET("/rates", handler.GetUpstreamBillingRates)
@@ -112,6 +129,75 @@ func TestAccountCapacitySortBeforePaginationAndUsesDisplayedCounts(t *testing.T)
 			require.Zero(t, admin.lastListAccounts.calls, "do not paginate by a database field before sorting capacity")
 		})
 	}
+}
+
+func TestAccountCapacitySortRPMBeforePagination(t *testing.T) {
+	for _, tc := range []struct {
+		order string
+		page  int
+		idle  bool
+		want  []int64
+	}{
+		{"asc", 1, true, []int64{13, 12}}, {"asc", 2, true, []int64{14, 11}},
+		{"desc", 1, true, []int64{11, 14}}, {"desc", 2, true, []int64{12, 13}},
+		{"desc", 1, false, []int64{12, 11}},
+	} {
+		t.Run(fmt.Sprintf("%s/page%d/idle=%t", tc.order, tc.page, tc.idle), func(t *testing.T) {
+			rpm := &capacitySortRPMCache{counts: map[int64]int{11: 8, 12: 3, 13: 0, 14: 3}}
+			router, admin, cache := setupCapacitySortRouterWithRPM(t, rpm)
+			if tc.idle {
+				cache.counts = map[int64]int{}
+			}
+			for i, limit := range []int{100, 6, 0, 20} {
+				admin.accounts[i].Extra = map[string]any{"base_rpm": limit}
+			}
+			query := fmt.Sprintf("?sort_by=capacity&sort_order=%s&page=%d&page_size=2", tc.order, tc.page)
+			for _, path := range []string{"/accounts" + query + "&lite=1", "/accounts" + query, "/rates" + query} {
+				rpm.requests = nil
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, [][]int64{admin.ids}, rpm.requests, "one filtered RPM snapshot per request")
+				require.Equal(t, tc.want, admin.fetched)
+				if path == "/rates"+query {
+					var rates struct{ Data upstreamBillingRatesResponse }
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rates))
+					require.Len(t, rates.Data.Items, len(tc.want))
+					for i, item := range rates.Data.Items {
+						require.Equal(t, tc.want[i], item.AccountID)
+					}
+					continue
+				}
+				var payload struct {
+					Data struct {
+						Items []struct {
+							ID  int64
+							RPM *int `json:"current_rpm"`
+						}
+					}
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+				require.Len(t, payload.Data.Items, len(tc.want))
+				for i, item := range payload.Data.Items {
+					require.Equal(t, tc.want[i], item.ID)
+					if item.ID == 13 {
+						require.Nil(t, item.RPM, "disabled RPM must remain omitted")
+					} else {
+						require.NotNil(t, item.RPM)
+						require.Equal(t, rpm.counts[item.ID], *item.RPM)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAccountCapacitySortRPMFailure(t *testing.T) {
+	router, admin, _ := setupCapacitySortRouterWithRPM(t, &capacitySortRPMCache{err: errors.New("redis unavailable")})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/accounts?sort_by=capacity", nil))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Empty(t, admin.fetched)
 }
 
 func TestAccountCapacitySortRefreshETagAndBillingOrder(t *testing.T) {

@@ -131,7 +131,7 @@ export default {
         matched: 'Matched “{name}”',
         remove: 'Remove “{name}” from the draft? Changes take effect after saving.'
       },
-      capacitySortHint: 'Sort by current active concurrency (the left-hand capacity value), not the limit or utilization percentage.',
+      capacitySortHint: 'Sort by active concurrency, then current RPM, then account ID, all in the selected direction.',
       title: 'Account Management',
       description: 'Manage AI platform accounts and credentials',
       createAccount: 'Create Account',

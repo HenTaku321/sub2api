@@ -681,7 +681,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	accounts, total, concurrencyCounts, err := h.listAccountsWithSort(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
+	accounts, total, sortedCounts, err := h.listAccountsWithSort(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -713,7 +713,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 
 	var windowCosts map[int64]float64
 	var activeSessions map[int64]int
-	var rpmCounts map[int64]int
+	concurrencyCounts, rpmCounts := sortedCounts.concurrency, sortedCounts.rpm
 	// 双重门控：用户要看该列，且当前页确实有 OpenAI 账号，才进入昂贵的候选池打分路径。
 	var schedulerScores map[int64]*AccountSchedulerScore
 	var schedulerGroupScores map[int64][]AccountSchedulerGroupScore
@@ -748,7 +748,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 	sessionIdleTimeouts := make(map[int64]time.Duration) // 各账号的会话空闲超时配置
 	for i := range accounts {
 		acc := &accounts[i]
-		if acc.GetBaseRPM() > 0 {
+		if rpmCounts == nil && acc.GetBaseRPM() > 0 {
 			rpmAccountIDs = append(rpmAccountIDs, acc.ID)
 		}
 		if acc.IsAnthropicOAuthOrSetupToken() {
@@ -762,7 +762,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	// 始终获取 RPM 计数（Redis GET，极低开销）
+	// 容量排序已带回同一份 RPM 快照，其他排序只读取本页。
 	if len(rpmAccountIDs) > 0 && h.rpmCache != nil {
 		rpmCounts, _ = h.rpmCache.GetRPMBatch(c.Request.Context(), rpmAccountIDs)
 		if rpmCounts == nil {
