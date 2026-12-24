@@ -1,5 +1,18 @@
 import type { Account } from '@/types'
-import type { DubiasOptions } from '@/api/admin/dubias'
+import type { DubiasOptions, FingerprintResult } from '@/api/admin/dubias'
+
+// Keep the on-screen report and clipboard output consistent.
+export function fingerprintRankingTitle(
+  ranking: FingerprintResult,
+  t: (key: string, params: Record<string, string | number>) => string
+) {
+  if (!ranking.results?.length) return ''
+  const info = { family: ranking.family, date: ranking.built_at.slice(0, 10) }
+  if (ranking.decision === 'partial') {
+    return t('admin.accounts.openai.fingerprint.partial', { count: ranking.used_outputs, ...info })
+  }
+  return ranking.decision === 'scored' ? t('admin.accounts.openai.fingerprint.ranking', info) : ''
+}
 
 export function dubiasOptions(plan?: DubiasOptions): DubiasOptions {
   return {

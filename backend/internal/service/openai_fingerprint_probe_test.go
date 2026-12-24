@@ -171,6 +171,7 @@ func (u fingerprintConcurrentUpstream) DoWithTLS(req *http.Request, proxy string
 func TestAccountFingerprintConcurrent(t *testing.T) {
 	for _, tc := range []struct{ warmup, fail, codex bool }{
 		{}, {warmup: true}, {fail: true}, {codex: true}, {warmup: true, codex: true},
+		{warmup: true, fail: true, codex: true},
 	} {
 		t.Run(fmt.Sprintf("warmup=%t/fail=%t/codex=%t", tc.warmup, tc.fail, tc.codex), func(t *testing.T) {
 			c, rec := newTestContext()
@@ -182,7 +183,7 @@ func TestAccountFingerprintConcurrent(t *testing.T) {
 				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example", credKeyHeaderOverrideEnabled: true, credKeyHeaderOverrides: map[string]any{"x-custom": "test-value"}},
 			}
 			svc, _ := newFingerprintTestService(account)
-			var started, canceled atomic.Int32
+			var started atomic.Int32
 			var warmup atomic.Pointer[string]
 			allStarted := make(chan struct{})
 			svc.httpUpstream = fingerprintConcurrentUpstream{request: func(req *http.Request, proxyURL string) (*http.Response, error) {
@@ -240,29 +241,36 @@ func TestAccountFingerprintConcurrent(t *testing.T) {
 					if n == 1 {
 						return newJSONResponse(429, ""), nil
 					}
-					<-req.Context().Done()
-					canceled.Add(1)
-					return nil, req.Context().Err()
+					return validFingerprintResponse(), nil
 				}
 				return newJSONResponse(200, `{"output_text":"short reply"}`), nil
 			}}
-			err := svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", "fingerprint", AccountTestOptions{
+			opts := AccountTestOptions{
 				FingerprintWarmup: tc.warmup, FingerprintConcurrent: true, UseCodex: tc.codex,
-			})
-			require.EqualValues(t, 3, started.Load())
-			if tc.fail {
-				require.ErrorContains(t, err, "429")
-				require.EqualValues(t, 2, canceled.Load())
-				require.NotContains(t, rec.Body.String(), "fingerprint_result")
-				return
 			}
+			err := svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", "fingerprint", opts)
+			require.EqualValues(t, 3, started.Load())
 			require.NoError(t, err)
+			if tc.fail {
+				sse := rec.Body.String()
+				require.Equal(t, 2, strings.Count(sse, `"candidate":`))
+				require.Equal(t, 1, strings.Count(sse, `"error":"upstream returned HTTP 429"`))
+				require.Contains(t, sse, `"decision":"partial"`)
+				require.Contains(t, sse, `"used_outputs":2`)
+				require.Contains(t, sse, `"type":"test_complete","success":true`)
+				require.NotContains(t, sse, `"type":"error"`)
+			}
 			var samples []int64
+			var failed int
 			for _, line := range strings.Split(rec.Body.String(), "\n") {
 				if data, ok := strings.CutPrefix(line, "data: "); ok {
 					require.True(t, gjson.Valid(data))
 					if gjson.Get(data, "type").String() == "fingerprint_sample" {
-						samples = append(samples, gjson.Get(data, "data.sample").Int())
+						n := gjson.Get(data, "data.sample").Int()
+						samples = append(samples, n)
+						if gjson.Get(data, "data.error").Exists() {
+							failed = int(n)
+						}
 					}
 				}
 			}
@@ -272,6 +280,13 @@ func TestAccountFingerprintConcurrent(t *testing.T) {
 			}
 			require.ElementsMatch(t, []int64{1, 2, 3}, samples)
 			require.Equal(t, 1, strings.Count(rec.Body.String(), "fingerprint_result"))
+			if tc.fail {
+				opts.FingerprintRetry = &FingerprintRetry{RunID: fingerprintRetryID(t, rec.Body.String()), Sample: failed}
+				c, rec = newTestContext()
+				require.NoError(t, svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", "fingerprint", opts))
+				require.EqualValues(t, 4, started.Load())
+				require.Contains(t, rec.Body.String(), `"decision":"scored"`)
+			}
 		})
 	}
 }
@@ -283,6 +298,7 @@ func TestAccountFingerprintFailedWarmupStopsConcurrentSamples(t *testing.T) {
 	err := svc.TestAccountConnection(c, 1, "gpt-5.4", "", "fingerprint", AccountTestOptions{FingerprintWarmup: true, FingerprintConcurrent: true})
 	require.ErrorContains(t, err, "429")
 	require.Len(t, upstream.requests, 1)
+	require.NotContains(t, rec.Body.String(), "fingerprint_sample")
 	require.NotContains(t, rec.Body.String(), "fingerprint_result")
 }
 

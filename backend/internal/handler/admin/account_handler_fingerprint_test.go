@@ -20,6 +20,26 @@ type fingerprintAccountRepo struct {
 	reads int
 }
 
+func TestAccountHandlerRejectsInvalidFingerprintRetry(t *testing.T) {
+	// Reject before account lookup. Never treat malformed retry data as a
+	// request for a new (potentially billable) test.
+	router := gin.New()
+	router.POST("/api/v1/admin/accounts/:id/test", (&AccountHandler{}).Test)
+	for _, body := range []string{
+		`{"mode":"fingerprint","fingerprint_retry":`,
+		`{"mode":"fingerprint","fingerprint_retry":null}`,
+		`{"mode":"fingerprint","fingerprint_retry":{"sample":1}}`,
+		`{"mode":"fingerprint","fingerprint_retry":{"run_id":"4db9584f-d210-4353-8614-165db3a56680","sample":0}}`,
+		`{"mode":"fingerprint","fingerprint_retry":{"run_id":"4db9584f-d210-4353-8614-165db3a56680","sample":4}}`,
+		`{"mode":"compact","fingerprint_retry":{"run_id":"4db9584f-d210-4353-8614-165db3a56680","sample":1}}`,
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/test", strings.NewReader(body))
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+	}
+}
+
 func (r *fingerprintAccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
 	r.reads++
 	return &service.Account{

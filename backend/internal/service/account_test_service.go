@@ -73,6 +73,8 @@ type AccountTestOptions struct {
 	UseCodex              bool // Use the Codex Responses format only for this OpenAI text test.
 	FingerprintWarmup     bool
 	FingerprintConcurrent bool
+	FingerprintAdminID    int64
+	FingerprintRetry      *FingerprintRetry
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -155,6 +157,7 @@ type AccountTestService struct {
 	modelMetadataRegistryAt   time.Time
 	pluginManager             *PluginManager
 	openaiGatewayService      *OpenAIGatewayService
+	fingerprintRetries        fingerprintRetryCache
 	agentIdentityTaskMu       sync.Mutex
 	agentIdentityWS           agentIdentityWSConnectionInvalidator
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
@@ -407,6 +410,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	initAccountTestLogger(c, accountID, modelID, mode)
 	ctx := c.Request.Context()
 	testOpts := firstAccountTestOptions(opts)
+	if testOpts.FingerprintRetry != nil && normalizeAccountTestMode(mode) != AccountTestModeFingerprint {
+		return s.sendErrorAndEnd(c, "Invalid Dubias sample retry")
+	}
 
 	// Get account
 	account, err := s.accountRepo.GetByID(ctx, accountID)
@@ -1041,6 +1047,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		return s.testOpenAIFingerprint(c, account, credentialAccount, openAIFingerprintTarget{
 			url: apiURL, token: authToken, model: upstreamTestModelID, chat: useChat, codex: useCodex,
 			warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent,
+			requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry,
 		})
 	}
 	// A standard Platform API connectivity test must not identify as Codex:

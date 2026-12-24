@@ -57,7 +57,9 @@ func TestDubiasRunKeepsPartialSamplesOn429(t *testing.T) {
 	require.Equal(t, 4, calls)
 	require.Equal(t, "failed", run.Status)
 	require.Contains(t, run.Error, "Dubias (3/3): upstream returned HTTP 429: Quota reached")
-	require.Len(t, run.Samples, 3)
+	require.Len(t, run.Samples, 4)
+	require.NotNil(t, run.Samples[3].Diagnostic)
+	require.Equal(t, "rate_limit_exceeded", run.Samples[3].Diagnostic.Code)
 	require.Equal(t, 4644, *run.Samples[0].InputTokens)
 	require.Zero(t, *run.Samples[0].CachedTokens)
 	d := run.Diagnostic
@@ -83,6 +85,62 @@ func TestDubiasRunKeepsPartialSamplesOn429(t *testing.T) {
 	require.Zero(t, repo.setErrorID)
 	require.Zero(t, repo.clearedErrorID)
 	require.Empty(t, repo.updatedExtra)
+}
+
+func TestDubiasPartialRankingKeepsSampleDiagnosticsAndBaseline(t *testing.T) {
+	const failed = `data: {"type":"response.failed","response":{"error":{"code":"upstream_error","message":"Upstream service temporarily unavailable private-test-key"}}}`
+	valid := fmt.Sprintf(`{"output_text":%q}`, strings.Repeat("17, 285, 104, 337, ", 84))
+	for _, tc := range []struct {
+		name   string
+		bodies []string
+		used   int
+	}{
+		{"last fails", []string{valid, valid, failed}, 2},
+		{"continue after failures", []string{failed, failed, valid}, 1},
+		{"short reply", []string{valid, `{"output_text":"short"}`, valid}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := &DubiasBaseline{Model: "previous"}
+			plan := &DubiasPlan{AccountID: 1, ModelID: "gpt-5.4", LastScored: previous, DubiasOptions: DubiasOptions{Warmup: true}}
+			responses := []*http.Response{newJSONResponse(200, `{"output_text":"warmup"}`)}
+			for _, body := range tc.bodies {
+				responses = append(responses, newJSONResponse(200, body))
+			}
+			svc, upstream := newFingerprintTestService(dubiasTestAccount(), responses...)
+			run := svc.runDubias(t.Context(), plan)
+			require.Len(t, upstream.requests, 4)
+			require.Empty(t, svc.fingerprintRetries.runs)
+			require.Len(t, run.Samples, 4)
+			require.Equal(t, "partial", run.Status, run.Error)
+			require.Empty(t, run.Error)
+			require.Nil(t, run.Diagnostic)
+			require.Equal(t, tc.used, run.Ranking.Used)
+			require.Len(t, run.Ranking.Results, 3)
+			for _, candidate := range run.Ranking.Results {
+				require.Nil(t, candidate.Probability)
+			}
+			for i, body := range tc.bodies {
+				sample := run.Samples[i+1]
+				require.Equal(t, i+1, sample.Sample)
+				if body != failed {
+					require.Empty(t, sample.Error)
+					continue
+				}
+				require.Equal(t, "Upstream service temporarily unavailable ***", sample.Error)
+				d := sample.Diagnostic
+				require.NotNil(t, d)
+				require.Equal(t, sample.Elapsed, d.Elapsed)
+				require.Equal(t, sample.Sample, d.Sample)
+				require.Equal(t, "stream", d.Stage)
+				require.Equal(t, 200, d.HTTP)
+				require.Equal(t, "response.failed", d.ErrorType)
+				require.Equal(t, "upstream_error", d.Code)
+				require.Empty(t, d.secrets)
+			}
+			require.Same(t, previous, plan.LastScored)
+			require.False(t, run.ModelChanged || run.FamilyChanged || run.BankChanged)
+		})
+	}
 }
 
 func TestDubiasRunComparesOnlyValidScores(t *testing.T) {
@@ -153,6 +211,8 @@ func TestDubiasStreamAndTransportDiagnostics(t *testing.T) {
 			require.Contains(t, w.Body.String(), `"code":"`+tc.code+`"`)
 			run := svc.runDubias(t.Context(), &DubiasPlan{AccountID: 1, ModelID: "gpt-5.4"})
 			require.Equal(t, "failed", run.Status)
+			require.Len(t, run.Samples, 3)
+			require.Nil(t, run.Ranking)
 			require.NotNil(t, run.Diagnostic)
 			require.Equal(t, tc.stage, run.Diagnostic.Stage)
 			require.Equal(t, tc.code, run.Diagnostic.Code)

@@ -20,6 +20,8 @@ export interface FingerprintSample {
   cached_tokens: number | null
   candidate?: string
   family?: string
+  error?: string
+  diagnostic?: TestDiagnostic
   parsed?: number
   expected?: number
   elapsed_ms?: number

@@ -71,7 +71,7 @@
           </template>
           <template #cell-prediction="{ row }">
             <strong class="text-cyan-700 dark:text-cyan-300">{{ row.last_scored?.display_name || '—' }}</strong>
-            <span v-if="row.latest?.ranking?.results?.[0]?.probability != null" class="ml-2 text-xs tabular-nums">{{ (row.latest.ranking.results[0].probability * 100).toFixed(2) }}%</span>
+            <span v-if="row.latest?.status === 'scored' && row.latest.ranking?.results?.[0]?.probability != null" class="ml-2 text-xs tabular-nums">{{ (row.latest.ranking.results[0].probability * 100).toFixed(2) }}%</span>
             <small v-if="row.last_scored && row.latest?.status !== 'scored'" class="block">{{ t(ns + 'lastValid') }}</small>
           </template>
           <template #cell-status="{ row }">
@@ -261,6 +261,7 @@ const tone = (r?: DubiasRun) => {
 function summary(r?: DubiasRun) {
   if (!r) return t(ns + 'pending')
   if (r.status === 'failed') return r.diagnostic?.http_status && r.diagnostic.http_status >= 300 ? 'HTTP ' + r.diagnostic.http_status : t(ns + 'failed')
+  if (r.status === 'partial') return t(ns + 'partial', { count: r.ranking?.used_outputs, candidate: r.ranking?.results[0]?.display_name })
   const changes = []
   if (r.model_changed) changes.push(t(ns + 'modelChanged'))
   if (r.family_changed) changes.push(t(ns + 'familyChanged'))

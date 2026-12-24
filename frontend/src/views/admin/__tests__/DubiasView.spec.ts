@@ -86,6 +86,30 @@ describe('DubiasView', () => {
     wrapper.unmount()
   })
 
+  it('shows a tentative ranking separately from the last full score in the plan and history', async () => {
+    const latest = {
+      status: 'partial', started_at: '2026-12-17T01:00:00Z', elapsed_ms: 500,
+      ranking: { decision: 'partial', used_outputs: 2, family: 'New family', built_at: '2026-12-14', results: [{ display_name: 'Tentative model', probability: null }] },
+      samples: [{ sample: 1, error: 'Upstream unavailable', diagnostic: { stage: 'stream', http_status: 200, code: 'upstream_error' } }]
+    }
+    const row = { id: 4, account_name: 'Demo', model_id: 'gpt-test', last_scored: { display_name: 'Previous model' }, latest }
+    plans.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    history.mockResolvedValue({ items: [latest], total: 1, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Previous model')
+    expect(wrapper.text()).toContain('dubias.lastValid')
+    expect(wrapper.text()).toContain('dubias.partial2')
+    await wrapper.findAll('button').find(b => b.text().includes('dubias.history'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('details').text()).toContain('1. Tentative model')
+    expect(wrapper.get('details').text()).toContain('fingerprint.partial2')
+    expect(wrapper.get('details details').text()).toContain('upstream_error')
+    expect(wrapper.text()).not.toContain('fingerprint.retrySample')
+    expect(wrapper.get('details').text()).not.toContain('%')
+    wrapper.unmount()
+  })
+
   it('marks simultaneous score changes and preserves the previous candidate after HTTP 429', async () => {
     const latest = {
       status: 'failed', started_at: '2026-12-16T01:00:00Z', elapsed_ms: 400, error: 'Too many requests',

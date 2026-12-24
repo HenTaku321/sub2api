@@ -30,6 +30,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -1292,12 +1293,13 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID               string `json:"model_id"`
-	Prompt                string `json:"prompt"`
-	Mode                  string `json:"mode"`
-	UseCodex              bool   `json:"use_codex"`
-	FingerprintWarmup     bool   `json:"fingerprint_warmup"`
-	FingerprintConcurrent bool   `json:"fingerprint_concurrent"`
+	ModelID               string          `json:"model_id"`
+	Prompt                string          `json:"prompt"`
+	Mode                  string          `json:"mode"`
+	UseCodex              bool            `json:"use_codex"`
+	FingerprintWarmup     bool            `json:"fingerprint_warmup"`
+	FingerprintConcurrent bool            `json:"fingerprint_concurrent"`
+	FingerprintRetry      json.RawMessage `json:"fingerprint_retry,omitempty"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1328,8 +1330,11 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 
 	var req TestAccountRequest
-	// Allow empty body, model_id is optional
-	_ = c.ShouldBindJSON(&req)
+	// An empty body is valid, but a malformed retry must not start a new test.
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "Invalid account test request")
+		return
+	}
 
 	opts := service.AccountTestOptions{
 		UseCodex:              req.UseCodex,
@@ -1337,6 +1342,18 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		FingerprintConcurrent: req.FingerprintConcurrent,
 		ImageDataURL:          req.ImageDataURL,
 		AudioDataURL:          req.AudioDataURL,
+	}
+	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
+		opts.FingerprintAdminID = subject.UserID
+	}
+	if req.FingerprintRetry != nil {
+		var retry service.FingerprintRetry
+		if !strings.EqualFold(strings.TrimSpace(req.Mode), service.AccountTestModeFingerprint) ||
+			json.Unmarshal(req.FingerprintRetry, &retry) != nil || !retry.Valid() {
+			response.BadRequest(c, "Invalid Dubias sample retry")
+			return
+		}
+		opts.FingerprintRetry = &retry
 	}
 
 	// Use AccountTestService to test the account with SSE streaming

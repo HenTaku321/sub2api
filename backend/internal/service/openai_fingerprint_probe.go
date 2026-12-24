@@ -28,18 +28,23 @@ type openAIFingerprintTarget struct {
 	url, token, model  string
 	chat, codex        bool
 	warmup, concurrent bool
+	requestedModel     string
+	adminID            int64
+	retry              *FingerprintRetry
 }
 
-// Only report usage and rankings to the browser. Raw replies stay local.
+// Only report usage, rankings and sanitized diagnostics. Raw replies stay local.
 type fingerprintSample struct {
-	Sample       int    `json:"sample"` // 0 = optional warmup
-	Elapsed      int64  `json:"elapsed_ms"`
-	InputTokens  *int   `json:"input_tokens"`
-	CachedTokens *int   `json:"cached_tokens"`
-	Parsed       int    `json:"parsed,omitempty"`
-	Expected     int    `json:"expected,omitempty"`
-	Candidate    string `json:"candidate,omitempty"`
-	Family       string `json:"family,omitempty"`
+	Sample       int             `json:"sample"` // 0 = optional warmup
+	Elapsed      int64           `json:"elapsed_ms"`
+	InputTokens  *int            `json:"input_tokens"`
+	CachedTokens *int            `json:"cached_tokens"`
+	Parsed       int             `json:"parsed,omitempty"`
+	Expected     int             `json:"expected,omitempty"`
+	Candidate    string          `json:"candidate,omitempty"`
+	Family       string          `json:"family,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Diagnostic   *TestDiagnostic `json:"diagnostic,omitempty"`
 }
 
 // Use a distinct, substantial prefix for each run. Each challenge branches
@@ -60,65 +65,111 @@ func fingerprintWarmupPrompt() string {
 	return b.String()
 }
 
-func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget) error {
-	ctx := c.Request.Context()
-	s.sendEvent(c, TestEvent{Type: "test_start", Model: target.model})
-	detector, err := dubias.Load(ctx)
+func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget) (*fingerprintRound, error) {
+	detector, err := dubias.Load(c.Request.Context())
 	if err != nil {
-		return s.sendErrorAndEnd(c, "Could not load the bundled Dubias reference data: "+err.Error())
+		return nil, fmt.Errorf("Could not load the bundled Dubias reference data: %w", err)
 	}
 	challenges, err := lmfpd.GenerateChallenges(fingerprintSamples)
 	if err != nil {
-		return s.sendErrorAndEnd(c, err.Error())
+		return nil, err
 	}
 
-	completed := 0
-	finishError := func(err error) error {
-		var d *TestDiagnostic
-		if errors.As(err, &d) {
-			d.Completed = completed
-			return s.sendDiagnostic(c, d, err.Error())
-		}
-		return s.sendErrorAndEnd(c, err.Error())
-	}
 	var history []openAITestMessage
 	if target.warmup {
 		prompt := fingerprintWarmupPrompt()
 		warmup := fingerprintJob{messages: []openAITestMessage{{Role: "user", Content: prompt}}}
 		err = s.runFingerprintBatch(c, account, credentials, target, []fingerprintJob{warmup}, func(result fingerprintReply) error {
+			if result.err != nil {
+				return fmt.Errorf("Dubias warmup: %w", result.err)
+			}
 			if len(result.text) > 4096 {
 				return errors.New("Dubias warmup reply is too large")
 			}
-			history = append(warmup.messages, openAITestMessage{Role: "assistant", Content: result.text})
+			history = append(warmup.messages, openAITestMessage{Role: "assistant", Content: strings.Clone(result.text)})
 			s.sendEvent(c, TestEvent{Type: "fingerprint_sample", Data: result.sample})
 			return nil
 		})
 		if err != nil {
-			return finishError(err)
+			return nil, err
 		}
 	}
 
 	// Each request carries the same completed warmup, never a sibling's reply.
-	jobs := make([]fingerprintJob, len(challenges))
-	outputs := make([]lmfpd.Output, len(challenges))
+	round := &fingerprintRound{detector: detector}
 	for i, challenge := range challenges {
+		round.outputs[i].ExpectedCount = challenge.ExpectedCount
 		messages := make([]openAITestMessage, len(history), len(history)+1)
 		copy(messages, history)
-		jobs[i] = fingerprintJob{
+		round.jobs[i] = fingerprintJob{
 			sample:   fingerprintSample{Sample: i + 1, Expected: challenge.ExpectedCount},
 			messages: append(messages, openAITestMessage{Role: "user", Content: challenge.Prompt}),
 		}
 	}
+	return round, nil
+}
+
+func (s *AccountTestService) sendFingerprintError(c *gin.Context, err error, completed int) error {
+	var d *TestDiagnostic
+	if errors.As(err, &d) {
+		d.Completed = completed
+		return s.sendDiagnostic(c, d, err.Error())
+	}
+	return s.sendErrorAndEnd(c, err.Error())
+}
+
+func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget) error {
+	s.sendEvent(c, TestEvent{Type: "test_start", Model: target.model})
+	var round *fingerprintRound
+	var jobs []fingerprintJob
+	var err error
+	if retry := target.retry; retry != nil {
+		round, err = s.fingerprintRetries.acquire(target.scope(account, credentials), *retry)
+		if err != nil {
+			code := "fingerprint_retry_unavailable"
+			if errors.Is(err, errFingerprintRetryBusy) {
+				code = "fingerprint_retry_busy"
+			}
+			s.sendEvent(c, TestEvent{Type: "error", Code: code, Error: err.Error()})
+			return err
+		}
+		defer s.fingerprintRetries.release(retry.RunID)
+		jobs = round.jobs[retry.Sample-1 : retry.Sample]
+	} else {
+		round, err = s.newFingerprintRound(c, account, credentials, target)
+		if err != nil {
+			return s.sendFingerprintError(c, err, 0)
+		}
+		jobs = round.jobs[:]
+	}
+
+	var failure *TestDiagnostic
 	score := func(result fingerprintReply) error {
-		completed++
 		sample := result.sample
-		output := lmfpd.Output{Text: result.text, ExpectedCount: sample.Expected}
-		outputs[sample.Sample-1] = output
-		single, err := detector.Analyze([]lmfpd.Output{output}, false)
+		i := sample.Sample - 1
+		if result.err != nil {
+			var diag *TestDiagnostic
+			if !errors.As(result.err, &diag) {
+				return result.err
+			}
+			diag.Completed, diag.Elapsed, diag.secrets = round.completed, sample.Elapsed, nil
+			sample.Error, sample.Diagnostic = diag.Error(), diag
+			round.failed[i] = true
+			failure = diag
+			s.sendEvent(c, TestEvent{Type: "fingerprint_sample", Data: sample})
+			return nil
+		}
+		// Non-strict scoring uses the first Expected numbers from ParseNumbers.
+		// Keep just that sequence so a retry cannot pin a multi-MiB reply.
+		numbers := lmfpd.ParseNumbers(result.text)
+		sample.Parsed = len(numbers)
+		round.outputs[i].Text = fmt.Sprint(numbers[:min(sample.Parsed, sample.Expected)])
+		single, err := round.detector.Analyze(round.outputs[i:i+1], false)
 		if err != nil {
 			return err
 		}
-		sample.Parsed = len(lmfpd.ParseNumbers(result.text))
+		round.completed++
+		round.failed[i] = false
 		if len(single.Results) > 0 {
 			sample.Candidate = single.PredictionName
 			sample.Family = single.FamilyPredictionName
@@ -132,16 +183,38 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 	}
 	for len(jobs) > 0 {
 		if err := s.runFingerprintBatch(c, account, credentials, target, jobs[:batchSize], score); err != nil {
-			return finishError(err)
+			return s.sendFingerprintError(c, err, round.completed)
+		}
+		// Do not start another serial request with rejected credentials. Already
+		// completed samples can still contribute to the ranking.
+		if failure != nil && (failure.HTTP == http.StatusUnauthorized || failure.HTTP == http.StatusForbidden) {
+			break
 		}
 		jobs = jobs[batchSize:]
 	}
-	analysis, err := detector.Analyze(outputs, true)
+	if err := c.Request.Context().Err(); err != nil {
+		return s.sendFingerprintError(c, err, round.completed)
+	}
+	// The SDK ignores empty/short replies in non-strict mode. Only three
+	// accepted samples produce a calibrated score; one or two give a ranking.
+	analysis, err := round.detector.Analyze(round.outputs[:], false)
 	if err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
+	// Issue the handle before either terminal event, including when all three
+	// requests failed. Scheduled reports are snapshots, never retry sessions.
+	if failure != nil && target.retry == nil && !c.GetBool(accountTestBackgroundKey) {
+		if id := s.fingerprintRetries.remember(target.scope(account, credentials), round); id != "" {
+			s.sendEvent(c, TestEvent{Type: "fingerprint_retry", Data: gin.H{"run_id": id}})
+		}
+	}
+	if analysis.UsedOutputs == 0 && failure != nil {
+		// The terminal event updates elapsed/completed; preserve the sample snapshot.
+		d := *failure
+		return s.sendFingerprintError(c, fmt.Errorf("Dubias (%d/%d): %w", d.Sample, fingerprintSamples, &d), round.completed)
+	}
 	s.sendEvent(c, TestEvent{Type: "fingerprint_result", Data: &DubiasRanking{
-		Decision: analysis.Decision, Used: analysis.UsedOutputs, FamilyID: analysis.FamilyPrediction, Family: analysis.FamilyPredictionName, BuiltAt: detector.BuiltAt(), Results: analysis.Results[:min(3, len(analysis.Results))],
+		Decision: analysis.Decision, Used: analysis.UsedOutputs, FamilyID: analysis.FamilyPrediction, Family: analysis.FamilyPredictionName, BuiltAt: round.detector.BuiltAt(), Results: analysis.Results[:min(3, len(analysis.Results))],
 	}})
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil
@@ -199,11 +272,8 @@ func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, creden
 			}
 			c.Writer.Flush()
 		case result := <-results:
-			if result.err != nil {
-				if result.sample.Sample == 0 {
-					return fmt.Errorf("Dubias warmup: %w", result.err)
-				}
-				return fmt.Errorf("Dubias (%d/%d): %w", result.sample.Sample, fingerprintSamples, result.err)
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			if err := consume(result); err != nil {
 				return err

@@ -65,6 +65,10 @@ function createStreamResponse(lines: string[]) {
   } as Response
 }
 
+function fingerprintStream(...events: object[]) {
+  return createStreamResponse(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n'))
+}
+
 function mountModal(account: Record<string, unknown> = {
   id: 42,
   name: 'Gemini Image Test',
@@ -341,6 +345,132 @@ describe('AccountTestModal', () => {
     expect(vm.testMode).toBe('default')
     expect(vm.openAITestModeOptions.map((option: {value: string}) => option.value)).not.toContain('fingerprint')
     expect(wrapper.text()).not.toContain('84.00%')
+  })
+
+  it('Dubias 单个采样失败时保留诊断和参考排名，不显示概率，复制结果也包含错误', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4', display_name: 'GPT-5.4' }])
+    global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"fingerprint_sample","data":{"sample":1,"candidate":"GPT-5.4","family":"GPT"}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":2,"error":"Upstream service temporarily unavailable","diagnostic":{"stage":"stream","sample":2,"completed":1,"http_status":200,"error_type":"response.failed","code":"upstream_error","request_id":"req_partial","elapsed_ms":40}}}\n',
+      'data: {"type":"fingerprint_sample","data":{"sample":3,"candidate":"GPT-5.4","family":"GPT"}}\n',
+      'data: {"type":"fingerprint_result","data":{"decision":"partial","family":"GPT","built_at":"2026-12-11T00:00:00Z","used_outputs":2,"results":[{"display_name":"GPT-5.4","probability":null}]}}\n',
+      'data: {"type":"test_complete","success":true}\n'
+    ]))
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
+    await wrapper.setProps({ show: true, fingerprintOnly: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    await vm.startTest()
+    await flushPromises()
+    expect(wrapper.get('details summary').text()).toContain('Upstream service temporarily unavailable')
+    expect(wrapper.get('details').text()).toContain('200')
+    expect(wrapper.get('details').text()).toContain('response.failed')
+    expect(wrapper.get('details').text()).toContain('upstream_error')
+    expect(wrapper.text()).toContain('fingerprint.partial 2 GPT 2026-12-11')
+    expect(wrapper.text()).toContain('1. GPT-5.4')
+    expect(wrapper.text()).not.toContain('%')
+    expect(wrapper.text()).not.toContain('fingerprint.insufficient')
+    expect(wrapper.text()).not.toContain('fingerprint.noCandidate')
+    expect(vm.status).toBe('success')
+    vm.copyOutput()
+    const report = copyToClipboard.mock.calls[0][0]
+    expect(report).toContain('fingerprint.sample 2 · Upstream service temporarily unavailable')
+    expect(report).toContain('req_partial')
+    expect(report).toContain('fingerprint.partial 2')
+    expect(report).toContain('1. GPT-5.4')
+    expect(report).not.toContain('%')
+    wrapper.unmount()
+  })
+
+  it('Dubias 仅手动补跑失败的采样，保留预热和其余结果，复制时只包含最新报告', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4' }])
+    const sample = (n: number, candidate: string) => ({ type: 'fingerprint_sample', data: { sample: n, candidate, family: 'GPT' } })
+    const done = { type: 'test_complete', success: true }
+    const start = { type: 'test_start', model: 'probe' }
+    const ranking = { family: 'GPT', built_at: '2026-12-17', results: [{ display_name: 'tentative', probability: null }] }
+    let finish!: (r: Response) => void
+    global.fetch = vi.fn().mockResolvedValueOnce(fingerprintStream(
+      start,
+      { type: 'fingerprint_sample', data: { sample: 0, input_tokens: 1422 } },
+      sample(3, 'third'),
+      { type: 'fingerprint_sample', data: { sample: 2, error: '503 unavailable', diagnostic: { stage: 'http', request_id: 'old-req' } } },
+      sample(1, 'first'),
+      { type: 'fingerprint_retry', data: { run_id: 'private-id' } },
+      { type: 'fingerprint_result', data: { ...ranking, used_outputs: 2, decision: 'partial' } }, done
+    )).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
+    await wrapper.setProps({ show: true, fingerprintOnly: true })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    await vm.startTest()
+    await flushPromises()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('fingerprint.retryAll')
+    expect(wrapper.text()).toContain('fingerprint.retryCost 4')
+    const retryButtons = wrapper.findAll('button').filter(b => b.text().includes('fingerprint.retrySample'))
+    expect(retryButtons).toHaveLength(1)
+    await retryButtons[0].trigger('click')
+    expect(retryButtons[0].attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('fingerprint.retrying')
+    expect(wrapper.text()).toContain('tentative')
+    expect(wrapper.text()).not.toContain('fingerprint.progress')
+    await retryButtons[0].trigger('click')
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+    const requests = vi.mocked(global.fetch).mock.calls.map(([, req]) => JSON.parse(req!.body as string))
+    expect(requests[1]).toEqual({ ...requests[0], fingerprint_retry: { run_id: 'private-id', sample: 2 } })
+    finish(fingerprintStream(start, { type: 'fingerprint_progress', data: { sample: 2 } }, sample(2, 'second'),
+      { type: 'fingerprint_result', data: { ...ranking, decision: 'scored', used_outputs: 3, results: [{ display_name: 'final', probability: 0.9 }] } }, done))
+    await flushPromises()
+    expect(vm.samples).toHaveLength(4)
+    expect(vm.status).toBe('success')
+    expect(wrapper.text()).not.toContain('fingerprint.retrySample')
+    vm.copyOutput()
+    const report = copyToClipboard.mock.calls[0][0]
+    for (const text of [wrapper.text(), report]) {
+      expect(text).toContain('1422')
+      expect(text.indexOf('first')).toBeLessThan(text.indexOf('second'))
+      expect(text.indexOf('second')).toBeLessThan(text.indexOf('third'))
+      expect(text).toContain('90.00%')
+      for (const obsolete of ['503 unavailable', 'old-req', 'tentative', 'private-id', 'fingerprint.partial']) {
+        expect(text).not.toContain(obsolete)
+      }
+    }
+    wrapper.unmount()
+  })
+
+  it('Dubias 全部失败也可以逐条重试；再次失败可继续，失效时不自动重测', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4' }])
+    const fail = (sample: number, error: string) => ({ type: 'fingerprint_sample', data: { sample, error } })
+    const terminal = { type: 'error', error: 'no valid samples', data: { sample: 3, stage: 'http', completed: 0 } }
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(fingerprintStream(fail(1, 'first'), fail(2, 'second'), fail(3, 'third'),
+        { type: 'fingerprint_retry', data: { run_id: 'run' } }, terminal))
+      .mockResolvedValueOnce(fingerprintStream(fail(3, 'rate limited'), terminal))
+      .mockResolvedValueOnce(fingerprintStream({ type: 'error', code: 'fingerprint_retry_unavailable' }))
+      .mockResolvedValueOnce(fingerprintStream({ type: 'error', error: 'new round' }))
+    const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
+    await wrapper.setProps({ show: true, fingerprintOnly: true })
+    await flushPromises()
+    const buttons = () => wrapper.findAll('button').filter(b => b.text().includes('fingerprint.retrySample'))
+    await (wrapper.vm as any).startTest()
+    await flushPromises()
+    expect(buttons()).toHaveLength(3)
+    await buttons()[2].trigger('click')
+    await flushPromises()
+    expect(buttons()).toHaveLength(3)
+    expect(wrapper.text()).toContain('rate limited')
+    expect(wrapper.text()).not.toContain('third')
+    await buttons()[2].trigger('click')
+    await flushPromises()
+    expect(buttons()).toHaveLength(0)
+    expect(wrapper.text()).toContain('fingerprint.retryUnavailable')
+    expect(wrapper.text()).toContain('rate limited')
+    expect(global.fetch).toHaveBeenCalledTimes(3)
+    await wrapper.findAll('button').find(b => b.text().includes('fingerprint.retryAll'))!.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(vi.mocked(global.fetch).mock.calls[3][1]!.body as string)).not.toHaveProperty('fingerprint_retry')
+    expect(wrapper.text()).not.toContain('rate limited')
+    wrapper.unmount()
   })
 
   it('Dubias 入口默认勾选前置对话和并发采样，并发进度按完成数更新', async () => {

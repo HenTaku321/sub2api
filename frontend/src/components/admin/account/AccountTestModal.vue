@@ -110,7 +110,7 @@
             {{ t('admin.accounts.openai.fingerprint.concurrent') }}
           </label>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
-            {{ t('admin.accounts.openai.fingerprint.cost', { count: fingerprintWarmup ? 4 : 3 }) }}
+            {{ t(fingerprintRunId ? 'admin.accounts.openai.fingerprint.retryCost' : 'admin.accounts.openai.fingerprint.cost', { count: fingerprintWarmup ? 4 : 3 }) }}
             {{ t('admin.accounts.openai.fingerprint.hint') }}
           </p>
         </div>
@@ -245,6 +245,8 @@
           <DubiasReport
             v-if="isFingerprint || status === 'error'"
             :samples="samples" :ranking="ranking" :diagnostic="diagnostic" :error="errorMessage" :fingerprint="isFingerprint"
+            :can-retry="!!fingerprintRunId" :retrying-sample="retryingSample"
+            @retry="startTest"
           />
         </div>
 
@@ -362,7 +364,7 @@
           {{ t('common.close') }}
         </button>
         <button
-          @click="startTest"
+          @click="startTest()"
           :disabled="!canStartTest"
           :class="[
             'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-all',
@@ -390,7 +392,7 @@
                 ? t('admin.accounts.testing')
                 : status === 'idle'
                   ? t('admin.accounts.startTest')
-                  : t('admin.accounts.retry')
+                  : isFingerprint ? t('admin.accounts.openai.fingerprint.retryAll') : t('admin.accounts.retry')
             }}
           </span>
         </button>
@@ -413,7 +415,7 @@ import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import DubiasReport from './DubiasReport.vue'
 import type { FingerprintSample, FingerprintResult, TestDiagnostic } from '@/api/admin/dubias'
-import { supportsDubias } from '@/utils/dubias'
+import { fingerprintRankingTitle, supportsDubias } from '@/utils/dubias'
 import type { Account, ClaudeModel } from '@/types'
 
 const { t } = useI18n()
@@ -460,9 +462,9 @@ const diagnostic = ref<TestDiagnostic>()
 const useCodex = ref(true)
 const fingerprintWarmup = ref(true)
 const fingerprintConcurrent = ref(true)
-let fingerprintCompleted = 0
+const fingerprintRunId = ref('')
+const retryingSample = ref<number>()
 const fingerprintProgress = ref('')
-const fingerprintFamilies = new Set<string>()
 let fingerprintResultReceived = false
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
@@ -878,8 +880,8 @@ const resetState = () => {
   ranking.value = undefined
   diagnostic.value = undefined
   fingerprintProgress.value = ''
-  fingerprintCompleted = 0
-  fingerprintFamilies.clear()
+  fingerprintRunId.value = ''
+  retryingSample.value = undefined
   fingerprintResultReceived = false
   outputLines.value = []
   streamingContent.value = ''
@@ -916,19 +918,28 @@ const scrollToBottom = async () => {
   }
 }
 
-const startTest = async () => {
+const startTest = async (retrySample?: number) => {
   if (!props.account || !canStartTest.value) return
 
-  resetState()
-  status.value = 'connecting'
-  addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
-  addLine(t('admin.accounts.testAccountTypeLabel', { type: props.account.type }), 'text-gray-400')
-  if (isGrokAccount.value) {
-    const modeLabel =
-      grokTestModeOptions.value.find((o) => o.value === grokTestMode.value)?.label || grokTestMode.value
-    addLine(t('admin.accounts.grok.selectedTestMode', { mode: modeLabel }), 'text-gray-400')
+  if (retrySample != null) {
+    if (!isFingerprint.value || !fingerprintRunId.value || !samples.value.some(s => s.sample === retrySample && s.error)) return
+    retryingSample.value = retrySample
+    fingerprintProgress.value = sampleLabel(retrySample)
+    fingerprintResultReceived = false
+    diagnostic.value = undefined
+    errorMessage.value = ''
+  } else {
+    resetState()
+    addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
+    addLine(t('admin.accounts.testAccountTypeLabel', { type: props.account.type }), 'text-gray-400')
+    if (isGrokAccount.value) {
+      const modeLabel =
+        grokTestModeOptions.value.find((o) => o.value === grokTestMode.value)?.label || grokTestMode.value
+      addLine(t('admin.accounts.grok.selectedTestMode', { mode: modeLabel }), 'text-gray-400')
+    }
+    addLine('', 'text-gray-300')
   }
-  addLine('', 'text-gray-300')
+  status.value = 'connecting'
 
   abortStream()
 
@@ -943,6 +954,7 @@ const startTest = async () => {
       use_codex?: boolean
       fingerprint_warmup?: boolean
       fingerprint_concurrent?: boolean
+      fingerprint_retry?: { run_id: string; sample: number }
       image_data_url?: string
       audio_data_url?: string
     } = {
@@ -954,6 +966,7 @@ const startTest = async () => {
       if (supportsCodex.value && useCodex.value) requestBody.use_codex = true
       if (isFingerprint.value && fingerprintWarmup.value) requestBody.fingerprint_warmup = true
       if (isFingerprint.value && fingerprintConcurrent.value) requestBody.fingerprint_concurrent = true
+      if (retrySample != null) requestBody.fingerprint_retry = { run_id: fingerprintRunId.value, sample: retrySample }
     }
     if (isGrokAccount.value) {
       // Always send explicit Grok mode. search/tts/stt/realtime are standalone
@@ -1041,6 +1054,11 @@ const startTest = async () => {
     const msg = error instanceof Error ? error.message : t('common.unknownError')
     errorMessage.value = msg
     scrollToBottom()
+  } finally {
+    if (abortController === controller) {
+      abortController = null
+      retryingSample.value = undefined
+    }
   }
 }
 
@@ -1049,52 +1067,70 @@ const sampleLabel = (index: number) => index === 0
   : t('admin.accounts.openai.fingerprint.sample', { index })
 
 const updateFingerprintProgress = (index: number) => {
-  fingerprintProgress.value = index > 0 && fingerprintConcurrent.value
-    ? t('admin.accounts.openai.fingerprint.progress', { count: fingerprintCompleted })
+  fingerprintProgress.value = index > 0 && fingerprintConcurrent.value && retryingSample.value == null
+    ? t('admin.accounts.openai.fingerprint.progress', { count: samples.value.filter(s => s.sample > 0).length })
     : sampleLabel(index)
 }
 
 const showFingerprintSample = (data: FingerprintSample) => {
-  samples.value.push(data)
-  const missing = t('admin.accounts.openai.fingerprint.missing')
-  const usage = t('admin.accounts.openai.fingerprint.usage', {
-    input: data.input_tokens ?? missing,
-    cached: data.cached_tokens ?? missing
-  })
-  const parts = [sampleLabel(data.sample)]
-  if (data.sample > 0) {
-    fingerprintCompleted++
-    updateFingerprintProgress(data.sample)
-    if (data.family) fingerprintFamilies.add(data.family)
-    parts.push(data.candidate || t('admin.accounts.openai.fingerprint.noCandidate'))
-    parts.push(t('admin.accounts.openai.fingerprint.numbers', { parsed: data.parsed ?? 0, expected: data.expected }))
+  const index = samples.value.findIndex(s => s.sample === data.sample)
+  if (index < 0) samples.value.push(data)
+  else samples.value[index] = data
+  updateFingerprintProgress(data.sample)
+  if (retryingSample.value == null) scrollToBottom()
+  else if (!data.error) {
+    // A new sample invalidates the previous ranking even if the stream cuts out.
+    ranking.value = undefined
+    if (!samples.value.some(s => s.error)) fingerprintRunId.value = ''
   }
-  addLine([...parts, usage].join(' · '), 'text-gray-300')
 }
 
-const showFingerprintResult = (data: FingerprintResult) => {
-  ranking.value = data
-  if (data.decision !== 'scored' || !data.results.length) {
-    addLine(data.decision === 'not_model'
+// Build the clipboard report from the current cards, not an append-only log:
+// a retried sample replaces its old error and the old tentative ranking.
+const fingerprintReportLines = () => {
+  const lines: string[] = []
+  const missing = t('admin.accounts.openai.fingerprint.missing')
+  for (const item of [...samples.value].sort((a, b) => a.sample - b.sample)) {
+    const parts = [sampleLabel(item.sample)]
+    if (item.error) {
+      lines.push([...parts, item.error].join(' · '))
+      if (item.diagnostic) lines.push(JSON.stringify(item.diagnostic, null, 2))
+      continue
+    }
+    if (item.sample > 0) {
+      parts.push(item.candidate || t('admin.accounts.openai.fingerprint.noCandidate'))
+      parts.push(t('admin.accounts.openai.fingerprint.numbers', { parsed: item.parsed ?? 0, expected: item.expected }))
+    }
+    parts.push(t('admin.accounts.openai.fingerprint.usage', {
+      input: item.input_tokens ?? missing,
+      cached: item.cached_tokens ?? missing
+    }))
+    lines.push(parts.join(' · '))
+  }
+  const data = ranking.value
+  if (!data) return lines
+  const title = fingerprintRankingTitle(data, t)
+  if (!title) {
+    lines.push(data.decision === 'not_model'
       ? t('admin.accounts.openai.fingerprint.notModel')
-      : t('admin.accounts.openai.fingerprint.insufficient', { count: data.used_outputs }), 'text-yellow-400')
-    return
+      : t('admin.accounts.openai.fingerprint.insufficient', { count: data.used_outputs }))
+    return lines
   }
-  if (fingerprintFamilies.size > 1) {
-    addLine(t('admin.accounts.openai.fingerprint.disagreement'), 'text-yellow-400')
+  if (new Set(samples.value.map(s => s.family).filter(Boolean)).size > 1) {
+    lines.push(t('admin.accounts.openai.fingerprint.disagreement'))
   }
-  addLine(t('admin.accounts.openai.fingerprint.ranking', {
-    family: data.family, date: data.built_at.slice(0, 10)
-  }), 'text-cyan-300')
+  lines.push(title)
   data.results.forEach((candidate, index) => {
-    const probability = candidate.probability == null ? '' : ' · ' + (candidate.probability * 100).toFixed(2) + '%'
-    addLine([index + 1, candidate.display_name + probability].join('. '), index === 0 ? 'text-cyan-200' : 'text-gray-300')
+    const probability = data.decision !== 'scored' || candidate.probability == null ? '' : ' · ' + (candidate.probability * 100).toFixed(2) + '%'
+    lines.push([index + 1, candidate.display_name + probability].join('. '))
   })
+  return lines
 }
 
 const handleEvent = (event: {
   type: string
-  data?: FingerprintSample | FingerprintResult | TestDiagnostic
+  data?: FingerprintSample | FingerprintResult | TestDiagnostic | { run_id: string }
+  code?: string
   text?: string
   model?: string
   success?: boolean
@@ -1107,7 +1143,7 @@ const handleEvent = (event: {
   switch (event.type) {
     case 'test_start':
       if (isFingerprint.value) {
-        addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
+        if (retryingSample.value == null) addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
         break
       }
       addLine(t('admin.accounts.connectedToApi'), 'text-green-400')
@@ -1146,10 +1182,15 @@ const handleEvent = (event: {
       if (event.data && !('stage' in event.data) && 'sample' in event.data) showFingerprintSample(event.data)
       break
 
+    case 'fingerprint_retry':
+      if (event.data && 'run_id' in event.data) fingerprintRunId.value = event.data.run_id
+      break
+
     case 'fingerprint_result':
       if (event.data && 'decision' in event.data) {
-        showFingerprintResult(event.data)
+        ranking.value = event.data
         fingerprintResultReceived = true
+        scrollToBottom()
       }
       break
 
@@ -1220,7 +1261,14 @@ const handleEvent = (event: {
       if (event.data && 'stage' in event.data) diagnostic.value = event.data
       status.value = 'error'
       scrollToBottom()
-      errorMessage.value = event.error || t('common.unknownError')
+      if (event.code === 'fingerprint_retry_unavailable') {
+        fingerprintRunId.value = ''
+        errorMessage.value = t('admin.accounts.openai.fingerprint.retryUnavailable')
+      } else if (event.code === 'fingerprint_retry_busy') {
+        errorMessage.value = t('admin.accounts.openai.fingerprint.retryBusy')
+      } else {
+        errorMessage.value = event.error || t('common.unknownError')
+      }
       if (streamingContent.value) {
         addLine(streamingContent.value, 'text-green-300')
         streamingContent.value = ''
@@ -1231,7 +1279,9 @@ const handleEvent = (event: {
 
 const copyOutput = () => {
   const text = [
-    ...outputLines.value.map(l => l.text), errorMessage.value,
+    ...outputLines.value.map(l => l.text),
+    ...(isFingerprint.value ? fingerprintReportLines() : []),
+    errorMessage.value,
     diagnostic.value && JSON.stringify(diagnostic.value, null, 2)
   ].filter(Boolean).join('\n')
   copyToClipboard(text, t('admin.accounts.outputCopied'))
