@@ -159,6 +159,66 @@ func TestAccountFingerprintRandomWarmup(t *testing.T) {
 	require.NotEqual(t, first, second, "the body should vary independently of the first line")
 }
 
+func TestNativeFingerprintRequestAndStreamParsing(t *testing.T) {
+	messages := []openAITestMessage{{Role: "user", Content: "challenge"}}
+	service := &AccountTestService{cfg: &config.Config{}}
+
+	antAccount := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "anthropic-key", "base_url": "https://api.anthropic.com"}}
+	antReq, err := service.newAnthropicFingerprintRequest(context.Background(), antAccount,
+		openAIFingerprintTarget{url: "https://api.anthropic.com/v1/messages?beta=true", token: "anthropic-key", model: "claude-sonnet", platform: PlatformAnthropic}, messages)
+	require.NoError(t, err)
+	require.Equal(t, "https://api.anthropic.com/v1/messages?beta=true", antReq.URL.String())
+	require.Equal(t, "anthropic-key", antReq.Header.Get("x-api-key"))
+	antBody, err := io.ReadAll(antReq.Body)
+	require.NoError(t, err)
+	require.Equal(t, "challenge", gjson.GetBytes(antBody, "messages.0.content").String())
+	require.True(t, gjson.GetBytes(antBody, "stream").Bool())
+	antSample := fingerprintSample{}
+	text, err := parseAnthropicFingerprintReply([]byte("event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"17, 285\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":12}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"), &antSample, newTestDiagnostic("response"))
+	require.NoError(t, err)
+	require.Equal(t, "17, 285", text)
+	require.Equal(t, 12, *antSample.InputTokens)
+
+	gemAccount := &Account{ID: 2, Platform: PlatformGemini, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "gemini-key", "base_url": "https://generativelanguage.googleapis.com"}}
+	gemReq, err := service.newGeminiFingerprintRequest(context.Background(), gemAccount,
+		openAIFingerprintTarget{model: "gemini-2.5-flash", platform: PlatformGemini}, messages)
+	require.NoError(t, err)
+	require.Equal(t, "POST", gemReq.Method)
+	require.Equal(t, "gemini-key", gemReq.Header.Get("x-goog-api-key"))
+	require.Contains(t, gemReq.URL.Path, "gemini-2.5-flash:streamGenerateContent")
+	gemBody, err := io.ReadAll(gemReq.Body)
+	require.NoError(t, err)
+	require.Equal(t, "user", gjson.GetBytes(gemBody, "contents.0.role").String())
+	require.Equal(t, "challenge", gjson.GetBytes(gemBody, "contents.0.parts.0.text").String())
+	gemSample := fingerprintSample{}
+	text, err = parseGeminiFingerprintReply([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"17, 285\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12}}\n\n"), &gemSample, newTestDiagnostic("response"))
+	require.NoError(t, err)
+	require.Equal(t, "17, 285", text)
+	require.Equal(t, 12, *gemSample.InputTokens)
+}
+
+func TestSupportsDubiasPlatformAccountTypes(t *testing.T) {
+	for _, tc := range []struct {
+		platform, accountType string
+		want                  bool
+	}{
+		{PlatformOpenAI, AccountTypeOAuth, true},
+		{PlatformOpenAI, AccountTypeSetupToken, true},
+		{PlatformAnthropic, AccountTypeAPIKey, true},
+		{PlatformAnthropic, AccountTypeServiceAccount, false},
+		{PlatformGemini, AccountTypeServiceAccount, true},
+		{PlatformGemini, AccountTypeSetupToken, false},
+		{PlatformGrok, AccountTypeAPIKey, false},
+	} {
+		t.Run(tc.platform+"/"+tc.accountType, func(t *testing.T) {
+			account := &Account{Platform: tc.platform, Type: tc.accountType}
+			require.Equal(t, tc.want, supportsDubiasPlatform(account))
+		})
+	}
+}
+
 type fingerprintConcurrentUpstream struct {
 	HTTPUpstream
 	request func(*http.Request, string) (*http.Response, error)

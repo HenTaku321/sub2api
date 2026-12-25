@@ -24,6 +24,7 @@ type store struct {
 	mu       sync.Mutex
 	detector *lmfpd.Detector
 	status   UpdateStatus
+	changes  ChangeSignal
 	check    chan struct{}
 }
 

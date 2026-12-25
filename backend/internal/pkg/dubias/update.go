@@ -65,14 +65,14 @@ func (u updater) start(interval time.Duration) func() {
 	check := make(chan struct{}, 1)
 	u.store.mu.Lock()
 	u.store.check = check
-	u.store.status.Checking = true
+	u.store.setCheckingLocked(true)
 	u.store.mu.Unlock()
 	go func() {
 		defer close(done)
 		defer func() {
 			u.store.mu.Lock()
 			u.store.check = nil
-			u.store.status.Checking = false
+			u.store.setCheckingLocked(false)
 			u.store.mu.Unlock()
 		}()
 		if err := u.restore(ctx); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -80,7 +80,7 @@ func (u updater) start(interval time.Duration) func() {
 		}
 		for ctx.Err() == nil {
 			u.store.mu.Lock()
-			u.store.status.Checking = true
+			u.store.setCheckingLocked(true)
 			// A manual request arriving at the timer boundary belongs to this
 			// check too. Drain it while holding the same lock as trigger().
 			select {
@@ -98,11 +98,11 @@ func (u updater) start(interval time.Duration) func() {
 			st := &u.store.status
 			st.CheckedAt = time.Now()
 			st.NextCheckAt = st.CheckedAt.Add(delay)
-			st.Checking = false
 			st.Error = ""
 			if err != nil {
 				st.Error = publicUpdateError(err)
 			}
+			u.store.setCheckingLocked(false)
 			u.store.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -258,6 +258,7 @@ func (u updater) install(ctx context.Context, file *detectorFile, bank, compress
 	u.store.status.Source = source
 	u.store.status.ModelCount = len(meta.Models)
 	u.store.status.CacheWarning = false
+	u.store.changes.Notify()
 	u.store.mu.Unlock()
 	log.Printf("[Dubias] activated reference build %s", d.BuiltAt())
 	return nil

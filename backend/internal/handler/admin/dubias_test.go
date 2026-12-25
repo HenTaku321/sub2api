@@ -46,6 +46,59 @@ func (idleScheduledPlans) ListDue(context.Context, time.Time) ([]*service.Schedu
 	return nil, nil
 }
 
+type dubiasQueueStub struct {
+	service.DubiasRepository
+	err error
+}
+
+func (r *dubiasQueueStub) Queue(context.Context, int64) error { return r.err }
+
+func TestDubiasChanges(t *testing.T) {
+	repo := &dubiasQueueStub{err: service.ErrDubiasConflict}
+	svc := service.NewDubiasService(repo, nil)
+	router := gin.New()
+	NewScheduledTestHandler(&service.ScheduledTestService{Dubias: svc}).RegisterDubias(router.Group("/dubias"))
+	get := func(ctx context.Context, query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "/dubias/changes"+query, nil))
+		return w
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	first := get(ctx, "")
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Equal(t, "no-store", first.Header().Get("Cache-Control"))
+	initial := gjson.GetBytes(first.Body.Bytes(), "data")
+	require.Equal(t, "0", initial.Get("plans").String())
+	require.True(t, initial.Get("references").Exists())
+	query := "?plans=0&references=" + initial.Get("references").String()
+
+	// A rejected write must leave the cursor current. Cancelling a matching
+	// request should release the waiter without writing a snapshot.
+	_, changed := svc.PlanChanges()
+	require.ErrorIs(t, svc.Queue(ctx, 1), service.ErrDubiasConflict)
+	aborted, abort := context.WithCancel(ctx)
+	abort()
+	require.Empty(t, get(aborted, query).Body.String())
+
+	// The same cursor must work both for a waiting browser and for a browser
+	// that missed the notification between requests.
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- get(ctx, query) }()
+	repo.err = nil
+	require.NoError(t, svc.Queue(ctx, 1))
+	select {
+	case <-changed:
+	default:
+		t.Fatal("queue did not wake listeners")
+	}
+	for _, w := range []*httptest.ResponseRecorder{<-done, get(ctx, query)} {
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "1", gjson.GetBytes(w.Body.Bytes(), "data.plans").String())
+		require.Equal(t, initial.Get("references").Raw, gjson.GetBytes(w.Body.Bytes(), "data.references").Raw)
+	}
+}
+
 // Exercise the actual handler, runner and PostgreSQL storage with an isolated
 // schema. Only the account lookup and the outbound HTTP transport are fixtures.
 func TestDubiasPlanHTTPToHistory(t *testing.T) {
@@ -134,13 +187,18 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	require.Equal(t, "rate_limit", plan.Get("latest.diagnostic.code").String())
 	request("DELETE", path, "", 200)
 	require.Zero(t, request("GET", path+"/results", "", 200).Get("total").Int())
+	// Create, update, queue, claim, finish, delete. Failed writes and idle
+	// scheduler ticks must not advance the browser cursor.
+	require.EqualValues(t, 6, request("GET", "/changes", "", 200).Get("plans").Int())
 }
 
 func TestDubiasRequiresUnrestrictedAdmin(t *testing.T) {
 	router := gin.New()
 	NewScheduledTestHandler(nil).RegisterDubias(router.Group("/dubias"))
-	req := httptest.NewRequest("GET", "/dubias/status", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{})))
-	require.Equal(t, http.StatusForbidden, w.Code)
+	for _, path := range []string{"/dubias/status", "/dubias/changes"} {
+		req := httptest.NewRequest("GET", path, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{})))
+		require.Equal(t, http.StatusForbidden, w.Code)
+	}
 }

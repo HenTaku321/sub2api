@@ -13,6 +13,7 @@ import (
 	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/dubias"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
 )
@@ -85,6 +86,7 @@ type DubiasService struct {
 	repo    DubiasRepository
 	tests   *AccountTestService
 	wake    chan struct{}
+	changes dubias.ChangeSignal
 	cancel  context.CancelFunc
 	workers sync.WaitGroup
 }
@@ -98,11 +100,24 @@ func (s *DubiasService) List(ctx context.Context, search string, page, size int)
 func (s *DubiasService) History(ctx context.Context, id int64, page, size int) ([]DubiasRun, int64, error) {
 	return s.repo.History(ctx, id, page, size)
 }
-func (s *DubiasService) Delete(ctx context.Context, id int64) error { return s.repo.Delete(ctx, id) }
+func (s *DubiasService) PlanChanges() (uint64, <-chan struct{}) { return s.changes.Watch() }
+
+// Publish only committed changes. Worker wakeups (including idle cron ticks)
+// are independent of the browser broadcast.
+func (s *DubiasService) afterWrite(err error) error {
+	if err == nil {
+		s.changes.Notify()
+	}
+	return err
+}
+func (s *DubiasService) Delete(ctx context.Context, id int64) error {
+	return s.afterWrite(s.repo.Delete(ctx, id))
+}
 func (s *DubiasService) Queue(ctx context.Context, id int64) error {
 	if err := s.repo.Queue(ctx, id); err != nil {
 		return err
 	}
+	s.changes.Notify()
 	s.notify()
 	return nil
 }
@@ -140,7 +155,7 @@ func (s *DubiasService) Save(ctx context.Context, id int64, ids []int64, model s
 		return err
 	}
 	if id > 0 {
-		return s.repo.Update(ctx, id, o, next)
+		return s.afterWrite(s.repo.Update(ctx, id, o, next))
 	}
 	model = strings.TrimSpace(model)
 	if len(ids) < 1 || len(ids) > 100 || model == "" || len(model) > 160 || isOpenAIImageModel(model) || strings.ContainsAny(model, "\x00\r\n") {
@@ -161,11 +176,11 @@ func (s *DubiasService) Save(ctx context.Context, id int64, ids []int64, model s
 		return infraerrors.BadRequest("INVALID_DUBIAS_PLAN", "missing or duplicate account")
 	}
 	for _, a := range accounts {
-		if !a.IsOpenAI() || a.IsSyntheticUITest() || (!a.IsOAuth() && a.Type != AccountTypeAPIKey) || isOpenAIImageModel(a.GetMappedModel(model)) || !a.IsModelSupported(model) {
+		if !supportsDubiasPlatform(a) || a.IsSyntheticUITest() || (a.IsOpenAI() && isOpenAIImageModel(a.GetMappedModel(model))) || (a.IsGemini() && strings.Contains(strings.ToLower(a.GetMappedModel(model)), "image")) || !a.IsModelSupported(model) {
 			return infraerrors.BadRequest("INVALID_DUBIAS_PLAN", fmt.Sprintf("account #%d does not support this text model", a.ID))
 		}
 	}
-	return s.repo.Create(ctx, ids, model, o, next)
+	return s.afterWrite(s.repo.Create(ctx, ids, model, o, next))
 }
 func (s *DubiasService) notify() {
 	select {
@@ -198,6 +213,7 @@ func (s *DubiasService) start() {
 					if p == nil {
 						break
 					}
+					s.changes.Notify()
 					s.execute(ctx, p)
 				}
 			}
@@ -223,7 +239,7 @@ func (s *DubiasService) execute(parent context.Context, p *DubiasPlan) {
 	// A timed-out request still needs to persist the timeout and release its lease.
 	write, done := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer done()
-	if err := s.repo.Finish(write, p, run, next); err != nil {
+	if err := s.afterWrite(s.repo.Finish(write, p, run, next)); err != nil {
 		slog.Error("dubias result not saved", "plan", p.ID, "error", err)
 	}
 }

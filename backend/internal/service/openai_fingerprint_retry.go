@@ -35,13 +35,14 @@ type fingerprintRound struct {
 // target (which contains the token), a request, or an account in the cache.
 type fingerprintScope struct {
 	adminID, accountID, credentialID       int64
+	platform                               string
 	endpoint, requestedModel, model        [sha256.Size]byte
 	oauth, chat, codex, warmup, concurrent bool
 }
 
 func (t openAIFingerprintTarget) scope(account, credentials *Account) fingerprintScope {
 	return fingerprintScope{
-		adminID: t.adminID, accountID: account.ID, credentialID: credentials.ID,
+		adminID: t.adminID, accountID: account.ID, credentialID: credentials.ID, platform: account.Platform,
 		endpoint:       sha256.Sum256([]byte(t.url)),
 		requestedModel: sha256.Sum256([]byte(t.requestedModel)),
 		model:          sha256.Sum256([]byte(t.model)),

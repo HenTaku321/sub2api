@@ -70,14 +70,14 @@
         />
       </div>
 
-      <div v-if="isOpenAIAccount" class="space-y-1.5">
+      <div v-if="isOpenAIAccount || isDubiasAccount" class="space-y-1.5">
         <label v-if="!fingerprintOnly" class="text-sm font-medium text-gray-700 dark:text-gray-300">
           {{ t('admin.accounts.openai.testMode') }}
         </label>
         <Select
-          v-if="!fingerprintOnly"
+          v-if="!fingerprintOnly && (isOpenAIAccount || isDubiasAccount)"
           v-model="testMode"
-          :options="openAITestModeOptions"
+          :options="testModeOptions"
           :disabled="status === 'connecting'"
         />
         <label
@@ -475,15 +475,22 @@ const uploadAudioName = ref('')
 const imageFileInput = ref<HTMLInputElement | null>(null)
 const audioFileInput = ref<HTMLInputElement | null>(null)
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
-const isFingerprint = computed(() => isOpenAIAccount.value && testMode.value === 'fingerprint')
+const isDubiasAccount = computed(() => !!props.account && supportsDubias(props.account))
+const isFingerprint = computed(() => isDubiasAccount.value && testMode.value === 'fingerprint')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
   { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
-  ...(supportsOpenAIImageTest.value || !props.account || !supportsDubias(props.account) ? [] : [
+  ...(!isOpenAIAccount.value || supportsOpenAIImageTest.value || !props.account || !supportsDubias(props.account) ? [] : [
     { value: 'fingerprint', label: t('admin.accounts.openai.fingerprint.title') }
   ])
 ])
+const testModeOptions = computed(() => isOpenAIAccount.value
+  ? openAITestModeOptions.value
+  : [
+      { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
+      { value: 'fingerprint', label: t('admin.accounts.openai.fingerprint.title') }
+    ])
 const grokTestModeOptions = computed(() => [
   { value: 'text', label: t('admin.accounts.grok.testModeText') },
   { value: 'image', label: t('admin.accounts.grok.testModeImage') },
@@ -539,6 +546,12 @@ const showModelSelect = computed(() => {
 })
 
 const modelOptionsForMode = computed(() => {
+  if (isFingerprint.value) {
+    return availableModels.value.filter((model) => {
+      const id = model.id.trim().toLowerCase()
+      return !id.startsWith('gpt-image-') && !(id.startsWith('gemini-') && id.includes('image'))
+    })
+  }
   if (!isGrokAccount.value) return availableModels.value
   if (grokTestMode.value === 'image') {
     return availableModels.value.filter((m) => isGrokImageModel(m.id))
@@ -827,7 +840,7 @@ watch([testMode, supportsImageTest], () => {
 })
 
 watch([testMode, selectedModelId, useCodex, fingerprintWarmup, fingerprintConcurrent], () => {
-  if (isOpenAIAccount.value && status.value !== 'connecting') resetState()
+  if ((isOpenAIAccount.value || isDubiasAccount.value) && status.value !== 'connecting') resetState()
 })
 
 watch(grokTestMode, () => {
@@ -848,8 +861,11 @@ const loadAvailableModels = async (isStale: () => boolean) => {
   try {
     const models = await adminAPI.accounts.getAvailableModels(account.id)
     if (isStale()) return
-    availableModels.value = props.fingerprintOnly
-      ? models.filter(model => !model.id.trim().toLowerCase().startsWith('gpt-image-'))
+    availableModels.value = props.fingerprintOnly || isFingerprint.value
+      ? models.filter(model => {
+        const id = model.id.trim().toLowerCase()
+        return !id.startsWith('gpt-image-') && !(id.startsWith('gemini-') && id.includes('image'))
+      })
       : account.platform === 'gemini' || account.platform === 'antigravity'
         ? sortTestModels(models)
         : models
@@ -961,8 +977,8 @@ const startTest = async (retrySample?: number) => {
       model_id: showModelSelect.value ? selectedModelId.value : '',
       prompt: supportsPromptInput.value ? testPrompt.value.trim() : ''
     }
-    if (isOpenAIAccount.value) {
-      requestBody.mode = testMode.value
+    if (isOpenAIAccount.value || isFingerprint.value) {
+      if (isOpenAIAccount.value || isDubiasAccount.value) requestBody.mode = testMode.value
       if (supportsCodex.value && useCodex.value) requestBody.use_codex = true
       if (isFingerprint.value && fingerprintWarmup.value) requestBody.fingerprint_warmup = true
       if (isFingerprint.value && fingerprintConcurrent.value) requestBody.fingerprint_concurrent = true
