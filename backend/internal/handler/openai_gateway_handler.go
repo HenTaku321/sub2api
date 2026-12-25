@@ -1279,7 +1279,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
 
-		if err == nil && !nativeV2 && !legacyCompact && !imageIntent && service.GetOpsCyberPolicy(c) == nil && account.IsOpenAI() && isBareOpenAIResponsesPath(c) {
+		if err == nil && !nativeV2 && !legacyCompact && service.GetOpsCyberPolicy(c) == nil && account.IsOpenAI() && isBareOpenAIResponsesPath(c) {
 			h.gatewayService.ObserveDubiasResponses(c.Request.UserAgent(), sessionHashBody, result)
 		}
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。

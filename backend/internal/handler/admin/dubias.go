@@ -55,18 +55,23 @@ func (h *ScheduledTestHandler) dubiasChanges(c *gin.Context) {
 	s := h.scheduledTestSvc.Dubias
 	plans, plansChanged := s.PlanChanges()
 	refs, refsChanged := dubias.ReferenceChanges()
-	if c.Query("plans") == strconv.FormatUint(plans, 10) && c.Query("references") == strconv.FormatUint(refs, 10) {
+	template, templateChanged := s.CodexTemplateChanges()
+	// Older clients do not send the template cursor.
+	if c.Query("plans") == strconv.FormatUint(plans, 10) && c.Query("references") == strconv.FormatUint(refs, 10) &&
+		(c.Query("template") == "" || c.Query("template") == strconv.FormatUint(template, 10)) {
 		select {
 		case <-c.Request.Context().Done():
 			return
 		case <-plansChanged:
 		case <-refsChanged:
+		case <-templateChanged:
 		case <-time.After(20 * time.Second):
 		}
 		plans, _ = s.PlanChanges()
 		refs, _ = dubias.ReferenceChanges()
+		template, _ = s.CodexTemplateChanges()
 	}
-	response.Success(c, gin.H{"plans": plans, "references": refs})
+	response.Success(c, gin.H{"plans": plans, "references": refs, "template": template})
 }
 
 func (h *ScheduledTestHandler) dubiasStatus(c *gin.Context) {
@@ -75,9 +80,10 @@ func (h *ScheduledTestHandler) dubiasStatus(c *gin.Context) {
 		return
 	}
 	version, source := h.scheduledTestSvc.Dubias.Version(c.Request.Context())
+	template, reason := h.scheduledTestSvc.Dubias.CodexTemplateStatus()
 	response.Success(c, gin.H{
 		"references": dubias.Status(), "timezone": timezone.Name(), "codex_version": version, "codex_source": source,
-		"codex_template": h.scheduledTestSvc.Dubias.CodexTemplateStatus(),
+		"codex_template": template, "codex_template_reason": reason,
 	})
 }
 func (h *ScheduledTestHandler) dubiasList(c *gin.Context) {

@@ -49,47 +49,98 @@ func TestDubiasTemplateEligibilityAndLifetime(t *testing.T) {
 	} {
 		gw.ObserveDubiasResponses(dubiasTestUA, []byte(`{"input":[{"role":"user","content":"text"},`+item+`]}`), ok)
 	}
-	require.Nil(t, plans.CodexTemplateStatus())
-	require.Equal(t, "fallback", svc.dubiasTemplate().generate("gpt-5.4").info.Source)
+	cache := svc.dubiasTemplateCache()
+	require.Nil(t, cache.current().template)
+	require.Equal(t, "fallback", cache.current().generate("gpt-5.4").info.Source)
 	var wg sync.WaitGroup
 	for range 24 {
 		wg.Go(func() {
 			gw.ObserveDubiasResponses(dubiasTestUA, body, ok)
-			_ = plans.CodexTemplateStatus()
+			_, _ = plans.CodexTemplateStatus()
 		})
 	}
 	wg.Wait()
-	first := svc.dubiasTemplate()
+	first := cache.current().template
 	require.NotNil(t, first)
-	require.Equal(t, 4, plans.CodexTemplateStatus().Messages)
-	require.Equal(t, 4200, plans.CodexTemplateStatus().InputTokens)
+	status, reason := plans.CodexTemplateStatus()
+	require.Empty(t, reason)
+	require.Equal(t, 4, status.Messages)
+	require.Equal(t, 4200, status.InputTokens)
 	require.NotContains(t, fmt.Sprintf("%#v", first), "canary")
 	// A second account's HTTP request cannot replace the active slot early.
 	next := []byte(`{"input":[{"role":"user","content":"replacement"}]}`)
 	gw.ObserveDubiasResponses(dubiasTestUA, next, &OpenAIForwardResult{})
-	require.Same(t, first, svc.dubiasTemplate())
+	require.Same(t, first, cache.current().template)
 	old := *first
 	old.status.CapturedAt = time.Now().Add(-23*time.Hour - 59*time.Minute)
-	gw.dubiasTemplates.latest.Store(&old)
+	cache.latest.Store(&dubiasTemplateState{template: &old})
 	gw.ObserveDubiasResponses(dubiasTestUA, next, &OpenAIForwardResult{})
-	require.Same(t, &old, svc.dubiasTemplate())
+	require.Same(t, &old, cache.current().template)
 	old.status.CapturedAt = time.Now().Add(-24 * time.Hour)
-	gw.dubiasTemplates.latest.Store(&old)
-	require.Nil(t, plans.CodexTemplateStatus())
-	require.Equal(t, "fallback", svc.dubiasTemplate().generate("gpt-5.4").info.Source)
+	status, reason = plans.CodexTemplateStatus()
+	require.Nil(t, status)
+	require.Equal(t, "expired", reason)
+	require.Equal(t, DubiasContext{Source: "fallback", Reason: "expired"}, cache.current().generate("gpt-5.4").info)
 	gw.ObserveDubiasResponses(dubiasTestUA, next, &OpenAIForwardResult{})
-	require.Equal(t, 1, plans.CodexTemplateStatus().Messages)
+	status, reason = plans.CodexTemplateStatus()
+	require.Empty(t, reason)
+	require.Equal(t, 1, status.Messages)
+}
+
+func TestDubiasTemplateTextShapes(t *testing.T) {
+	for name, body := range map[string]string{
+		"string":  `{"input":"canary"}`,
+		"auto":    `{"tools":[{"type":"image_generation"}],"tool_choice":"auto","input":[{"role":"user","content":[{"type":"input_text","text":"canary"}]}]}`,
+		"history": `{"input":[{"type":"compaction","encrypted_content":"canary"},{"type":"message","role":"user","content":[{"type":"text","text":"canary"}]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := &OpenAIGatewayService{}
+			gw.ObserveDubiasResponses(dubiasTestUA, []byte(body), &OpenAIForwardResult{})
+			state := gw.dubiasTemplates.current()
+			require.NotNil(t, state.template, state.reason)
+			require.NotContains(t, fmt.Sprintf("%#v", state.template), "canary")
+			generated := state.generate("gpt-5.4")
+			require.Equal(t, "sampled", generated.info.Source)
+			require.Len(t, generated.prefix, 1)
+			require.Equal(t, "user", generated.prefix[0]["role"])
+			require.NotContains(t, fmt.Sprint(generated.prefix), "canary")
+		})
+	}
+}
+
+func TestDubiasTemplateSkipReasons(t *testing.T) {
+	for _, tc := range []struct{ reason, body string }{
+		{"incremental", `{"previous_response_id":"canary","input":"hello"}`},
+		{"compact", `{"input":[{"type":"compaction_trigger"}]}`},
+		{"image", `{"input":"hello","tool_choice":{"type":"image_generation"}}`},
+		{"image", `{"input":"hello","tool_choice":"required","tools":[{"type":"image_generation"}]}`},
+		{"image", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"canary"}]}]}`},
+		{"unsupported", `{"input":[{"role":"canary","content":"canary"}]}`},
+		{"no_text", `{"input":[{"type":"function_call_output","output":"canary"}]}`},
+		{"no_text", `{"input":[{"role":"user","content":" "}]}`},
+		{"oversize", `{"input":"` + strings.Repeat("a", 2<<20) + `"}`},
+		{"too_many_parts", `{"input":[` + strings.Repeat(`{"role":"user","content":"x"},`, 512) + `{"role":"user","content":"x"}]}`},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			gw := &OpenAIGatewayService{}
+			gw.ObserveDubiasResponses(dubiasTestUA, []byte(tc.body), &OpenAIForwardResult{})
+			gw.ObserveDubiasResponses("browser", []byte(dubiasFullRequest), &OpenAIForwardResult{})
+			state := gw.dubiasTemplates.current()
+			require.Nil(t, state.template)
+			require.Equal(t, DubiasContext{Source: "fallback", Reason: tc.reason}, state.generate("gpt-5.4").info)
+		})
+	}
 }
 
 func TestDubiasTemplateTokenBudget(t *testing.T) {
 	body := fmt.Sprintf(`{"input":[{"role":"user","content":%q},{"role":"assistant","content":%q}]}`,
 		strings.Repeat(" hello", 75000), strings.Repeat(" world", 25000))
-	template := extractDubiasTemplate([]byte(body), 100000)
-	require.NotNil(t, template)
+	template, reason := extractDubiasTemplate([]byte(body), 100000)
+	require.NotNil(t, template, reason)
 	require.Equal(t, dubiasFillLimit, template.status.FillTokens)
 	codec, err := openAIInputTokensCodecForModel("gpt-5.4")
 	require.NoError(t, err)
-	input := template.generate("gpt-5.4")
+	input := (dubiasTemplateState{template: template}).generate("gpt-5.4")
 	require.Equal(t, "sampled", input.info.Source)
 	require.Len(t, input.prefix, 2)
 	total := 0
@@ -165,7 +216,7 @@ func TestDubiasTemplateRoundIsolationAndRetry(t *testing.T) {
 func TestDubiasTemplateScheduledContext(t *testing.T) {
 	for _, source := range []string{"sampled", "fallback", "disabled"} {
 		t.Run(source, func(t *testing.T) {
-			svc, _ := newFingerprintTestService(dubiasTestAccount(), validFingerprintResponse(), validFingerprintResponse(), validFingerprintResponse())
+			svc, upstream := newFingerprintTestService(dubiasTestAccount(), validFingerprintResponse(), validFingerprintResponse(), validFingerprintResponse())
 			gw := &OpenAIGatewayService{}
 			svc.SetOpenAIGatewayService(gw)
 			if source != "fallback" {
@@ -179,6 +230,13 @@ func TestDubiasTemplateScheduledContext(t *testing.T) {
 			}
 			require.NotNil(t, run.CodexContext)
 			require.Equal(t, source, run.CodexContext.Source)
+			if source == "fallback" {
+				require.Equal(t, "waiting", run.CodexContext.Reason)
+				require.Len(t, upstream.requests, fingerprintSamples)
+				for _, req := range upstream.requests {
+					require.Equal(t, CodexCanonicalClientVersion(), req.Header.Get("version"))
+				}
+			}
 			data, err := json.Marshal(run)
 			require.NoError(t, err)
 			require.NotContains(t, string(data), "canary")

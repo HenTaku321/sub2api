@@ -144,7 +144,7 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 		jobs = round.jobs[retry.Sample-1 : retry.Sample]
 	} else {
 		if target.codex {
-			target.codexInput = s.dubiasTemplate().generate(target.model)
+			target.codexInput = s.dubiasTemplateCache().current().generate(target.model)
 			s.sendEvent(c, TestEvent{Type: "fingerprint_context", Data: target.codexInput.info})
 		}
 		round, err = s.newFingerprintRound(c, account, credentials, target)

@@ -31,7 +31,7 @@ function mountView() {
 }
 
 describe('DubiasView', () => {
-  const data = { codex_version: '0.178.0', codex_source: 'synced', timezone: 'UTC', references: { built_at: '2026-12-14', embedded_at: '2026-12-11', source: 'online', model_count: 83 } }
+  const data = { codex_version: '0.178.0', codex_source: 'synced', codex_template: null, codex_template_reason: 'waiting', timezone: 'UTC', references: { built_at: '2026-12-14', embedded_at: '2026-12-11', source: 'online', model_count: 83 } }
   const cursor = { plans: 0, references: 0 }
   let hidden = false
   beforeEach(() => {
@@ -54,16 +54,44 @@ describe('DubiasView', () => {
       captured_at: '2026-12-15T11:00:00Z', messages: 7, input_tokens: 100000, fill_tokens: 16384
     } })
     history.mockResolvedValue({ items: [
-      { started_at: '2026-12-15T10:00:00Z', status: 'failed', samples: [], codex_context: { source: 'fallback' } },
+      { started_at: '2026-12-15T10:00:00Z', status: 'failed', samples: [], codex_context: { source: 'fallback', reason: 'incremental' } },
+      { started_at: '2026-12-15T09:00:00Z', status: 'failed', samples: [], codex_context: { source: 'fallback' } },
       { started_at: '2026-12-14T10:00:00Z', status: 'failed', samples: [], codex_context: { source: 'sampled', fill_tokens: 1290 } }
-    ], total: 2, pages: 1 })
+    ], total: 3, pages: 1 })
     const wrapper = mountView()
     try {
       await flushPromises()
       expect(wrapper.text()).toContain('7 条消息 · 原始输入 100000 tokens · 预计填充 16384 tokens')
       await (wrapper.vm as any).history(row, 1)
-      expect(wrapper.text()).toContain('简化格式回退')
+      expect(wrapper.text()).toContain('简化格式回退 · 最近的 Codex 请求为增量续写')
+      expect(wrapper.text()).toContain('简化格式回退 · 未使用实采模板')
       expect(wrapper.text()).toContain('实采结构 + 测试正文 · 填充 1290 tokens')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the fallback version until a capture updates just the template card', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    changes.mockResolvedValue({ ...cursor, template: 1 })
+    status.mockResolvedValue({ ...data, codex_template_reason: 'unmatched' })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const card = wrapper.get('[aria-labelledby="dubias-codex"]')
+      expect(card.text()).toContain('兜底请求版本')
+      expect(card.text()).toContain('0.178.0')
+      expect(card.text()).toContain('自动同步')
+      expect(card.text()).toContain('未识别到 Codex User-Agent')
+      changes.mockResolvedValue({ ...cursor, template: 2 })
+      status.mockResolvedValue({ ...data, codex_template_reason: '', codex_template: {
+        captured_at: '2026-12-15T11:00:00Z', messages: 2, fill_tokens: 68
+      } })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(card.text()).toContain('已采集')
+      expect(card.text()).toContain('2 条消息')
+      expect(card.text()).not.toContain('兜底请求版本')
+      expect(card.text()).not.toContain('简化格式回退')
+      expect(plans).toHaveBeenCalledOnce()
+      expect(status).toHaveBeenCalledTimes(2)
     } finally { wrapper.unmount() }
   })
 

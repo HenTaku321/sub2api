@@ -3571,8 +3571,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 
 	tests := &service.AccountTestService{}
 	tests.SetOpenAIGatewayService(gatewaySvc)
+	template, _ := service.NewDubiasService(nil, tests).CodexTemplateStatus()
 	return openAIResponsesWSUsageLogResult{
-		dubiasTemplate:       service.NewDubiasService(nil, tests).CodexTemplateStatus(),
+		dubiasTemplate:       template,
 		log:                  usageLogs[0],
 		logs:                 usageLogs,
 		upstreamFirstPayload: upstreamPayloads[0],

@@ -664,6 +664,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 		// 6. Record usage
 		if delegatedResult != nil {
+			// Cross-family pools can dispatch a Codex turn here rather than
+			// through OpenAIGatewayHandler.Responses. Use the inbound shape.
+			if account.IsOpenAI() && isBareOpenAIResponsesPath(c) && service.GetOpsCyberPolicy(c) == nil {
+				h.openAIGatewayService.ObserveDubiasResponses(c.Request.UserAgent(), body, delegatedResult)
+			}
 			submitDelegatedUsage()
 		} else {
 			submitForwardUsage(result)

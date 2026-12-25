@@ -26,18 +26,26 @@
             </div>
             <p v-if="bank.cache_warning" class="text-xs text-amber-700 dark:text-amber-400">{{ t(ns + 'cacheWarning') }}</p>
           </section>
-          <section aria-labelledby="dubias-codex" class="card min-w-0 space-y-2 p-4">
-            <h2 id="dubias-codex" class="font-semibold lg:leading-[30px]">{{ t(ns + 'codexVersion') }}</h2>
-            <div class="flex flex-wrap items-center gap-2">
-              <strong class="font-mono text-base">{{ info.codex_version }}</strong>
-              <span class="rounded-full bg-violet-500/10 px-2 py-0.5 text-xs text-violet-700 dark:text-violet-300">{{ t(ns + info.codex_source) }}</span>
+          <section aria-labelledby="dubias-codex" class="card min-w-0 space-y-2 p-4" aria-live="polite">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="dubias-codex" class="font-semibold lg:leading-[30px]">{{ t(ns + 'templateTitle') }}</h2>
+              <span class="rounded-full px-2 py-0.5 text-xs" :class="info.codex_template ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-gray-500/10 text-gray-600 dark:text-gray-300'">
+                {{ t(ns + (info.codex_template ? 'templateReady' : 'templateWaiting')) }}
+              </span>
             </div>
-            <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(ns + 'codexHint') }}</p>
-            <div v-if="info.codex_template" class="space-y-1 border-t border-gray-200 pt-2 text-xs dark:border-dark-700">
-              <p>{{ t(ns + 'templateCaptured') }} · {{ time(info.codex_template.captured_at) }}</p>
+            <div v-if="info.codex_template" class="space-y-1 text-xs">
+              <p>{{ t(ns + 'templateCaptured') }} {{ time(info.codex_template.captured_at) }}</p>
               <p>{{ t(ns + 'templateStats', { count: info.codex_template.messages, input: info.codex_template.input_tokens ?? '—', fill: info.codex_template.fill_tokens }) }}</p>
             </div>
-            <p v-else-if="info.codex_template === null" class="text-xs text-gray-500 dark:text-gray-400">{{ t(ns + 'templateMissing') }}</p>
+            <div v-else class="space-y-1 text-xs leading-5">
+              <div v-if="info.codex_version" class="flex flex-wrap items-center gap-2">
+                <span>{{ t(ns + 'fallbackVersion') }}</span>
+                <strong class="font-mono text-sm">{{ info.codex_version }}</strong>
+                <span class="rounded-full bg-violet-500/10 px-2 py-0.5 text-violet-700 dark:text-violet-300">{{ t(ns + info.codex_source) }}</span>
+              </div>
+              <p>{{ fingerprintContextLabel({ source: 'fallback', reason: info.codex_template_reason }, t) }}</p>
+            </div>
+            <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(ns + 'templateHint') }}</p>
           </section>
         </div>
         <div v-else class="card p-4 text-sm">{{ statusError || t('common.loading') }}</div>
@@ -190,7 +198,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DubiasPlanDialog from '@/components/admin/account/DubiasPlanDialog.vue'
 import DubiasReport from '@/components/admin/account/DubiasReport.vue'
-import { dubiasOptions, supportsDubias } from '@/utils/dubias'
+import { dubiasOptions, fingerprintContextLabel, supportsDubias } from '@/utils/dubias'
 
 const { t } = useI18n()
 const selected = ref<AccountListItem | null>(null)
@@ -429,13 +437,13 @@ function syncVisibility() {
     if (signal.aborted) return
     const now = Date.now()
     // Notifications are process-local. Reconcile writes by other instances,
-    // expired leases and Codex version changes at a much lower frequency.
+    // expired leases, template expiry and Codex version changes less frequently.
     const sync = !cursor || !next || now - lastSync >= 60000
     if (sync) lastSync = now
     const plansChanged = sync || next?.plans !== cursor?.plans
     if (plansChanged || planError.value) pending.plans = view.value === 'plans'
     if (plansChanged || historyError.value) pending.history = !!opened.value
-    if (sync || next?.references !== cursor?.references || statusError.value) pending.status = true
+    if (sync || next?.references !== cursor?.references || next?.template !== cursor?.template || statusError.value) pending.status = true
     cursor = next
     // Bound request frequency even if writes arrive in rapid bursts.
     timer = setTimeout(poll, next ? 500 : retry)

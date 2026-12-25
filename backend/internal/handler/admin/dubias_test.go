@@ -99,25 +99,43 @@ func TestDubiasChanges(t *testing.T) {
 	}
 }
 
-// Exercise the actual handler, runner and PostgreSQL storage with an isolated
-// schema. Only the account lookup and the outbound HTTP transport are fixtures.
 func TestDubiasTemplateStatusOnlyExposesSummary(t *testing.T) {
 	gw := &service.OpenAIGatewayService{}
 	tests := &service.AccountTestService{}
 	tests.SetOpenAIGatewayService(gw)
 	router := gin.New()
-	NewScheduledTestHandler(&service.ScheduledTestService{Dubias: service.NewDubiasService(nil, tests)}).RegisterDubias(router.Group("/dubias"))
+	svc := service.NewDubiasService(nil, tests)
+	NewScheduledTestHandler(&service.ScheduledTestService{Dubias: svc}).RegisterDubias(router.Group("/dubias"))
 	status := func() gjson.Result {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/dubias/status", nil))
 		require.Equal(t, http.StatusOK, w.Code)
 		require.NotContains(t, w.Body.String(), "canary")
-		return gjson.Get(w.Body.String(), "data.codex_template")
+		return gjson.Get(w.Body.String(), "data")
 	}
-	require.Equal(t, "null", status().Raw)
+	initial := status()
+	require.Equal(t, service.CodexCanonicalClientVersion(), initial.Get("codex_version").String())
+	require.Equal(t, "embedded", initial.Get("codex_source").String())
+	require.Equal(t, "null", initial.Get("codex_template").Raw)
+	require.Equal(t, "waiting", initial.Get("codex_template_reason").String())
+	gw.ObserveDubiasResponses("canary-client", []byte(`{"input":"canary"}`), &service.OpenAIForwardResult{})
+	require.Equal(t, "unmatched", status().Get("codex_template_reason").String())
+	gw.ObserveDubiasResponses("codex_cli_rs/0.179.0", []byte(`{"previous_response_id":"canary"}`), &service.OpenAIForwardResult{})
+	require.Equal(t, "incremental", status().Get("codex_template_reason").String())
+	revision, changed := svc.CodexTemplateChanges()
 	gw.ObserveDubiasResponses("codex_cli_rs/0.179.0", []byte(`{"input":[{"role":"user","content":"canary-text"}]}`),
 		&service.OpenAIForwardResult{Usage: service.OpenAIUsage{InputTokens: 200}})
-	summary := status()
+	select {
+	case <-changed:
+	default:
+		t.Fatal("capture did not notify status listeners")
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/dubias/changes", nil))
+	require.Equal(t, revision+1, gjson.GetBytes(w.Body.Bytes(), "data.template").Uint())
+	ready := status()
+	require.Empty(t, ready.Get("codex_template_reason").String())
+	summary := ready.Get("codex_template")
 	require.Len(t, summary.Map(), 4)
 	require.NotEmpty(t, summary.Get("captured_at").String())
 	require.EqualValues(t, 1, summary.Get("messages").Int())
@@ -125,6 +143,8 @@ func TestDubiasTemplateStatusOnlyExposesSummary(t *testing.T) {
 	require.Positive(t, summary.Get("fill_tokens").Int())
 }
 
+// Exercise the actual handler, runner and PostgreSQL storage with an isolated
+// schema. Only the account lookup and the outbound HTTP transport are fixtures.
 func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	dsn := os.Getenv("DUBIAS_TEST_POSTGRES")
 	if dsn == "" {
@@ -174,6 +194,7 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	}
 	status := request("GET", "/status", "", 200)
 	require.NotEmpty(t, status.Get("codex_version").String())
+	require.Equal(t, "unavailable", status.Get("codex_template_reason").String())
 	require.Positive(t, status.Get("references.model_count").Int())
 	const batch = `{"account_ids":[1,2],"model_id":"gpt-5.4"}`
 	request("POST", "/plans", batch, 200)

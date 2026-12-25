@@ -124,6 +124,9 @@ func (s *DubiasService) Queue(ctx context.Context, id int64) error {
 }
 func (s *DubiasService) Version(ctx context.Context) (string, string) {
 	version := CodexCanonicalClientVersion()
+	if s.tests == nil {
+		return version, "embedded"
+	}
 	if svc := s.tests.settingService; svc != nil && svc.settingRepo != nil {
 		vals, err := svc.settingRepo.GetMultiple(ctx, []string{SettingKeyOpenAICodexClientVersion, SettingKeyOpenAICodexClientVersionSynced})
 		if err == nil {

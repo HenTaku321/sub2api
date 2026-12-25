@@ -36,10 +36,12 @@ export interface FingerprintResult {
 export interface DubiasCursor {
   plans: number
   references: number
+  template?: number
 }
 export interface DubiasContext {
   source: 'sampled' | 'fallback'
   fill_tokens?: number
+  reason?: string
 }
 export interface DubiasStatus {
   codex_template?: {
@@ -48,6 +50,7 @@ export interface DubiasStatus {
     input_tokens?: number
     fill_tokens: number
   } | null
+  codex_template_reason?: string
   timezone: string
   codex_version: string
   codex_source: string

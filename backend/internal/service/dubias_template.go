@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/dubias"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 )
@@ -43,79 +44,155 @@ type dubiasTemplate struct {
 
 type dubiasTemplateCache struct {
 	sampling sync.Mutex
-	latest   atomic.Pointer[dubiasTemplate]
+	latest   atomic.Pointer[dubiasTemplateState]
+	changes  dubias.ChangeSignal
+}
+
+// Publish either a template or a fixed reason code, never request data.
+type dubiasTemplateState struct {
+	template *dubiasTemplate
+	reason   string
 }
 
 // ObserveDubiasResponses runs only after a successful bare Responses request.
 // Never queue a body for background processing or wait on another sampler.
 func (s *OpenAIGatewayService) ObserveDubiasResponses(ua string, body []byte, result *OpenAIForwardResult) {
-	if result == nil || result.ClientDisconnect || result.ImageCount > 0 || result.ImageEndpoint || !result.SucceededForScheduling() || len(body) == 0 || len(body) > 2<<20 {
+	if result == nil || result.ClientDisconnect || !result.SucceededForScheduling() {
 		return
 	}
 	cache := &s.dubiasTemplates
-	if cache.current() != nil {
+	prev := cache.current()
+	if prev.template != nil {
 		return
 	}
-	if !openai.IsCodexOfficialClientRequestStrict(ua) || !cache.sampling.TryLock() {
+	// Unrelated clients must not occupy the sampler or overwrite the last
+	// actual Codex rejection. Only report the first unmatched request.
+	if !openai.IsCodexOfficialClientRequestStrict(ua) {
+		if prev.reason == "waiting" && cache.latest.CompareAndSwap(nil, &dubiasTemplateState{reason: "unmatched"}) {
+			cache.changes.Notify()
+		}
+		return
+	}
+	if !cache.sampling.TryLock() {
 		return
 	}
 	defer cache.sampling.Unlock()
-	if cache.current() != nil {
+	prev = cache.current()
+	if prev.template != nil {
 		return
 	}
-	if t := extractDubiasTemplate(body, result.Usage.InputTokens); t != nil {
-		cache.latest.Store(t)
+	var next dubiasTemplateState
+	switch {
+	case result.ImageCount > 0 || result.ImageEndpoint:
+		next.reason = "image"
+	case len(body) > 2<<20:
+		next.reason = "oversize"
+	default:
+		next.template, next.reason = extractDubiasTemplate(body, result.Usage.InputTokens)
+	}
+	if next.template != nil || next.reason != prev.reason {
+		cache.latest.Store(&next)
+		cache.changes.Notify()
 	}
 }
 
-func (s *AccountTestService) dubiasTemplate() *dubiasTemplate {
+func (s *AccountTestService) dubiasTemplateCache() *dubiasTemplateCache {
 	if s == nil || s.openaiGatewayService == nil {
 		return nil
 	}
-	return s.openaiGatewayService.dubiasTemplates.current()
+	return &s.openaiGatewayService.dubiasTemplates
 }
 
-func (cache *dubiasTemplateCache) current() *dubiasTemplate {
-	t := cache.latest.Load()
-	if t == nil || time.Since(t.status.CapturedAt) >= dubiasTemplateTTL {
-		return nil
+func (cache *dubiasTemplateCache) current() dubiasTemplateState {
+	if cache == nil {
+		return dubiasTemplateState{reason: "unavailable"}
 	}
-	return t
-}
-
-func (s *DubiasService) CodexTemplateStatus() *DubiasTemplateStatus {
-	if t := s.tests.dubiasTemplate(); t != nil {
-		status := t.status
-		return &status
+	state := cache.latest.Load()
+	if state == nil {
+		return dubiasTemplateState{reason: "waiting"}
 	}
-	return nil
+	if state.template != nil && time.Since(state.template.status.CapturedAt) >= dubiasTemplateTTL {
+		return dubiasTemplateState{reason: "expired"}
+	}
+	return *state
 }
 
-func extractDubiasTemplate(body []byte, inputTokens int) *dubiasTemplate {
+func (s *DubiasService) CodexTemplateChanges() (uint64, <-chan struct{}) {
+	if cache := s.tests.dubiasTemplateCache(); cache != nil {
+		return cache.changes.Watch()
+	}
+	return 0, nil
+}
+
+func (s *DubiasService) CodexTemplateStatus() (*DubiasTemplateStatus, string) {
+	state := s.tests.dubiasTemplateCache().current()
+	if state.template == nil {
+		return nil, state.reason
+	}
+	status := state.template.status
+	return &status, ""
+}
+
+func dubiasTextWeight(text string) int {
+	// Estimate relative lengths on the gateway path; never tokenize live data.
+	n := utf8.RuneCountInString(text)
+	return max(1, (n+3)/4+(len(text)-n)*3/8)
+}
+
+func extractDubiasTemplate(body []byte, inputTokens int) (*dubiasTemplate, string) {
 	root := parseRawJSONView(body)
 	if kind := root.Get("type").String(); kind != "" && kind != "response.create" {
-		return nil
+		return nil, "unsupported"
 	}
-	if root.Get("previous_response_id").String() != "" || root.Get("conversation").String() != "" ||
-		HasCompactionTriggerInInput(body) || IsExplicitImageGenerationIntentValidated("/v1/responses", root.Get("model").String(), body) {
-		return nil
+	if root.Get("previous_response_id").String() != "" || root.Get("conversation").String() != "" {
+		return nil, "incremental"
+	}
+	// Routing considers an advertised image tool a capability requirement.
+	// Sampling a completed text turn must not confuse that with using it.
+	choice := root.Get("tool_choice")
+	if isOpenAIImageGenerationModel(root.Get("model").String()) || openAIJSONToolChoiceSelectsExplicitImageGeneration(choice) ||
+		(choice.String() == "required" && openAIJSONToolsContainNativeImageGeneration(root.Get("tools"))) {
+		return nil, "image"
 	}
 	input := root.Get("input")
-	if !input.IsArray() {
-		return nil
-	}
 	t := &dubiasTemplate{}
-	valid, hasUser := true, false
+	if input.Type == gjson.String && strings.TrimSpace(input.Str) != "" {
+		// Responses shorthand is a single implicit user message.
+		t.total, t.parts = dubiasTextWeight(input.Str), 1
+		t.messages = []dubiasMessageShape{{role: 0, implicit: true, plain: true, weights: []int{t.total}}}
+	} else if input.IsArray() {
+		if reason := t.readMessages(input); reason != "" {
+			return nil, reason
+		}
+	} else {
+		return nil, "no_text"
+	}
+	// Usage includes instructions and tool definitions, so it is only an
+	// upper bound on the amount of text that needs replacing.
+	budget := min(t.total, dubiasFillLimit)
+	if inputTokens > 0 {
+		budget = min(budget, max(t.parts, inputTokens))
+	}
+	t.status = DubiasTemplateStatus{CapturedAt: time.Now(), Messages: len(t.messages), InputTokens: inputTokens, FillTokens: budget}
+	return t, ""
+}
+
+func (t *dubiasTemplate) readMessages(input gjson.Result) string {
+	reason, hasUser := "", false
 	input.ForEach(func(_, item gjson.Result) bool {
 		kind := item.Get("type").String()
 		if kind != "message" && kind != "" {
-			// Ignore tool pairs and reasoning entirely. Never reconstruct a
-			// conversation from references, compacted items or image calls.
+			// Drop tools, reasoning and opaque compaction history. A compaction
+			// request itself is not a text turn, nor is a referenced input.
 			switch kind {
-			case "item_reference", "compaction", "image_generation_call":
-				valid = false
+			case "item_reference":
+				reason = "incremental"
+			case "compaction_trigger":
+				reason = "compact"
+			case "image_generation_call":
+				reason = "image"
 			}
-			return valid
+			return reason == ""
 		}
 		role := item.Get("role").String()
 		m := dubiasMessageShape{role: -1, implicit: kind == ""}
@@ -126,18 +203,20 @@ func extractDubiasTemplate(body []byte, inputTokens int) *dubiasTemplate {
 			}
 		}
 		if m.role < 0 {
-			valid = false
+			reason = "unsupported"
 			return false
 		}
 		add := func(text gjson.Result) bool {
-			if text.Type != gjson.String || t.parts >= dubiasMaxParts {
-				valid = false
+			if text.Type != gjson.String {
+				reason = "unsupported"
 				return false
 			}
-			// Estimate only relative text lengths on the gateway path. Never
-			// tokenize live user data. Account for multibyte text separately.
-			n := utf8.RuneCountInString(text.Str)
-			weight := max(1, (n+3)/4+(len(text.Str)-n)*3/8)
+			if t.parts >= dubiasMaxParts {
+				reason = "too_many_parts"
+				return false
+			}
+			weight := dubiasTextWeight(text.Str)
+			hasUser = hasUser || (role == "user" && strings.TrimSpace(text.Str) != "")
 			m.weights = append(m.weights, weight)
 			t.total += weight
 			t.parts++
@@ -150,39 +229,37 @@ func extractDubiasTemplate(body []byte, inputTokens int) *dubiasTemplate {
 		} else if content.IsArray() {
 			content.ForEach(func(_, part gjson.Result) bool {
 				switch part.Get("type").String() {
-				case "input_text", "output_text":
+				case "input_text", "output_text", "text":
 					return add(part.Get("text"))
+				case "input_image":
+					reason = "image"
 				default:
-					valid = false
-					return false
+					reason = "unsupported"
 				}
+				return false
 			})
 		}
-		if len(m.weights) == 0 || !valid {
-			valid = false
+		if reason != "" {
+			return false
+		}
+		if len(m.weights) == 0 {
+			reason = "no_text"
 			return false
 		}
 		t.messages = append(t.messages, m)
-		hasUser = hasUser || role == "user"
 		return true
 	})
-	if !valid || !hasUser {
-		return nil
+	if reason == "" && !hasUser {
+		return "no_text"
 	}
-	// Usage includes instructions and tool definitions, so it is only an
-	// upper bound on the amount of text that needs replacing.
-	budget := min(t.total, dubiasFillLimit)
-	if inputTokens > 0 {
-		budget = min(budget, max(t.parts, inputTokens))
-	}
-	t.status = DubiasTemplateStatus{CapturedAt: time.Now(), Messages: len(t.messages), InputTokens: inputTokens, FillTokens: budget}
-	return t
+	return reason
 }
 
 // Only this summary goes to SSE, scheduled history and the clipboard.
 type DubiasContext struct {
 	Source     string `json:"source"`
 	FillTokens int    `json:"fill_tokens,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // Immutable per round, including warmup and individual retries.
@@ -191,11 +268,12 @@ type dubiasCodexInput struct {
 	prefix []map[string]any
 }
 
-func (t *dubiasTemplate) generate(model string) *dubiasCodexInput {
-	fallback := &dubiasCodexInput{info: DubiasContext{Source: "fallback"}}
+func (state dubiasTemplateState) generate(model string) *dubiasCodexInput {
+	t := state.template
 	if t == nil {
-		return fallback
+		return &dubiasCodexInput{info: DubiasContext{Source: "fallback", Reason: state.reason}}
 	}
+	fallback := &dubiasCodexInput{info: DubiasContext{Source: "fallback", Reason: "generation_failed"}}
 	codec, err := openAIInputTokensCodecForModel(model)
 	if err != nil {
 		return fallback

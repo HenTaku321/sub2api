@@ -7,9 +7,9 @@ export function fingerprintContextLabel(
   t: (key: string, params: Record<string, string | number>) => string
 ) {
   const ns = 'admin.accounts.openai.fingerprint.'
-  return context.source === 'sampled'
-    ? t(ns + 'sampledContext', { count: context.fill_tokens ?? 0 })
-    : t(ns + 'fallbackContext', {})
+  if (context.source === 'sampled') return t(ns + 'sampledContext', { count: context.fill_tokens ?? 0 })
+  if (!context.reason) return t(ns + 'fallbackContext', {}) // Older reports have no reason.
+  return t(ns + 'fallbackReason', { reason: t('admin.accounts.dubias.templateReasons.' + context.reason, {}) })
 }
 
 export function fingerprintRankingTitle(
