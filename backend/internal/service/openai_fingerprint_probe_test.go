@@ -281,8 +281,12 @@ func TestSupportsDubiasPlatformAccountTypes(t *testing.T) {
 	}{
 		{PlatformOpenAI, AccountTypeOAuth, true},
 		{PlatformOpenAI, AccountTypeSetupToken, true},
+		{PlatformOpenAI, AccountTypeAPIKey, true},
+		{PlatformAnthropic, AccountTypeOAuth, true},
 		{PlatformAnthropic, AccountTypeAPIKey, true},
 		{PlatformAnthropic, AccountTypeServiceAccount, false},
+		{PlatformGemini, AccountTypeOAuth, true},
+		{PlatformGemini, AccountTypeAPIKey, true},
 		{PlatformGemini, AccountTypeServiceAccount, true},
 		{PlatformGemini, AccountTypeSetupToken, false},
 		{PlatformGrok, AccountTypeAPIKey, false},
