@@ -646,7 +646,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, prior, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai messages buffered", requestID)
+	finalResponse, usage, acc, prior, _, _, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai messages buffered", requestID)
 	if err != nil {
 		var readErr *openAICompatBufferedReadError
 		if errors.As(err, &readErr) && readErr != nil {
@@ -872,13 +872,13 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	account *Account,
 	logPrefix string,
 	requestID string,
-) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, error) {
+) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
 	var usage OpenAIUsage
 	if resp == nil || resp.Body == nil {
-		return nil, usage, acc, openAICompatPriorModelAudit{}, errors.New("upstream response body is nil")
+		return nil, usage, acc, openAICompatPriorModelAudit{}, "", nil, errors.New("upstream response body is nil")
 	}
 	prior := newOpenAICompatPriorModelAudit(account)
 	recordPrior := func(event *apicompat.ResponsesStreamEvent) {
@@ -981,11 +981,11 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 								usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
 							}
 							outputSlots.fillTerminalOutput(event.Type, response)
-							return response, usage, acc, prior, nil
+							return response, usage, acc, prior, event.Type, []byte(payload), nil
 						}
 					}
 				}
-				return nil, usage, acc, prior, nil
+				return nil, usage, acc, prior, "", nil, nil
 			}
 			resetTimeout()
 			if ev.err != nil {
@@ -995,11 +995,11 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						zap.String("request_id", requestID),
 					)
 				}
-				return nil, usage, acc, prior, &openAICompatBufferedReadError{cause: ev.err}
+				return nil, usage, acc, prior, "", nil, &openAICompatBufferedReadError{cause: ev.err}
 			}
 
 			if isOpenAICompatDoneSentinelLine(ev.line) {
-				return nil, usage, acc, prior, nil
+				return nil, usage, acc, prior, "", nil, nil
 			}
 			frame, ok := parser.AddLine(ev.line)
 			if !ok {
@@ -1033,7 +1033,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
 				}
 				outputSlots.fillTerminalOutput(event.Type, response)
-				return response, usage, acc, prior, nil
+				return response, usage, acc, prior, event.Type, []byte(payload), nil
 			}
 
 		case <-timeoutCh:
@@ -1042,7 +1042,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				zap.String("request_id", requestID),
 				zap.Duration("interval", streamInterval),
 			)
-			return nil, usage, acc, prior, fmt.Errorf("stream data interval timeout")
+			return nil, usage, acc, prior, "", nil, fmt.Errorf("stream data interval timeout")
 		}
 	}
 }
@@ -1052,6 +1052,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 // When StreamKeepaliveInterval is configured, it uses a goroutine + channel
 // pattern to send Anthropic ping events during periods of upstream silence,
 // preventing proxy/client timeout disconnections.
+
 func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	resp *http.Response,
 	c *gin.Context,

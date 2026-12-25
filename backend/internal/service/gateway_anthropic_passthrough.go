@@ -906,3 +906,40 @@ func writeAnthropicPassthroughResponseHeaders(dst http.Header, src http.Header, 
 		dst.Set("x-request-id", v)
 	}
 }
+
+func anthropicPassthroughStreamErrorStatus(payload []byte) int {
+	if len(payload) > 0 {
+		for _, path := range anthropicStreamErrorStatusPaths {
+			if status := int(gjson.GetBytes(payload, path).Int()); status >= 400 && status <= 599 {
+				return status
+			}
+		}
+		errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
+		errCode := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.code").String()))
+		switch errType {
+		case "overloaded_error":
+			return 529
+		case "rate_limit_error":
+			return http.StatusTooManyRequests
+		case "authentication_error":
+			return http.StatusUnauthorized
+		case "permission_error":
+			return http.StatusForbidden
+		case "billing_error":
+			return http.StatusPaymentRequired
+		case "not_found_error":
+			return http.StatusNotFound
+		case "request_too_large":
+			return http.StatusRequestEntityTooLarge
+		case "invalid_request_error":
+			return http.StatusBadRequest
+		}
+		switch errCode {
+		case "gateway_concurrency_limit", "rate_limit_exceeded":
+			return http.StatusTooManyRequests
+		case "overloaded", "overloaded_error":
+			return 529
+		}
+	}
+	return http.StatusBadGateway
+}

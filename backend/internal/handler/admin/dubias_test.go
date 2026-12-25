@@ -210,7 +210,7 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	request("PUT", path, `{"enabled":false}`, 200)
 	request("POST", path+"/run", "", 200)
 	request("POST", path+"/run", "", 409)
-	runner := service.ProvideScheduledTestRunnerService(idleScheduledPlans{}, scheduled, tests, nil, cfg)
+	runner := service.ProvideScheduledTestRunnerService(idleScheduledPlans{}, scheduled, tests, nil, nil, db, cfg)
 	defer runner.Stop()
 	var count int
 	require.Eventually(t, func() bool {

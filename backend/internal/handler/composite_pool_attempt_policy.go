@@ -437,6 +437,13 @@ type delegatedOpenAIUsage struct {
 // recordDelegatedCyberPolicyIfMarked 在池委派 OpenAI 网关链的 attempt 返回后做 cyber
 // 事后记录（会话封禁、风控事件、forward 出错时的用量行），与 OpenAI handler 各入口
 // forward 之后的 recordCyberPolicyIfMarked 同口径。无 cyber 标记时为空操作。
+func (h *GatewayHandler) rejectCompositePoolCyberSessionBlocked(c *gin.Context, apiKey *service.APIKey, body []byte, model string, format cyberSessionBlockFormat) bool {
+	if h == nil || h.openAIHandler == nil {
+		return false
+	}
+	return h.openAIHandler.rejectIfCyberSessionBlocked(c, apiKey, body, model, format)
+}
+
 func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, body []byte, channelFields service.ChannelUsageFields) {
 	if h == nil || h.openAIHandler == nil {
 		return
