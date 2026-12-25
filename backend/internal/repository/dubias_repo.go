@@ -122,15 +122,16 @@ func (r *dubiasRepo) History(ctx context.Context, id int64, page, size int) ([]s
 }
 func (r *dubiasRepo) Claim(ctx context.Context) (*service.DubiasPlan, error) {
 	lease := uuid.NewString()
+	var accountName string
 	// The lease covers the 25 minute deadline and the final transaction. Only the
 	// holder of this exact lease can commit after a crash or restart.
 	p, err := readDubiasPlan(r.db.QueryRowContext(ctx, `WITH due AS (
- SELECT p.id FROM dubias_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL
+ SELECT p.id,a.name AS account_name FROM dubias_plans p JOIN accounts a ON a.id=p.account_id AND a.deleted_at IS NULL
  WHERE (p.queued_at IS NOT NULL OR (p.enabled AND p.next_run_at<=now()))
  AND (p.lease_until IS NULL OR p.lease_until<=now())
  ORDER BY p.queued_at NULLS LAST,p.next_run_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
  UPDATE dubias_plans p SET lease_id=$1,lease_until=now()+interval '26 minutes',queued_at=NULL
- FROM due WHERE p.id=due.id RETURNING `+dubiasPlanCols, lease))
+ FROM due WHERE p.id=due.id RETURNING `+dubiasPlanCols+`,due.account_name`, lease), &accountName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -138,6 +139,7 @@ func (r *dubiasRepo) Claim(ctx context.Context) (*service.DubiasPlan, error) {
 		return nil, err
 	}
 	p.Lease = lease
+	p.AccountName = accountName
 	return &p, nil
 }
 func (r *dubiasRepo) Finish(ctx context.Context, p *service.DubiasPlan, run service.DubiasRun, next time.Time) error {

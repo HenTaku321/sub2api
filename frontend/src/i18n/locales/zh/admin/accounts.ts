@@ -1,6 +1,39 @@
 export default {
     accounts: {
       dubias: {
+        notifications: {
+          title: '通知设置',
+          enable: '启用 Telegram 通知',
+          scope: '适用于所有 Dubias 计划，包括「立即执行」。只发送账号名称和 ID、请求模型及检测摘要，不发送提示词、原始回复或凭证。',
+          keepToken: '已配置，留空保留原 Token',
+          tokenHint: '填写 BotFather 提供的 Token',
+          clearToken: '保存时清除已存的 Token 并关闭通知',
+          chatHint: '填写私聊或群组的数字 ID，或公开频道的用户名（如 {example}）。请先向机器人发送 /start，或授予它发消息的权限。',
+          results: '检测结果',
+          success: '检测成功（完整评分）',
+          failure: '检测失败',
+          incomplete: '未能完整评分',
+          includeManual: '也通知手动检测结果（不含单条重试）',
+          changes: '计划变化',
+          model_changed: '最相似模型变化',
+          family_changed: '模型家族变化',
+          bank_changed: '参考库版本变化',
+          changeHint: '只比较同一计划前后两次完整评分，首轮不报变化。多个条件同时命中只发一条。指纹匹配变化不代表上游一定换了模型。',
+          test: '发送测试消息',
+          sending: '发送中…',
+          sent: '已发送测试消息，未更改已保存的设置。',
+          saved: '已保存 Dubias 通知设置',
+          errors: {
+            SECRET_ENCRYPTION_KEY_NOT_CONFIGURED: '服务器未配置固定的 TOTP_ENCRYPTION_KEY，暂时只能测试，不能保存新 Token。',
+            TELEGRAM_TOKEN_INVALID: '请检查 Telegram Bot Token 是否正确。',
+            TELEGRAM_CHAT_INVALID: '请检查 Chat ID 和机器人的发消息权限。',
+            TELEGRAM_SEND_FAILED: '发送失败，请检查服务器与 Telegram 的网络连接。',
+            TELEGRAM_RATE_LIMITED: 'Telegram 发送过于频繁，请稍后再试。',
+            DUBIAS_TOKEN_UNREADABLE: '无法解密已保存的 Token，请重新输入。',
+            DUBIAS_NOTIFICATION_SETTINGS_ERROR: '无法读写 Dubias 通知设置，请稍后重试。',
+            DUBIAS_EVENTS_REQUIRED: '请至少选择一种通知事件。'
+          }
+        },
         bank: 'Dubias 指纹参考库',
         templateTitle: 'Codex 请求模板',
         fallbackVersion: '兜底请求版本',

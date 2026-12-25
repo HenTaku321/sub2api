@@ -158,6 +158,7 @@ type AccountTestService struct {
 	pluginManager             *PluginManager
 	openaiGatewayService      *OpenAIGatewayService
 	fingerprintRetries        fingerprintRetryCache
+	dubiasNotifications       *DubiasNotifications
 	agentIdentityTaskMu       sync.Mutex
 	agentIdentityWS           agentIdentityWSConnectionInvalidator
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
@@ -424,10 +425,29 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		if account.IsSyntheticUITest() || !supportsDubiasPlatform(account) {
 			return s.sendErrorAndEnd(c, "Model fingerprinting requires a supported text account")
 		}
-		if account.IsOpenAI() {
-			return s.testOpenAIAccountConnection(c, account, modelID, prompt, AccountTestModeFingerprint, testOpts)
+		// Plan results are notified only after Finish commits. A single-sample
+		// retry continues a previous round and isn't a new notification.
+		var manual *DubiasRun
+		if s.dubiasNotifications != nil && !c.GetBool(accountTestBackgroundKey) && testOpts.FingerprintRetry == nil {
+			manual = &DubiasRun{Started: time.Now(), Status: "failed"}
+			c.Set(dubiasRunKey, manual)
 		}
-		return s.testNativeFingerprintConnection(c, account, modelID, testOpts)
+		if account.IsOpenAI() {
+			err = s.testOpenAIAccountConnection(c, account, modelID, prompt, AccountTestModeFingerprint, testOpts)
+		} else {
+			err = s.testNativeFingerprintConnection(c, account, modelID, testOpts)
+		}
+		if manual != nil {
+			c.Set(dubiasRunKey, nil)
+			if ctx.Err() == nil {
+				if err == nil && manual.Ranking != nil {
+					manual.Status = manual.Ranking.Decision
+				}
+				manual.Duration = time.Since(manual.Started).Milliseconds()
+				s.dubiasNotifications.enqueue(&DubiasPlan{AccountID: accountID, AccountName: account.Name, ModelID: modelID}, *manual)
+			}
+		}
+		return err
 	}
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
@@ -3634,9 +3654,11 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 }
 
 func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
-	if v, ok := c.Get(dubiasRunKey); ok {
+	if v, _ := c.Get(dubiasRunKey); v != nil {
 		v.(*DubiasRun).consume(event)
-		return
+		if c.GetBool(accountTestBackgroundKey) {
+			return
+		}
 	}
 	if event.Type == "test_complete" {
 		if suppress, ok := c.Get(accountTestSuppressCompletionContextKey); ok {

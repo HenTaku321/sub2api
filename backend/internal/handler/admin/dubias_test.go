@@ -180,7 +180,7 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	})
 	cfg := &config.Config{}
 	tests := service.NewAccountTestService(&dubiasAccounts{}, nil, nil, nil, nil, upstream, cfg, nil)
-	scheduled := service.ProvideScheduledTestService(idleScheduledPlans{}, nil, repository.NewDubiasRepository(db), tests)
+	scheduled := service.ProvideScheduledTestService(idleScheduledPlans{}, nil, repository.NewDubiasRepository(db), tests, nil)
 	router := gin.New()
 	NewScheduledTestHandler(scheduled).RegisterDubias(router.Group("/dubias"))
 	request := func(method, path, body string, status int) gjson.Result {
@@ -240,10 +240,77 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 func TestDubiasRequiresUnrestrictedAdmin(t *testing.T) {
 	router := gin.New()
 	NewScheduledTestHandler(nil).RegisterDubias(router.Group("/dubias"))
-	for _, path := range []string{"/dubias/status", "/dubias/changes"} {
-		req := httptest.NewRequest("GET", path, nil)
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/dubias/status"}, {"GET", "/dubias/changes"}, {"GET", "/dubias/notifications"},
+		{"PUT", "/dubias/notifications"}, {"POST", "/dubias/notifications/test"},
+	} {
+		req := httptest.NewRequest(route.method, route.path, nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{})))
 		require.Equal(t, http.StatusForbidden, w.Code)
 	}
+}
+
+type dubiasNotificationRepo struct {
+	service.SettingRepository
+	row *service.Setting
+}
+
+func (r *dubiasNotificationRepo) Get(_ context.Context, key string) (*service.Setting, error) {
+	if r.row == nil || r.row.Key != key {
+		return nil, service.ErrSettingNotFound
+	}
+	return r.row, nil
+}
+
+func (r *dubiasNotificationRepo) Set(_ context.Context, key, value string) error {
+	r.row = &service.Setting{Key: key, Value: value, UpdatedAt: time.Now()}
+	return nil
+}
+
+func TestDubiasNotificationAPIProtectsToken(t *testing.T) {
+	cfg := &config.Config{Totp: config.TotpConfig{EncryptionKey: strings.Repeat("ab", 32), EncryptionKeyConfigured: true}}
+	encryptor, err := repository.NewAESEncryptor(cfg)
+	require.NoError(t, err)
+	repo := &dubiasNotificationRepo{}
+	n := service.NewDubiasNotifications(repo, encryptor, cfg)
+	router := gin.New()
+	NewScheduledTestHandler(service.ProvideScheduledTestService(nil, nil, nil, nil, n)).RegisterDubias(router.Group("/dubias"))
+	request := func(method, body string, status int) gjson.Result {
+		t.Helper()
+		path := "/dubias/notifications"
+		if method == "POST" {
+			path += "/test"
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		require.Equal(t, status, w.Code, w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		require.NotContains(t, w.Body.String(), "canary")
+		require.NotContains(t, w.Body.String(), "encrypted_bot_token")
+		require.NotContains(t, w.Body.String(), `"bot_token":`)
+		return gjson.GetBytes(w.Body.Bytes(), "data")
+	}
+	require.False(t, request("GET", "", 200).Get("enabled").Bool())
+	request("POST", `{"bot_token":"canary/invalid","chat_id":"-12"}`, 400)
+	request("PUT", `{"bot_token":"123:canary","enabled":true,"chat_id":"-12"}`, 400)
+	request("PUT", `{"enabled":true,"chat_id":"-12","events":{"success":true}}`, 400)
+	request("PUT", "null", 400)
+	request("PUT", `{"bot_token":"`+strings.Repeat("a", 5000)+`"}`, 400)
+	require.Nil(t, repo.row)
+	request("PUT", `{"bot_token":"123:canary","enabled":true,"chat_id":"-12","events":{"success":true}}`, 200)
+	require.NotContains(t, repo.row.Value, "canary")
+	stored := gjson.Get(repo.row.Value, "encrypted_bot_token").String()
+	plain, err := encryptor.Decrypt(stored)
+	require.NoError(t, err)
+	require.Equal(t, "123:canary", plain)
+	settings := request("GET", "", 200)
+	require.True(t, settings.Get("bot_token_configured").Bool())
+	require.True(t, settings.Get("events.success").Bool())
+	request("PUT", `{"enabled":true,"bot_token":"","chat_id":"@channel","events":{"model_changed":true}}`, 200)
+	require.Equal(t, stored, gjson.Get(repo.row.Value, "encrypted_bot_token").String())
+	require.True(t, request("GET", "", 200).Get("events.model_changed").Bool())
+	request("PUT", `{"enabled":false,"clear_bot_token":true}`, 200)
+	require.False(t, request("GET", "", 200).Get("bot_token_configured").Bool())
+	require.NotContains(t, repo.row.Value, stored)
 }

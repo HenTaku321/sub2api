@@ -88,6 +88,27 @@ export interface DubiasOptions {
   fingerprint_concurrent: boolean
   enabled: boolean
 }
+export interface DubiasNotificationOptions {
+  enabled: boolean
+  chat_id: string
+  include_manual: boolean
+  events: {
+    success: boolean
+    failure: boolean
+    incomplete: boolean
+    model_changed: boolean
+    family_changed: boolean
+    bank_changed: boolean
+  }
+}
+export interface DubiasNotificationSettings extends DubiasNotificationOptions {
+  bot_token_configured: boolean
+  encryption_key_configured: boolean
+}
+export interface DubiasNotificationUpdate extends DubiasNotificationOptions {
+  bot_token?: string
+  clear_bot_token?: boolean
+}
 export interface DubiasPlan extends DubiasOptions {
   id: number
   account_id: number
@@ -101,7 +122,12 @@ export interface DubiasPlan extends DubiasOptions {
 }
 const base = '/admin/dubias'
 const plans = base + '/plans'
+const notifications = base + '/notifications'
 export const dubiasAPI = {
+  notifications: async () => (await apiClient.get<DubiasNotificationSettings>(notifications)).data,
+  saveNotifications: (settings: DubiasNotificationUpdate) => apiClient.put(notifications, settings),
+  testNotifications: (target: Pick<DubiasNotificationUpdate, 'chat_id' | 'bot_token'>) =>
+    apiClient.post(notifications + '/test', target),
   changes: async (cursor: DubiasCursor | undefined, signal: AbortSignal) => {
     const { data } = await apiClient.get<DubiasCursor>(base + '/changes', {
       params: { ...cursor }, signal, timeout: cursor ? 30000 : 5000

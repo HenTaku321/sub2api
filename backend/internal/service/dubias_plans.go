@@ -84,12 +84,13 @@ type DubiasRepository interface {
 
 // Each worker claims a single plan at a time. The database also fences other instances.
 type DubiasService struct {
-	repo    DubiasRepository
-	tests   *AccountTestService
-	wake    chan struct{}
-	changes dubias.ChangeSignal
-	cancel  context.CancelFunc
-	workers sync.WaitGroup
+	Notifications *DubiasNotifications
+	repo          DubiasRepository
+	tests         *AccountTestService
+	wake          chan struct{}
+	changes       dubias.ChangeSignal
+	cancel        context.CancelFunc
+	workers       sync.WaitGroup
 }
 
 func NewDubiasService(repo DubiasRepository, tests *AccountTestService) *DubiasService {
@@ -200,6 +201,9 @@ func (s *DubiasService) tick() {
 func (s *DubiasService) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	if s.Notifications != nil {
+		s.workers.Go(func() { s.Notifications.run(ctx) })
+	}
 	for i := 0; i < cap(s.wake); i++ {
 		s.workers.Go(func() {
 			for {
@@ -245,7 +249,9 @@ func (s *DubiasService) execute(parent context.Context, p *DubiasPlan) {
 	defer done()
 	if err := s.afterWrite(s.repo.Finish(write, p, run, next)); err != nil {
 		slog.Error("dubias result not saved", "plan", p.ID, "error", err)
+		return
 	}
+	s.Notifications.enqueue(p, run)
 }
 func (r *DubiasRun) consume(e TestEvent) {
 	switch data := e.Data.(type) {
@@ -277,7 +283,7 @@ func (r *DubiasRun) compare(p *DubiasPlan) {
 	p.LastScored = &DubiasBaseline{Model: best.Model, Name: best.DisplayName, FamilyID: v.FamilyID, Family: v.Family, BuiltAt: v.BuiltAt}
 }
 
-const dubiasRunKey = "scheduled_dubias_result"
+const dubiasRunKey = "dubias_result"
 
 func (s *AccountTestService) runDubias(ctx context.Context, p *DubiasPlan) (r DubiasRun) {
 	r = DubiasRun{Started: time.Now(), Status: "failed", Samples: []fingerprintSample{}}

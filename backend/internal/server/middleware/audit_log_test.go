@@ -62,6 +62,12 @@ func (r *auditCaptureRepository) DeleteBefore(context.Context, time.Time, int) (
 	return 0, nil
 }
 
+func TestDubiasNotificationsOmitCredentialBodies(t *testing.T) {
+	for _, route := range []string{"PUT /api/v1/admin/dubias/notifications", "POST /api/v1/admin/dubias/notifications/test"} {
+		require.Contains(t, auditBodyOmittedRoutes, route)
+	}
+}
+
 func TestPromptAuditAdminOperationsUseOmittedBodiesAndAllowlistedDetails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repository := &auditCaptureRepository{}

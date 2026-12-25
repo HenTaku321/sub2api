@@ -53,8 +53,13 @@
       <template #filters>
         <div class="mb-3 flex flex-wrap items-center gap-2">
           <button v-for="tab in ['plans', 'accounts']" :key="tab" class="btn btn-sm" :class="view === tab ? 'btn-primary' : 'btn-secondary'" @click="switchView(tab)">{{ t(ns + tab) }}</button>
-          <button v-if="view === 'plans'" class="btn btn-primary btn-sm ml-auto" @click="switchView('accounts')">+ {{ t(ns + 'create') }}</button>
-          <button v-else class="btn btn-primary btn-sm ml-auto" :disabled="!picked.length" @click="openEditor()">{{ t(ns + 'create') }} ({{ picked.length }})</button>
+          <div class="ml-auto flex flex-wrap gap-2">
+            <button class="btn btn-secondary btn-sm" @click="showNotifications = true">
+              <Icon name="bell" size="sm" />{{ t(ns + 'notifications.title') }}
+            </button>
+            <button v-if="view === 'plans'" class="btn btn-primary btn-sm" @click="switchView('accounts')">+ {{ t(ns + 'create') }}</button>
+            <button v-else class="btn btn-primary btn-sm" :disabled="!picked.length" @click="openEditor()">{{ t(ns + 'create') }} ({{ picked.length }})</button>
+          </div>
         </div>
         <div v-if="view === 'plans'" class="flex items-center justify-between gap-2">
           <SearchInput v-model="plans.params.search" class="min-w-0 sm:max-w-sm" :placeholder="t(ns + 'search')" @search="plans.reload" />
@@ -149,6 +154,7 @@
         />
       </template>
     </TablePageLayout>
+    <DubiasNotificationDialog v-if="showNotifications" @close="showNotifications = false" />
     <DubiasPlanDialog v-if="editing" :accounts="picked" :plan="edited" :timezone="info?.timezone" @saved="saved" @close="editing = false" />
     <ConfirmDialog :show="!!removing" danger :title="t('common.delete')" :message="t(ns + 'remove', { name: removing?.account_name, model: removing?.model_id })" @cancel="removing = undefined" @confirm="removePlan" />
     <BaseDialog :show="!!opened" width="wide" :title="t(ns + 'history') + ' · ' + (opened?.account_name || '') + ' / ' + (opened?.model_id || '')" @close="closeHistory">
@@ -196,6 +202,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import DubiasNotificationDialog from '@/components/admin/account/DubiasNotificationDialog.vue'
 import DubiasPlanDialog from '@/components/admin/account/DubiasPlanDialog.vue'
 import DubiasReport from '@/components/admin/account/DubiasReport.vue'
 import { dubiasOptions, fingerprintContextLabel, supportsDubias } from '@/utils/dubias'
@@ -232,6 +239,7 @@ const app = useAppStore()
 const info = ref<DubiasStatus>()
 const bank = computed(() => info.value?.references)
 const view = ref('plans')
+const showNotifications = ref(false)
 const picked = ref<AccountListItem[]>([])
 const editing = ref(false)
 const edited = ref<DubiasPlan>()

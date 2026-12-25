@@ -70,6 +70,7 @@ func TestDubiasPostgres(t *testing.T) {
 	wg.Wait()
 	require.Len(t, claims, 1)
 	p = <-claims
+	require.Equal(t, "alpha", p.AccountName)
 	require.ErrorIs(t, repo.Delete(ctx, id), service.ErrDubiasConflict)
 	p.LastScored = &service.DubiasBaseline{Model: "first"}
 	require.NoError(t, repo.Finish(ctx, p, service.DubiasRun{Status: "scored"}, next))

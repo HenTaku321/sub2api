@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -29,6 +31,9 @@ func (h *ScheduledTestHandler) RegisterDubias(g *gin.RouterGroup) {
 	g.GET("/status", h.dubiasStatus)
 	g.GET("/changes", h.dubiasChanges)
 	g.POST("/refresh", h.dubiasStatus)
+	g.GET("/notifications", h.dubiasNotifications)
+	g.PUT("/notifications", h.dubiasNotifications)
+	g.POST("/notifications/test", h.dubiasNotifications)
 	plans := g.Group("/plans")
 	plans.GET("", h.dubiasList)
 	plans.POST("", h.dubiasSave)
@@ -45,6 +50,34 @@ func (h *ScheduledTestHandler) RegisterDubias(g *gin.RouterGroup) {
 	plan.DELETE("", h.dubiasAction)
 	plan.POST("/run", h.dubiasAction)
 	plan.GET("/results", h.dubiasList)
+}
+
+func (h *ScheduledTestHandler) dubiasNotifications(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	n := h.scheduledTestSvc.Dubias.Notifications
+	if n == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Dubias notifications unavailable")
+		return
+	}
+	ctx := c.Request.Context()
+	if c.Request.Method == http.MethodGet {
+		settings, err := n.Settings(ctx)
+		if !response.ErrorFrom(c, err) {
+			response.Success(c, settings)
+		}
+		return
+	}
+	var req *service.DubiasNotificationUpdate
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10))
+	if err != nil || json.Unmarshal(body, &req) != nil || req == nil {
+		response.BadRequest(c, "invalid Dubias notification settings")
+		return
+	}
+	if c.Request.Method == http.MethodPost {
+		dubiasReply(c, n.Test(ctx, *req))
+		return
+	}
+	dubiasReply(c, n.Save(ctx, *req))
 }
 
 // The first request returns a cursor before the browser reads its snapshots.

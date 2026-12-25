@@ -9,9 +9,14 @@ import SearchInput from '@/components/common/SearchInput.vue'
 const { list, plans, status, create, refresh, history, changes } = vi.hoisted(() => ({
   list: vi.fn(), plans: vi.fn(), status: vi.fn(), create: vi.fn(), refresh: vi.fn(), history: vi.fn(), changes: vi.fn()
 }))
+const { notifications, saveNotifications, testNotifications } = vi.hoisted(() => ({
+  notifications: vi.fn(), saveNotifications: vi.fn(), testNotifications: vi.fn()
+}))
 vi.mock('@/api/admin', () => ({ adminAPI: { accounts: { list, getAvailableModels: async () => [] } } }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
-vi.mock('@/api/admin/dubias', () => ({ dubiasAPI: { list: plans, status, create, refresh, history, changes } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
+vi.mock('@/api/admin/dubias', () => ({ dubiasAPI: {
+  list: plans, status, create, refresh, history, changes, notifications, saveNotifications, testNotifications
+} }))
 vi.mock('@/composables/usePersistedPageSize', () => ({ getPersistedPageSize: () => 20 }))
 
 function mountView() {
@@ -41,10 +46,93 @@ describe('DubiasView', () => {
     changes.mockReset().mockResolvedValue(cursor)
     plans.mockResolvedValue({ items: [], total: 0, pages: 1 })
     status.mockResolvedValue(data)
+    notifications.mockResolvedValue({
+      enabled: false, chat_id: '-1001', bot_token_configured: true, encryption_key_configured: true, include_manual: true,
+      events: { success: false, failure: true, incomplete: false, model_changed: true, family_changed: true, bank_changed: false }
+    })
   })
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('tests an unsaved Telegram destination and keeps the stored token out of settings updates', async () => {
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(notifications).not.toHaveBeenCalled()
+      await wrapper.findAll('button').find(b => b.text() === '通知设置')!.trigger('click')
+      await flushPromises()
+      const token = wrapper.get<HTMLInputElement>('[name="bot_token"]')
+      expect(token.element.type).toBe('password')
+      expect(token.element.value).toBe('')
+      expect(token.attributes('placeholder')).toContain('留空保留')
+      await wrapper.get('[name="chat_id"]').setValue(' @new_channel ')
+      await wrapper.findAll('button').find(b => b.text() === '发送测试消息')!.trigger('click')
+      await flushPromises()
+      expect(testNotifications).toHaveBeenCalledWith({ chat_id: '@new_channel' })
+      expect(saveNotifications).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('已发送测试消息')
+      await wrapper.get('[name="enabled"]').setValue(true)
+      await wrapper.get('[name="success"]').setValue(true)
+      await wrapper.get('[name="include_manual"]').setValue(false)
+      await wrapper.get('#dubias-notifications').trigger('submit')
+      await flushPromises()
+      expect(saveNotifications).toHaveBeenCalledWith({
+        enabled: true, chat_id: '@new_channel', clear_bot_token: false, include_manual: false,
+        events: { success: true, failure: true, incomplete: false, model_changed: true, family_changed: true, bank_changed: false }
+      })
+      expect(wrapper.find('#dubias-notifications').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('allows testing a new token without a fixed key but does not let the form save it', async () => {
+    notifications.mockResolvedValueOnce({
+      enabled: false, chat_id: '', bot_token_configured: false, encryption_key_configured: false, include_manual: true,
+      events: { success: false, failure: false, incomplete: false, model_changed: true, family_changed: false, bank_changed: false }
+    })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === '通知设置')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('TOTP_ENCRYPTION_KEY')
+      const test = wrapper.findAll('button').find(b => b.text() === '发送测试消息')!
+      expect(test.attributes('disabled')).toBeDefined()
+      await wrapper.get('[name="chat_id"]').setValue('123')
+      await wrapper.get('[name="bot_token"]').setValue('123:demo')
+      expect(wrapper.get('button[form="dubias-notifications"]').attributes('disabled')).toBeDefined()
+      await test.trigger('click')
+      await flushPromises()
+      expect(testNotifications).toHaveBeenCalledWith({ chat_id: '123', bot_token: '123:demo' })
+      expect(saveNotifications).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows a Telegram test error and clears credentials only on an explicit save', async () => {
+    testNotifications.mockRejectedValueOnce({ reason: 'TELEGRAM_CHAT_INVALID', message: 'untranslated' })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === '通知设置')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('[name="enabled"]').setValue(true)
+      await wrapper.get('[name="bot_token"]').setValue('123:demo')
+      const test = wrapper.findAll('button').find(b => b.text() === '发送测试消息')!
+      await test.trigger('click')
+      await flushPromises()
+      expect(testNotifications).toHaveBeenCalledWith({ chat_id: '-1001', bot_token: '123:demo' })
+      expect(wrapper.get('[role="alert"]').text()).toContain('Chat ID')
+      await wrapper.get('[name="clear_bot_token"]').setValue(true)
+      expect(wrapper.get<HTMLInputElement>('[name="bot_token"]').element.value).toBe('')
+      expect(wrapper.get<HTMLInputElement>('[name="enabled"]').element.checked).toBe(false)
+      expect(test.attributes('disabled')).toBeDefined()
+      expect(saveNotifications).not.toHaveBeenCalled()
+      await wrapper.get('#dubias-notifications').trigger('submit')
+      await flushPromises()
+      expect(saveNotifications).toHaveBeenCalledWith(expect.objectContaining({ clear_bot_token: true, enabled: false }))
+      expect(saveNotifications.mock.calls[0][0]).not.toHaveProperty('bot_token')
+    } finally { wrapper.unmount() }
   })
 
   it('distinguishes the current Codex template from the source saved with each run', async () => {
