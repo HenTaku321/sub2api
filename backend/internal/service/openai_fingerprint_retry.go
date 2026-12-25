@@ -24,11 +24,12 @@ func (r FingerprintRetry) Valid() bool {
 // Pin the original reference bank and challenges. Outputs contain only the
 // bounded number sequences used for scoring, not the original response bodies.
 type fingerprintRound struct {
-	detector  *lmfpd.Detector
-	jobs      [fingerprintSamples]fingerprintJob
-	outputs   [fingerprintSamples]lmfpd.Output
-	failed    [fingerprintSamples]bool
-	completed int
+	detector   *lmfpd.Detector
+	codexInput *dubiasCodexInput
+	jobs       [fingerprintSamples]fingerprintJob
+	outputs    [fingerprintSamples]lmfpd.Output
+	failed     [fingerprintSamples]bool
+	completed  int
 }
 
 // Re-resolve the account and its credentials on every POST. Never retain the

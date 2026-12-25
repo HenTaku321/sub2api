@@ -28,6 +28,7 @@ const (
 type openAIFingerprintTarget struct {
 	url, token, model  string
 	chat, codex        bool
+	codexInput         *dubiasCodexInput
 	platform           string
 	warmup, concurrent bool
 	requestedModel     string
@@ -98,7 +99,7 @@ func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, creden
 	}
 
 	// Each request carries the same completed warmup, never a sibling's reply.
-	round := &fingerprintRound{detector: detector}
+	round := &fingerprintRound{detector: detector, codexInput: target.codexInput}
 	for i, challenge := range challenges {
 		round.outputs[i].ExpectedCount = challenge.ExpectedCount
 		messages := make([]openAITestMessage, len(history), len(history)+1)
@@ -136,8 +137,16 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 			return err
 		}
 		defer s.fingerprintRetries.release(retry.RunID)
+		target.codexInput = round.codexInput
+		if target.codexInput != nil {
+			s.sendEvent(c, TestEvent{Type: "fingerprint_context", Data: target.codexInput.info})
+		}
 		jobs = round.jobs[retry.Sample-1 : retry.Sample]
 	} else {
+		if target.codex {
+			target.codexInput = s.dubiasTemplate().generate(target.model)
+			s.sendEvent(c, TestEvent{Type: "fingerprint_context", Data: target.codexInput.info})
+		}
 		round, err = s.newFingerprintRound(c, account, credentials, target)
 		if err != nil {
 			return s.sendFingerprintError(c, err, 0)
@@ -297,6 +306,8 @@ func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.C
 	if target.chat {
 		payload["messages"] = messages
 		payload["stream_options"] = gin.H{"include_usage": true}
+	} else if target.codexInput != nil {
+		payload = createCodexTestPayloadWithPrefix(target.model, target.codexInput.prefix, messages)
 	} else if target.codex {
 		payload = createCodexTestPayload(target.model, messages)
 	} else {

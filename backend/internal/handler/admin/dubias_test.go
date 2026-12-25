@@ -101,6 +101,30 @@ func TestDubiasChanges(t *testing.T) {
 
 // Exercise the actual handler, runner and PostgreSQL storage with an isolated
 // schema. Only the account lookup and the outbound HTTP transport are fixtures.
+func TestDubiasTemplateStatusOnlyExposesSummary(t *testing.T) {
+	gw := &service.OpenAIGatewayService{}
+	tests := &service.AccountTestService{}
+	tests.SetOpenAIGatewayService(gw)
+	router := gin.New()
+	NewScheduledTestHandler(&service.ScheduledTestService{Dubias: service.NewDubiasService(nil, tests)}).RegisterDubias(router.Group("/dubias"))
+	status := func() gjson.Result {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/dubias/status", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.NotContains(t, w.Body.String(), "canary")
+		return gjson.Get(w.Body.String(), "data.codex_template")
+	}
+	require.Equal(t, "null", status().Raw)
+	gw.ObserveDubiasResponses("codex_cli_rs/0.179.0", []byte(`{"input":[{"role":"user","content":"canary-text"}]}`),
+		&service.OpenAIForwardResult{Usage: service.OpenAIUsage{InputTokens: 200}})
+	summary := status()
+	require.Len(t, summary.Map(), 4)
+	require.NotEmpty(t, summary.Get("captured_at").String())
+	require.EqualValues(t, 1, summary.Get("messages").Int())
+	require.EqualValues(t, 200, summary.Get("input_tokens").Int())
+	require.Positive(t, summary.Get("fill_tokens").Int())
+}
+
 func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	dsn := os.Getenv("DUBIAS_TEST_POSTGRES")
 	if dsn == "" {

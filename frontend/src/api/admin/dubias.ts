@@ -37,7 +37,17 @@ export interface DubiasCursor {
   plans: number
   references: number
 }
+export interface DubiasContext {
+  source: 'sampled' | 'fallback'
+  fill_tokens?: number
+}
 export interface DubiasStatus {
+  codex_template?: {
+    captured_at: string
+    messages: number
+    input_tokens?: number
+    fill_tokens: number
+  } | null
   timezone: string
   codex_version: string
   codex_source: string
@@ -54,6 +64,7 @@ export interface DubiasStatus {
   }
 }
 export interface DubiasRun {
+  codex_context?: DubiasContext
   status: string
   started_at: string
   elapsed_ms: number

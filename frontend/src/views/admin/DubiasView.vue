@@ -33,6 +33,11 @@
               <span class="rounded-full bg-violet-500/10 px-2 py-0.5 text-xs text-violet-700 dark:text-violet-300">{{ t(ns + info.codex_source) }}</span>
             </div>
             <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(ns + 'codexHint') }}</p>
+            <div v-if="info.codex_template" class="space-y-1 border-t border-gray-200 pt-2 text-xs dark:border-dark-700">
+              <p>{{ t(ns + 'templateCaptured') }} · {{ time(info.codex_template.captured_at) }}</p>
+              <p>{{ t(ns + 'templateStats', { count: info.codex_template.messages, input: info.codex_template.input_tokens ?? '—', fill: info.codex_template.fill_tokens }) }}</p>
+            </div>
+            <p v-else-if="info.codex_template === null" class="text-xs text-gray-500 dark:text-gray-400">{{ t(ns + 'templateMissing') }}</p>
           </section>
         </div>
         <div v-else class="card p-4 text-sm">{{ statusError || t('common.loading') }}</div>
@@ -151,7 +156,7 @@
         </summary>
         <div class="mt-3 space-y-2">
           <p v-if="run.previous && (run.bank_changed || run.family_changed || run.model_changed)" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'previous') }} {{ run.previous.display_name }} · {{ run.previous.family }} · {{ date(run.previous.built_at) }}</p>
-          <DubiasReport :samples="run.samples" :ranking="run.ranking" :error="run.error" :diagnostic="run.diagnostic" fingerprint />
+          <DubiasReport :codex-context="run.codex_context" :samples="run.samples" :ranking="run.ranking" :error="run.error" :diagnostic="run.diagnostic" fingerprint />
         </div>
       </details>
       <div v-if="opened && historyPages > 1" class="flex items-center justify-center gap-4">

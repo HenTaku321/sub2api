@@ -1,7 +1,17 @@
 import type { Account } from '@/types'
-import type { DubiasOptions, FingerprintResult } from '@/api/admin/dubias'
+import type { DubiasContext, DubiasOptions, FingerprintResult } from '@/api/admin/dubias'
 
 // Keep the on-screen report and clipboard output consistent.
+export function fingerprintContextLabel(
+  context: DubiasContext,
+  t: (key: string, params: Record<string, string | number>) => string
+) {
+  const ns = 'admin.accounts.openai.fingerprint.'
+  return context.source === 'sampled'
+    ? t(ns + 'sampledContext', { count: context.fill_tokens ?? 0 })
+    : t(ns + 'fallbackContext', {})
+}
+
 export function fingerprintRankingTitle(
   ranking: FingerprintResult,
   t: (key: string, params: Record<string, string | number>) => string

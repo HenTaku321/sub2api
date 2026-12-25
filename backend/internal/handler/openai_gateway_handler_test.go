@@ -2218,6 +2218,7 @@ type openAIResponsesWSUsageLogCase struct {
 }
 
 type openAIResponsesWSUsageLogResult struct {
+	dubiasTemplate       *service.DubiasTemplateStatus
 	log                  *service.UsageLog
 	logs                 []*service.UsageLog
 	upstreamFirstPayload []byte
@@ -3568,7 +3569,10 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		t.Fatal("等待上游 WebSocket 结束超时")
 	}
 
+	tests := &service.AccountTestService{}
+	tests.SetOpenAIGatewayService(gatewaySvc)
 	return openAIResponsesWSUsageLogResult{
+		dubiasTemplate:       service.NewDubiasService(nil, tests).CodexTemplateStatus(),
 		log:                  usageLogs[0],
 		logs:                 usageLogs,
 		upstreamFirstPayload: upstreamPayloads[0],

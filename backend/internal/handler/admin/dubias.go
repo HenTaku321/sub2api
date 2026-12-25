@@ -75,7 +75,10 @@ func (h *ScheduledTestHandler) dubiasStatus(c *gin.Context) {
 		return
 	}
 	version, source := h.scheduledTestSvc.Dubias.Version(c.Request.Context())
-	response.Success(c, gin.H{"references": dubias.Status(), "timezone": timezone.Name(), "codex_version": version, "codex_source": source})
+	response.Success(c, gin.H{
+		"references": dubias.Status(), "timezone": timezone.Name(), "codex_version": version, "codex_source": source,
+		"codex_template": h.scheduledTestSvc.Dubias.CodexTemplateStatus(),
+	})
 }
 func (h *ScheduledTestHandler) dubiasList(c *gin.Context) {
 	s := h.scheduledTestSvc.Dubias

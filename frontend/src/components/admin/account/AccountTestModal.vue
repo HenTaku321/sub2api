@@ -111,6 +111,7 @@
           </label>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
             {{ t(fingerprintRunId ? 'admin.accounts.openai.fingerprint.retryCost' : 'admin.accounts.openai.fingerprint.cost', { count: fingerprintWarmup ? 4 : 3 }) }}
+            <span v-if="supportsCodex && useCodex" class="block text-amber-700 dark:text-amber-300">{{ t('admin.accounts.dubias.contextCost') }}</span>
             {{ t('admin.accounts.openai.fingerprint.hint') }}
           </p>
         </div>
@@ -244,6 +245,7 @@
           </div>
           <DubiasReport
             v-if="isFingerprint || status === 'error'"
+            :codex-context="codexContext"
             :samples="samples" :ranking="ranking" :diagnostic="diagnostic" :error="errorMessage" :fingerprint="isFingerprint"
             :can-retry="!!fingerprintRunId" :retrying-sample="retryingSample"
             @retry="startTest"
@@ -414,8 +416,8 @@ import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import DubiasReport from './DubiasReport.vue'
-import type { FingerprintSample, FingerprintResult, TestDiagnostic } from '@/api/admin/dubias'
-import { fingerprintRankingTitle, supportsDubias } from '@/utils/dubias'
+import type { DubiasContext, FingerprintSample, FingerprintResult, TestDiagnostic } from '@/api/admin/dubias'
+import { fingerprintContextLabel, fingerprintRankingTitle, supportsDubias } from '@/utils/dubias'
 import type { Account, ClaudeModel } from '@/types'
 
 const { t } = useI18n()
@@ -457,6 +459,7 @@ const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
 const testMode = ref<'default' | 'compact' | 'fingerprint'>('default')
 const samples = ref<FingerprintSample[]>([])
+const codexContext = ref<DubiasContext>()
 const ranking = ref<FingerprintResult>()
 const diagnostic = ref<TestDiagnostic>()
 const useCodex = ref(true)
@@ -892,6 +895,7 @@ const loadAvailableModels = async (isStale: () => boolean) => {
 
 const resetState = () => {
   status.value = 'idle'
+  codexContext.value = undefined
   samples.value = []
   ranking.value = undefined
   diagnostic.value = undefined
@@ -1105,6 +1109,7 @@ const showFingerprintSample = (data: FingerprintSample) => {
 // a retried sample replaces its old error and the old tentative ranking.
 const fingerprintReportLines = () => {
   const lines: string[] = []
+  if (codexContext.value) lines.push(fingerprintContextLabel(codexContext.value, t))
   const missing = t('admin.accounts.openai.fingerprint.missing')
   for (const item of [...samples.value].sort((a, b) => a.sample - b.sample)) {
     const parts = [sampleLabel(item.sample)]
@@ -1145,7 +1150,7 @@ const fingerprintReportLines = () => {
 
 const handleEvent = (event: {
   type: string
-  data?: FingerprintSample | FingerprintResult | TestDiagnostic | { run_id: string }
+  data?: FingerprintSample | FingerprintResult | TestDiagnostic | DubiasContext | { run_id: string }
   code?: string
   text?: string
   model?: string
@@ -1188,6 +1193,10 @@ const handleEvent = (event: {
       )
       addLine('', 'text-gray-300')
       addLine(t('admin.accounts.response'), 'text-yellow-400')
+      break
+
+    case 'fingerprint_context':
+      if (event.data && 'source' in event.data) codexContext.value = event.data
       break
 
     case 'fingerprint_progress':

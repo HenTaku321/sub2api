@@ -480,6 +480,7 @@ type OpenAIGatewayService struct {
 	cache                 GatewayCache
 	cfg                   *config.Config
 	codexDetector         CodexClientRestrictionDetector
+	dubiasTemplates       dubiasTemplateCache
 	schedulerSnapshot     *SchedulerSnapshotService
 	concurrencyService    *ConcurrencyService
 	rpmCache              RPMCache

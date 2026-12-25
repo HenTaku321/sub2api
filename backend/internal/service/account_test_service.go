@@ -3014,13 +3014,18 @@ type openAITestMessage struct {
 // Both connectivity tests and Dubias use the same stateless Responses input.
 // A completed assistant turn is output_text, including when replayed as history.
 func createCodexTestPayload(model string, messages []openAITestMessage) map[string]any {
-	input := make([]map[string]any, len(messages))
+	return createCodexTestPayloadWithPrefix(model, nil, messages)
+}
+
+func createCodexTestPayloadWithPrefix(model string, prefix []map[string]any, messages []openAITestMessage) map[string]any {
+	input := make([]map[string]any, len(prefix)+len(messages))
+	copy(input, prefix)
 	for i, message := range messages {
 		part := "input_text"
 		if message.Role == "assistant" {
 			part = "output_text"
 		}
-		input[i] = map[string]any{
+		input[len(prefix)+i] = map[string]any{
 			"type":    "message",
 			"role":    message.Role,
 			"content": []map[string]string{{"type": part, "text": message.Content}},

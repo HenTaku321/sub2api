@@ -55,6 +55,7 @@ type DubiasBaseline struct {
 	BuiltAt  string `json:"built_at"`
 }
 type DubiasRun struct {
+	CodexContext  *DubiasContext      `json:"codex_context,omitempty"`
 	Started       time.Time           `json:"started_at"`
 	Duration      int64               `json:"elapsed_ms"`
 	Status        string              `json:"status"`
@@ -245,6 +246,8 @@ func (s *DubiasService) execute(parent context.Context, p *DubiasPlan) {
 }
 func (r *DubiasRun) consume(e TestEvent) {
 	switch data := e.Data.(type) {
+	case DubiasContext:
+		r.CodexContext = &data
 	case fingerprintSample:
 		if e.Type == "fingerprint_sample" {
 			r.Samples = append(r.Samples, data)

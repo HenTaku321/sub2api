@@ -1279,6 +1279,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
 
+		if err == nil && !nativeV2 && !legacyCompact && !imageIntent && service.GetOpsCyberPolicy(c) == nil && account.IsOpenAI() && isBareOpenAIResponsesPath(c) {
+			h.gatewayService.ObserveDubiasResponses(c.Request.UserAgent(), sessionHashBody, result)
+		}
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)
 		reqLog.Debug("openai.request_completed",
@@ -3865,6 +3868,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if result == nil {
 					return
+				}
+				if turnErr == nil && !cyberMarked && account.IsOpenAI() && isBareOpenAIResponsesPath(c) {
+					h.gatewayService.ObserveDubiasResponses(userAgent, cyberBlockBody, result)
 				}
 				result.BillingModel = openAIWSTurnBillingModel(result, turnMapping, turnRequestedModel, turnUpstreamModel)
 				reqLog.Debug("openai.websocket_turn_billing",

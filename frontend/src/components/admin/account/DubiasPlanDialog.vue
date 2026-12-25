@@ -31,6 +31,7 @@
         <label class="flex items-center gap-2"><input v-model="form.fingerprint_concurrent" type="checkbox" />{{ t('admin.accounts.openai.fingerprint.concurrent') }}</label>
       </div>
       <p class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'cost', { count: (plan ? 1 : accounts.length) * (form.fingerprint_warmup ? 4 : 3) }) }}</p>
+      <p v-if="form.use_codex && (plan || accounts.some(a => a.platform === 'openai'))" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'contextCost') }}</p>
       <p v-if="error" role="alert" class="text-rose-600 dark:text-rose-400">{{ error }}</p>
     </form>
     <template #footer>

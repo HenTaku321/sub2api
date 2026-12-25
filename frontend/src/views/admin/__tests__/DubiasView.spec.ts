@@ -47,6 +47,26 @@ describe('DubiasView', () => {
     vi.restoreAllMocks()
   })
 
+  it('distinguishes the current Codex template from the source saved with each run', async () => {
+    const row = { id: 9, account_name: 'Demo', model_id: 'gpt-test' }
+    plans.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    status.mockResolvedValue({ ...data, codex_template: {
+      captured_at: '2026-12-15T11:00:00Z', messages: 7, input_tokens: 100000, fill_tokens: 16384
+    } })
+    history.mockResolvedValue({ items: [
+      { started_at: '2026-12-15T10:00:00Z', status: 'failed', samples: [], codex_context: { source: 'fallback' } },
+      { started_at: '2026-12-14T10:00:00Z', status: 'failed', samples: [], codex_context: { source: 'sampled', fill_tokens: 1290 } }
+    ], total: 2, pages: 1 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('7 条消息 · 原始输入 100000 tokens · 预计填充 16384 tokens')
+      await (wrapper.vm as any).history(row, 1)
+      expect(wrapper.text()).toContain('简化格式回退')
+      expect(wrapper.text()).toContain('实采结构 + 测试正文 · 填充 1290 tokens')
+    } finally { wrapper.unmount() }
+  })
+
   it('refreshes the plan list and open history separately from reference changes, not on idle replies', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const row = { id: 9, account_name: 'Demo', model_id: 'gpt-test', queued: true }

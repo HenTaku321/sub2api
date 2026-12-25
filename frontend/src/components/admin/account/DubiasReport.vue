@@ -1,5 +1,6 @@
 <template>
   <div class="space-y-2 text-sm text-gray-800 dark:text-gray-200">
+    <p v-if="codexContext" class="text-xs text-gray-600 dark:text-gray-300">{{ fingerprintContextLabel(codexContext, t) }}</p>
     <div v-for="item in sorted" :key="item.sample" class="rounded-xl border p-3"
       :class="item.error ? 'border-rose-500/30 bg-rose-50 dark:bg-rose-950/40' : 'border-gray-200 bg-white dark:border-dark-600 dark:bg-dark-800'">
       <div class="flex flex-wrap items-center gap-2">
@@ -72,9 +73,10 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
-import type { FingerprintSample, FingerprintResult, TestDiagnostic } from '@/api/admin/dubias'
-import { fingerprintRankingTitle } from '@/utils/dubias'
+import type { DubiasContext, FingerprintSample, FingerprintResult, TestDiagnostic } from '@/api/admin/dubias'
+import { fingerprintContextLabel, fingerprintRankingTitle } from '@/utils/dubias'
 const props = defineProps<{
+  codexContext?: DubiasContext
   samples?: FingerprintSample[]
   ranking?: FingerprintResult
   diagnostic?: TestDiagnostic

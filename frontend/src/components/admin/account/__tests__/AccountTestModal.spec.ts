@@ -384,6 +384,7 @@ describe('AccountTestModal', () => {
   it('Dubias 单个采样失败时保留诊断和参考排名，不显示概率，复制结果也包含错误', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4', display_name: 'GPT-5.4' }])
     global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
+      'data: {"type":"fingerprint_context","data":{"source":"sampled","fill_tokens":16384}}\n',
       'data: {"type":"fingerprint_sample","data":{"sample":1,"candidate":"GPT-5.4","family":"GPT"}}\n',
       'data: {"type":"fingerprint_sample","data":{"sample":2,"error":"Upstream service temporarily unavailable","diagnostic":{"stage":"stream","sample":2,"completed":1,"http_status":200,"error_type":"response.failed","code":"upstream_error","request_id":"req_partial","elapsed_ms":40}}}\n',
       'data: {"type":"fingerprint_sample","data":{"sample":3,"candidate":"GPT-5.4","family":"GPT"}}\n',
@@ -409,6 +410,8 @@ describe('AccountTestModal', () => {
     vm.copyOutput()
     const report = copyToClipboard.mock.calls[0][0]
     expect(report).toContain('fingerprint.sample 2 · Upstream service temporarily unavailable')
+    expect(wrapper.text()).toContain('fingerprint.sampledContext 16384')
+    expect(report).toContain('fingerprint.sampledContext 16384')
     expect(report).toContain('req_partial')
     expect(report).toContain('fingerprint.partial 2')
     expect(report).toContain('1. GPT-5.4')
