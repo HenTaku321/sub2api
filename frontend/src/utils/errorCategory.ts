@@ -28,6 +28,7 @@ export function mapErrorCategory(phase?: string | null, errType?: string | null)
         case 'session_blocked_by_cyber_policy':
         case 'cyber_policy_session_blocked':
         case 'cyber_policy':
+        case 'claude_safeguard':
           return 'cyber'
       }
   }

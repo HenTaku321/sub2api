@@ -118,6 +118,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 
 	require.NotPanics(t, func() {
 		cleanup()
+		cleanup() // idempotent across drain + final cleanup
 	})
 	require.True(t, trafficStore.stopped, "cleanup must save and stop traffic before closing storage")
 	require.Len(t, trafficStore.rows, 1)
