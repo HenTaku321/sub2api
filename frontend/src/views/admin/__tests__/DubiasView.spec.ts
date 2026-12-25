@@ -205,7 +205,13 @@ describe('DubiasView', () => {
   it('searches accounts and opens the dedicated test on demand', async () => {
     refresh.mockResolvedValue({ ...data, references: { ...data.references, checking: true } })
     const row = { id: 42, name: 'test', platform: 'openai', type: 'apikey', status: 'active' }
-    list.mockResolvedValue({ items: [row, { ...row, id: 43 }, { ...row, id: 44, type: 'bedrock' }], total: 2, pages: 1 })
+    const deepseek = { ...row, id: 43, platform: 'deepseek' }
+    const items = [
+      row, deepseek, { ...row, id: 44, type: 'bedrock' },
+      { ...deepseek, id: 45, type: 'oauth' },
+      { ...deepseek, id: 46, extra: { synthetic_ui_test: true } }
+    ]
+    list.mockResolvedValue({ items, total: items.length, pages: 1 })
     const wrapper = mountView()
     await flushPromises()
     const vm = wrapper.vm as any
@@ -233,13 +239,18 @@ describe('DubiasView', () => {
     expect(list).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ search: 'test' }), expect.anything())
     const modal = wrapper.getComponent(AccountTestModal)
     expect(modal.props('show')).toBe(false)
-    const [configure, , unsupported] = wrapper.findAll('button.btn-primary').filter(b => b.text().includes('配置检测'))
-    expect(unsupported.attributes('disabled')).toBeDefined()
+    const [configure, configureDeepseek, ...unsupported] = wrapper.findAll('button.btn-primary').filter(b => b.text().includes('配置检测'))
+    expect(unsupported).toHaveLength(3)
+    for (const button of unsupported) expect(button.attributes('disabled')).toBeDefined()
     await configure.trigger('click')
     expect(modal.props()).toMatchObject({ show: true, fingerprintOnly: true, account: row })
     modal.vm.$emit('close')
     await flushPromises()
     expect(modal.props('show')).toBe(false)
+    await configureDeepseek.trigger('click')
+    expect(modal.props()).toMatchObject({ show: true, fingerprintOnly: true, account: deepseek })
+    modal.vm.$emit('close')
+    await flushPromises()
     vm.selectPage()
     vm.openEditor()
     await flushPromises()

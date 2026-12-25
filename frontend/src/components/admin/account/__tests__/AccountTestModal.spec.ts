@@ -293,16 +293,19 @@ describe('AccountTestModal', () => {
     })
   })
 
-  it('Anthropic 账号默认进入 Dubias 指纹模式并发送对应模式', async () => {
-    getAvailableModels.mockResolvedValue([{ id: 'claude-sonnet-4', display_name: 'Claude Sonnet 4' }])
+  it.each([
+    ['anthropic', 'claude-sonnet-4'],
+    ['deepseek', 'deepseek-flash']
+  ])('%s API Key 账号可切换至 Dubias 指纹模式且不发送 Codex 选项', async (platform, model) => {
+    getAvailableModels.mockResolvedValue([{ id: model, display_name: model }])
     global.fetch = vi.fn().mockResolvedValue(createStreamResponse([
       'data: {"type":"test_complete","success":true}\n'
     ]))
 
     const wrapper = mountModal({
       id: 72,
-      name: 'Anthropic API key',
-      platform: 'anthropic',
+      name: platform,
+      platform,
       type: 'apikey',
       status: 'active'
     })
@@ -318,7 +321,7 @@ describe('AccountTestModal', () => {
 
     const [, request] = (global.fetch as any).mock.calls[0]
     expect(JSON.parse(request.body)).toEqual({
-      model_id: 'claude-sonnet-4',
+      model_id: model,
       prompt: '',
       mode: 'fingerprint',
       fingerprint_warmup: true,

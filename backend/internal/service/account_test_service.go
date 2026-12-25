@@ -1006,6 +1006,8 @@ func supportsDubiasPlatform(account *Account) bool {
 		return account.Type == AccountTypeOAuth || account.Type == AccountTypeAPIKey
 	case PlatformGemini:
 		return account.Type == AccountTypeOAuth || account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount
+	case PlatformDeepseek:
+		return account.Type == AccountTypeAPIKey
 	default:
 		return false
 	}
@@ -1022,9 +1024,12 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 	}
 	model := strings.TrimSpace(modelID)
 	if model == "" {
-		if account.IsAnthropic() {
+		switch account.Platform {
+		case PlatformAnthropic:
 			model = claude.DefaultTestModel
-		} else {
+		case PlatformDeepseek:
+			model = deepseekServableModels[0]
+		default:
 			model = geminiDefaultTestModel(account)
 		}
 	}
@@ -1037,8 +1042,15 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
-	target := openAIFingerprintTarget{model: model, platform: account.Platform, warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent, requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry}
-	if account.IsAnthropic() {
+	target := openAIFingerprintTarget{model: model, warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent, requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry}
+	switch account.Platform {
+	case PlatformDeepseek:
+		target.model = normalizeClaudeCodeLongContextModel(model)
+		if err := s.configureDeepSeekFingerprintTarget(credentials, &target); err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+	case PlatformAnthropic:
+		target.protocol = APIProtocolAnthropic
 		if credentials.IsOAuth() {
 			if s.claudeTokenProvider == nil {
 				return s.sendErrorAndEnd(c, "Claude token provider not configured")
@@ -1060,7 +1072,8 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 			}
 			target.url = buildAnthropicMessagesURL(normalized)
 		}
-	} else {
+	case PlatformGemini:
+		target.protocol = PlatformGemini
 		target.url = strings.TrimSpace(credentials.GetCredential("base_url"))
 		if target.url == "" {
 			target.url = "https://generativelanguage.googleapis.com"
@@ -1072,6 +1085,40 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 		target.url = normalized
 	}
 	return s.testOpenAIFingerprint(c, account, credentials, target)
+}
+
+// Adaptive DeepSeek accounts use the Chat Completions endpoint for a single
+// Dubias round; pinned protocols use the endpoint configured on the account.
+func (s *AccountTestService) configureDeepSeekFingerprintTarget(account *Account, target *openAIFingerprintTarget) error {
+	target.token = strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
+	if target.token == "" {
+		return errors.New("No API key available")
+	}
+	target.protocol = account.GetAPIProtocol()
+	if target.protocol == APIProtocolAdaptive {
+		target.protocol = APIProtocolChatCompletions
+	}
+	base := account.GetOpenAIBaseURL()
+	if target.protocol == APIProtocolAnthropic {
+		base = account.GetAnthropicProtocolBaseURL()
+	}
+	normalized, err := s.validateUpstreamBaseURL(base)
+	if err != nil {
+		return fmt.Errorf("Invalid base URL: %w", err)
+	}
+	switch target.protocol {
+	case APIProtocolAnthropic:
+		if hint := cnAnthropicBaseURLMisconfigHint(normalized, false); hint != "" {
+			return errors.New(hint)
+		}
+		target.url = nativeAnthropicMessagesURL(account, normalized)
+	case APIProtocolResponses:
+		target.url = buildOpenAIResponsesURLForPlatform(PlatformDeepseek, normalized)
+	default:
+		target.chat = true
+		target.url = buildOpenAIChatCompletionsURL(normalized)
+	}
+	return nil
 }
 
 // testOpenAIAccountConnection tests an OpenAI account's connection

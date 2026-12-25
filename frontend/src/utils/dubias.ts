@@ -39,6 +39,7 @@ export function supportsDubias(account: Pick<Account, 'platform' | 'type' | 'ext
 	const supportedTypes: Record<string, string[]> = {
 		openai: ['oauth', 'setup-token', 'apikey'],
 		anthropic: ['oauth', 'apikey'],
+		deepseek: ['apikey'],
 		gemini: ['oauth', 'apikey', 'service_account']
 	}
 	return supportedTypes[account.platform]?.includes(account.type) === true &&

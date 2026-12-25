@@ -89,6 +89,37 @@ func setupSyncUpstreamModelsRouter(adminSvc service.AdminService, upstream servi
 	return router
 }
 
+func TestAccountHandlerGetAvailableModels_DeepSeekUsesDefaultModelsOrMappings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mapping map[string]any
+		want    []string
+	}{
+		{"default", nil, service.DefaultDeepSeekModelIDs()},
+		{"mapped", map[string]any{"text-alias": "deepseek-v4-pro"}, []string{"text-alias"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := service.Account{ID: 44, Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey}
+			if tc.mapping != nil {
+				account.Credentials = map[string]any{"model_mapping": tc.mapping}
+			}
+			router := setupAvailableModelsRouter(&availableModelsAdminService{stubAdminService: newStubAdminService(), account: account})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/44/models", nil))
+			require.Equal(t, http.StatusOK, rec.Code)
+			var resp struct {
+				Data []struct{ ID string } `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			got := make([]string, 0, len(resp.Data))
+			for _, model := range resp.Data {
+				got = append(got, model.ID)
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestAccountHandlerGetAvailableModels_GrokUsesXAIModels(t *testing.T) {
 	svc := &availableModelsAdminService{
 		stubAdminService: newStubAdminService(),

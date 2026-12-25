@@ -111,6 +111,81 @@ data: [DONE]
 	require.NotContains(t, rec.Body.String(), `"probability"`)
 }
 
+func TestAccountFingerprintDeepSeekProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol, base, url, stream, input, authHeader, authValue string
+	}{
+		{"default", "", "", "https://api.deepseek.com/v1/chat/completions", "chat", "messages.0.content", "Authorization", "Bearer test-key"},
+		{"chat", APIProtocolChatCompletions, "https://relay.example/v1", "https://relay.example/v1/chat/completions", "chat", "messages.0.content", "Authorization", "Bearer test-key"},
+		{"adaptive", APIProtocolAdaptive, "https://chat.example/v1", "https://chat.example/v1/chat/completions", "chat", "messages.0.content", "Authorization", "Bearer test-key"},
+		{"responses", APIProtocolResponses, "https://relay.example", "https://relay.example/responses", "responses", "input.0.content.0.text", "Authorization", "Bearer test-key"},
+		{"anthropic", APIProtocolAnthropic, "https://relay.example/anthropic", "https://relay.example/anthropic/v1/messages", "anthropic", "messages.0.content", "x-api-key", "test-key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newTestContext()
+			modelID, wantModel := "alias", "deepseek-v4-pro"
+			account := &Account{ID: 1, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"api_key": " test-key ", "api_protocol": tc.protocol, "base_url": tc.base,
+					"model_mapping": map[string]any{"alias": "deepseek-v4-pro[1m]"},
+				},
+			}
+			if tc.protocol == APIProtocolAdaptive {
+				account.Credentials["base_url"] = "https://legacy.example"
+				account.Credentials["api_base_urls"] = map[string]any{
+					APIProtocolChatCompletions: tc.base,
+					APIProtocolResponses:       "https://responses.example",
+					APIProtocolAnthropic:       "https://anthropic.example",
+				}
+			}
+			if tc.name == "default" {
+				modelID, wantModel = "", "deepseek-flash"
+			}
+			makeResponse := adaptiveCNChatTestResponse
+			switch tc.stream {
+			case "responses":
+				makeResponse = adaptiveCNResponsesTestResponse
+			case "anthropic":
+				makeResponse = adaptiveCNAnthropicTestResponse
+			}
+			svc, upstream := newFingerprintTestService(account, makeResponse(), makeResponse(), makeResponse(), makeResponse())
+			require.NoError(t, svc.TestAccountConnection(c, account.ID, modelID, "", AccountTestModeFingerprint, AccountTestOptions{UseCodex: true, FingerprintWarmup: true}))
+			require.Len(t, upstream.requests, 4)
+			for i, req := range upstream.requests {
+				require.Equal(t, http.MethodPost, req.Method)
+				require.Equal(t, tc.url, req.URL.String())
+				require.Equal(t, tc.authValue, req.Header.Get(tc.authHeader))
+				body, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				payload := gjson.ParseBytes(body)
+				require.Equal(t, wantModel, payload.Get("model").String())
+				require.True(t, payload.Get("stream").Bool())
+				require.NotEmpty(t, payload.Get(tc.input).String())
+				require.False(t, payload.Get("instructions").Exists())
+				switch tc.stream {
+				case "chat":
+					require.True(t, payload.Get("stream_options.include_usage").Bool())
+					if i > 0 {
+						require.Equal(t, "chat ok", payload.Get("messages.1.content").String())
+						require.NotEmpty(t, payload.Get("messages.1.reasoning_content").String())
+					}
+				case "responses":
+					require.Equal(t, "false", payload.Get("store").Raw)
+					if i > 0 {
+						require.Equal(t, "output_text", payload.Get("input.1.content.0.type").String())
+						require.Equal(t, "responses ok", payload.Get("input.1.content.0.text").String())
+					}
+				}
+			}
+			sse := rec.Body.String()
+			require.Equal(t, 4, strings.Count(sse, `"type":"fingerprint_sample"`))
+			require.Contains(t, sse, `"type":"fingerprint_result"`)
+			require.Contains(t, sse, `"type":"test_complete"`)
+			require.NotContains(t, sse, `"type":"fingerprint_context"`)
+		})
+	}
+}
+
 func TestAccountFingerprintOAuthStopsOnError(t *testing.T) {
 	c, rec := newTestContext()
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
@@ -166,7 +241,7 @@ func TestNativeFingerprintRequestAndStreamParsing(t *testing.T) {
 	antAccount := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_key": "anthropic-key", "base_url": "https://api.anthropic.com"}}
 	antReq, err := service.newAnthropicFingerprintRequest(context.Background(), antAccount,
-		openAIFingerprintTarget{url: "https://api.anthropic.com/v1/messages?beta=true", token: "anthropic-key", model: "claude-sonnet", platform: PlatformAnthropic}, messages)
+		openAIFingerprintTarget{url: "https://api.anthropic.com/v1/messages?beta=true", token: "anthropic-key", model: "claude-sonnet", protocol: APIProtocolAnthropic}, messages)
 	require.NoError(t, err)
 	require.Equal(t, "https://api.anthropic.com/v1/messages?beta=true", antReq.URL.String())
 	require.Equal(t, "anthropic-key", antReq.Header.Get("x-api-key"))
@@ -183,7 +258,7 @@ func TestNativeFingerprintRequestAndStreamParsing(t *testing.T) {
 	gemAccount := &Account{ID: 2, Platform: PlatformGemini, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_key": "gemini-key", "base_url": "https://generativelanguage.googleapis.com"}}
 	gemReq, err := service.newGeminiFingerprintRequest(context.Background(), gemAccount,
-		openAIFingerprintTarget{model: "gemini-2.5-flash", platform: PlatformGemini}, messages)
+		openAIFingerprintTarget{model: "gemini-2.5-flash", protocol: PlatformGemini}, messages)
 	require.NoError(t, err)
 	require.Equal(t, "POST", gemReq.Method)
 	require.Equal(t, "gemini-key", gemReq.Header.Get("x-goog-api-key"))
@@ -211,6 +286,8 @@ func TestSupportsDubiasPlatformAccountTypes(t *testing.T) {
 		{PlatformGemini, AccountTypeServiceAccount, true},
 		{PlatformGemini, AccountTypeSetupToken, false},
 		{PlatformGrok, AccountTypeAPIKey, false},
+		{PlatformDeepseek, AccountTypeAPIKey, true},
+		{PlatformDeepseek, AccountTypeOAuth, false},
 	} {
 		t.Run(tc.platform+"/"+tc.accountType, func(t *testing.T) {
 			account := &Account{Platform: tc.platform, Type: tc.accountType}

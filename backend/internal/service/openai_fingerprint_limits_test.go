@@ -42,7 +42,7 @@ func TestAccountFingerprintWaitsWithoutHoldingSlot(t *testing.T) {
 		svc.openaiGatewayService = &OpenAIGatewayService{concurrencyService: NewConcurrencyService(cache), rpmCache: rpm}
 		done := make(chan error, 1)
 		go func() {
-			_, err := svc.requestFingerprintSample(httptest.NewRequest(http.MethodPost, "/", nil), account, &fingerprintSample{})
+			_, err := svc.requestFingerprintSample(httptest.NewRequest(http.MethodPost, "/", nil), account, &fingerprintSample{}, "")
 			done <- err
 		}()
 		synctest.Wait()
@@ -88,7 +88,7 @@ func TestAccountFingerprintCancelOrFailClosed(t *testing.T) {
 				}
 				svc.openaiGatewayService = gw
 				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
-				_, err := svc.requestFingerprintSample(req, account, &fingerprintSample{})
+				_, err := svc.requestFingerprintSample(req, account, &fingerprintSample{}, "")
 				require.Error(t, err)
 				require.Empty(t, upstream.requests)
 				switch tc {

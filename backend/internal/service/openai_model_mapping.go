@@ -112,6 +112,11 @@ var deepseekServableModels = []string{
 	"deepseek-v4-pro-0813",
 }
 
+// DefaultDeepSeekModelIDs returns the official model choices for an unmapped account.
+func DefaultDeepSeekModelIDs() []string {
+	return append([]string(nil), deepseekServableModels...)
+}
+
 // isDeepseekServableModel 报告 DeepSeek 平台账号在「未配置 model_mapping」时
 // 可服务的模型名。官方现行模型为 deepseek-flash 与 deepseek-v4-pro；旧名
 // deepseek-v4-flash / deepseek-v4-flash-vision-exp 处于兼容路由期（上游仍接受并

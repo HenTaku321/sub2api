@@ -29,7 +29,7 @@ type openAIFingerprintTarget struct {
 	url, token, model  string
 	chat, codex        bool
 	codexInput         *dubiasCodexInput
-	platform           string
+	protocol           string
 	warmup, concurrent bool
 	requestedModel     string
 	adminID            int64
@@ -267,7 +267,7 @@ func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, creden
 	for i, req := range requests {
 		workers.Go(func() {
 			result := fingerprintReply{sample: jobs[i].sample}
-			result.text, result.err = s.requestFingerprintSample(req, account, &result.sample, jobs[i].messages...)
+			result.text, result.err = s.requestFingerprintSample(req, account, &result.sample, target.protocol, jobs[i].messages...)
 			results <- result
 		})
 	}
@@ -296,16 +296,20 @@ func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, creden
 }
 
 func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.Context, account, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
-	if account.Platform == PlatformAnthropic {
+	switch target.protocol {
+	case APIProtocolAnthropic:
 		return s.newAnthropicFingerprintRequest(ctx, credentials, target, messages)
-	}
-	if account.Platform == PlatformGemini {
+	case PlatformGemini:
 		return s.newGeminiFingerprintRequest(ctx, credentials, target, messages)
 	}
 	payload := gin.H{"model": target.model, "stream": true}
 	if target.chat {
 		payload["messages"] = messages
 		payload["stream_options"] = gin.H{"include_usage": true}
+	} else if target.protocol == APIProtocolResponses && account.IsDeepseek() {
+		responses := createCodexTestPayloadWithPrefix(target.model, nil, messages)
+		delete(responses, "instructions")
+		payload = responses
 	} else if target.codexInput != nil {
 		payload = createCodexTestPayloadWithPrefix(target.model, target.codexInput.prefix, messages)
 	} else if target.codex {
@@ -322,9 +326,17 @@ func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.C
 		return nil, err
 	}
 	if target.chat {
+		if account.IsDeepseek() {
+			body = ensureDeepSeekChatReasoningPlaceholders(account, body)
+		}
 		return newChatTestRequest(c, ctx, account, target.url, target.token, body)
 	}
-	return s.newResponsesTestRequest(ctx, credentials, target.url, target.token, body, target.codex)
+	req, err := s.newResponsesTestRequest(ctx, credentials, target.url, target.token, body, target.codex)
+	if err == nil && account.IsDeepseek() {
+		req.Header.Set("Accept", "text/event-stream")
+		credentials.ApplyHeaderOverrides(ctx, req.Header)
+	}
+	return req, err
 }
 
 func (s *AccountTestService) newAnthropicFingerprintRequest(ctx context.Context, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
@@ -354,7 +366,11 @@ func (s *AccountTestService) newAnthropicFingerprintRequest(ctx context.Context,
 		req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
 	} else {
 		req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
-		setAnthropicAPIKeyAuthHeader(req.Header, credentials, target.token, credentials.GetBaseURL())
+		base := credentials.GetBaseURL()
+		if credentials.IsDeepseek() {
+			base = credentials.GetAnthropicProtocolBaseURL()
+		}
+		setAnthropicAPIKeyAuthHeader(req.Header, credentials, target.token, base)
 	}
 	credentials.ApplyHeaderOverrides(ctx, req.Header)
 	return req, nil
@@ -555,7 +571,7 @@ func (s *AccountTestService) acquireFingerprintSlot(ctx context.Context, account
 	}
 }
 
-func (s *AccountTestService) requestFingerprintSample(req *http.Request, account *Account, sample *fingerprintSample, messages ...openAITestMessage) (string, error) {
+func (s *AccountTestService) requestFingerprintSample(req *http.Request, account *Account, sample *fingerprintSample, protocol string, messages ...openAITestMessage) (string, error) {
 	diag := newTestDiagnostic("concurrency")
 	diag.protectRequest(req)
 	for _, message := range messages {
@@ -612,10 +628,10 @@ func (s *AccountTestService) requestFingerprintSample(req *http.Request, account
 		}
 		return "", diag
 	}
-	if account.Platform == PlatformAnthropic {
+	switch protocol {
+	case APIProtocolAnthropic:
 		return parseAnthropicFingerprintReply(data, sample, diag)
-	}
-	if account.Platform == PlatformGemini {
+	case PlatformGemini:
 		return parseGeminiFingerprintReply(data, sample, diag)
 	}
 	return parseFingerprintReply(data, sample, diag)
