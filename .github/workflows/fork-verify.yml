@@ -85,6 +85,8 @@ jobs:
           bash fork/build-release.sh
       - name: Verify build did not change tracked sources
         run: git diff --exit-code HEAD
+      # Keep the newest package up to the repository retention limit. The
+      # default branch's fork-verify-cleanup workflow prunes superseded builds.
       - name: Upload verified package
         uses: actions/upload-artifact@v7
         with:
@@ -94,4 +96,3 @@ jobs:
             fork-dist/checksums.txt
             fork-dist/notes.md
           if-no-files-found: error
-          retention-days: 14

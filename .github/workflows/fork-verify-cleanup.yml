@@ -1,0 +1,82 @@
+name: Keep latest verification package
+
+on:
+  workflow_run:
+    workflows: ['Fork verification']
+    types: [completed]
+  workflow_dispatch: # Preview only; never delete on a manual run.
+
+permissions:
+  actions: write
+
+jobs:
+  prune:
+    if: >-
+      github.repository == 'HenTaku321/sub2api' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable') ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/fork-verify.yml'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: fork-verify-cleanup-${{ github.event_name }}
+      cancel-in-progress: false
+    steps:
+      # Never check out branch code or download artifacts in this privileged job.
+      - name: Keep the newest successful Linux amd64 verification package across branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          from itertools import count
+
+          root = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+          with open(os.environ['GITHUB_EVENT_PATH']) as f:
+              event = json.load(f)
+          repo_id = event['repository']['id']
+          preview = os.environ['GITHUB_EVENT_NAME'] != 'workflow_run'
+
+          def pages(endpoint, key):
+              for page in count(1):
+                  path = f'{root}/{endpoint}?per_page=100&page={page}'
+                  items = json.loads(subprocess.check_output(['gh', 'api', path]))[key]
+                  yield from items
+                  if len(items) < 100:
+                      break
+
+          # Resolve IDs against the specific workflow, not just an artifact prefix.
+          packages = {}
+          for artifact in pages('artifacts', 'artifacts'):
+              source = artifact.get('workflow_run') or {}
+              if (not artifact['expired'] and artifact['size_in_bytes'] > 0
+                      and source.get('head_repository_id') == repo_id
+                      and artifact['name'] == 'sub2api-linux-amd64-' + source['head_sha']):
+                  packages.setdefault(source['id'], []).append(artifact)
+
+          # Run numbers, not completion times, protect a newer build from a
+          # late completion or re-run of an earlier verification on another branch.
+          verified = []
+          for run in pages('workflows/fork-verify.yml/runs', 'workflow_runs'):
+              assets = packages.pop(run['id'], [])
+              if run['conclusion'] == 'success' and run['event'] in ('push', 'workflow_dispatch'):
+                  for asset in assets:
+                      if asset['workflow_run']['head_sha'] == run['head_sha']:
+                          verified.append((run['run_number'], asset['created_at'], asset['id'], run['id']))
+              if not packages:
+                  break
+
+          if not verified or (not preview and event['workflow_run']['id'] not in {v[3] for v in verified}):
+              print('No confirmed replacement package; leaving all artifacts untouched.')
+              raise SystemExit(0)
+
+          verified.sort(reverse=True)
+          print(f'Keep artifact {verified[0][2]} from run {verified[0][3]}')
+          for _, _, artifact_id, run_id in verified[1:]:
+              if preview:
+                  print(f'Would delete artifact {artifact_id} from run {run_id}')
+              else:
+                  subprocess.run(['gh', 'api', '--method', 'DELETE', f'{root}/artifacts/{artifact_id}'], check=True)
+                  print(f'Deleted artifact {artifact_id} from run {run_id}')
+          PY
