@@ -38,11 +38,61 @@ var errOpenAICyberPolicyForwarded = errors.New("openai cyber_policy forwarded to
 // CyberPolicyMark 记录一次 cyber_policy 硬阻断的上游证据。
 type CyberPolicyMark struct {
 	Code           string // Normalized rejection code
+	Action         string // Moderation action, defaults to cyber_policy
+	Category       string // Moderation category, defaults to action
+	Provider       string // Provider that produced the mark
 	Message        string // 上游 error.message
 	Body           string // 上游 response.failed / 400 原始 body（已截断；未脱敏，ops_error 落库由 sanitizeErrorBodyForStorage、风控日志由 redactContentModerationSecrets 统一脱敏）
 	UpstreamStatus int    // 上游 HTTP 状态（流式=200，非流式=400）
 	UpstreamInTok  int    // 上游已报 input tokens（如有）
 	UpstreamOutTok int    // 上游已报 output tokens（如有）
+}
+
+func (m *CyberPolicyMark) EffectiveAction() string {
+	if m != nil && strings.TrimSpace(m.Action) != "" {
+		return strings.TrimSpace(m.Action)
+	}
+	return ContentModerationActionCyberPolicy
+}
+
+func (m *CyberPolicyMark) EffectiveCategory() string {
+	if m != nil && strings.TrimSpace(m.Category) != "" {
+		return strings.TrimSpace(m.Category)
+	}
+	return m.EffectiveAction()
+}
+
+func (m *CyberPolicyMark) EffectiveProvider(fallback string) string {
+	if m != nil && strings.TrimSpace(m.Provider) != "" {
+		return strings.TrimSpace(m.Provider)
+	}
+	if strings.TrimSpace(fallback) != "" {
+		return strings.TrimSpace(fallback)
+	}
+	if m != nil && m.EffectiveAction() == ContentModerationActionClaudeSafeguard {
+		return PlatformAnthropic
+	}
+	return PlatformOpenAI
+}
+
+func (m *CyberPolicyMark) EffectiveOpsErrorType() string {
+	if m.EffectiveAction() == ContentModerationActionClaudeSafeguard {
+		return ContentModerationActionClaudeSafeguard
+	}
+	return "cyber_policy"
+}
+
+func UpdateOpsCyberPolicyUsage(c *gin.Context, inTok, outTok int) {
+	mark := GetOpsCyberPolicy(c)
+	if mark == nil {
+		return
+	}
+	if inTok > mark.UpstreamInTok {
+		mark.UpstreamInTok = inTok
+	}
+	if outTok > mark.UpstreamOutTok {
+		mark.UpstreamOutTok = outTok
+	}
 }
 
 // MarkOpsCyberPolicy 记录 cyber 标记；首个写入生效，后续忽略（同一 turn 只记一次）。
