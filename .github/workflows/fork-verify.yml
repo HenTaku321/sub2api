@@ -18,6 +18,16 @@ jobs:
     if: github.repository == 'HenTaku321/sub2api'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,8 +47,27 @@ jobs:
       - name: Test fork synchronization
         run: python3 -B -m unittest discover -s fork -p 'test_*.py' -v
       - name: Install frontend dependencies
+        id: frontend-deps
         working-directory: frontend
         run: pnpm install --frozen-lockfile
+      - name: Dubias browser updates and account test dialog
+        working-directory: frontend
+        run: >-
+          pnpm exec vitest run
+          src/views/admin/__tests__/DubiasView.spec.ts
+          src/components/admin/account/__tests__/AccountTestModal.spec.ts
+      - name: Dubias notifications, fingerprints, scheduler and PostgreSQL history
+        if: ${{ !cancelled() && steps.frontend-deps.outcome == 'success' }}
+        working-directory: backend
+        env:
+          DUBIAS_TEST_POSTGRES: >-
+            host=127.0.0.1 port=${{ job.services.postgres.ports[5432] }} user=postgres
+            password=postgres dbname=postgres sslmode=disable
+        run: |
+          go test -tags=unit -count=1 -timeout=10m -v ./internal/pkg/dubias
+          go test -tags=unit -count=1 -timeout=10m -v \
+            ./internal/service ./internal/handler/admin ./internal/repository \
+            -run 'Dubias|Test(Account|Native|Parse).*Fingerprint|TestFingerprintRetry'
       - name: Frontend lint, types, and critical regression tests
         run: make test-frontend
       - name: Additional upstream and account menu regression tests
