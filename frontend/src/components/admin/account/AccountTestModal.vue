@@ -105,6 +105,9 @@
             <input v-model="fingerprintWarmup" name="fingerprint_warmup" type="checkbox" :disabled="status === 'connecting'" />
             {{ t('admin.accounts.openai.fingerprint.warmup') }}
           </label>
+          <p v-if="fingerprintWarmup && supportsCodex && useCodex" class="pl-5 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openai.fingerprint.warmupHint') }}
+          </p>
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
             <input v-model="fingerprintConcurrent" name="fingerprint_concurrent" type="checkbox" :disabled="status === 'connecting'" />
             {{ t('admin.accounts.openai.fingerprint.concurrent') }}

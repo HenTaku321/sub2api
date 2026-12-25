@@ -513,7 +513,7 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
-  it('Dubias 入口默认勾选前置对话和并发采样，并发进度按完成数更新', async () => {
+  it('Dubias 入口默认勾选预热和并发采样，并发进度按完成数更新', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'gpt-image-2' }, { id: 'gpt-5.4' }])
     const wrapper = mountModal({ id: 42, name: 'Test', platform: 'openai', type: 'apikey' })
     await wrapper.setProps({ show: true, fingerprintOnly: true })
@@ -530,6 +530,7 @@ describe('AccountTestModal', () => {
     expect(toggle.attributes('aria-checked')).toBe('true')
     expect(wrapper.find('textarea').exists()).toBe(false)
     expect(warmup.element.checked).toBe(true)
+    expect(wrapper.text()).toContain('fingerprint.warmupHint')
     expect(concurrent.element.checked).toBe(true)
     const response = createStreamResponse([
       'data: {"type":"fingerprint_sample","data":{"sample":0}}\n',
@@ -579,7 +580,7 @@ describe('AccountTestModal', () => {
     wrapper.unmount()
   })
 
-  it('未开启前置对话时仅测试指纹，样本不足不显示排名，断流允许重试', async () => {
+  it('未开启预热时仅测试指纹，样本不足不显示排名，断流允许重试', async () => {
     getAvailableModels.mockResolvedValue([{ id: 'gpt-5.4', display_name: 'GPT-5.4' }])
     global.fetch = vi.fn()
       .mockResolvedValueOnce(createStreamResponse([
@@ -598,6 +599,7 @@ describe('AccountTestModal', () => {
     const concurrent = wrapper.get('[name="fingerprint_concurrent"]')
     await warmup.setValue(false)
     await concurrent.setValue(false)
+    expect(wrapper.text()).not.toContain('fingerprint.warmupHint')
     expect(wrapper.text()).toContain('fingerprint.cost 3')
     await vm.startTest()
     await flushPromises()

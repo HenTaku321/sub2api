@@ -27,11 +27,12 @@
         <label class="flex items-center gap-2"><input v-model="form.enabled" type="checkbox" />{{ t(ns + 'enable') }}</label>
         <label v-if="supportsCodex" class="flex items-center gap-2"><input v-model="form.use_codex" type="checkbox" />{{ t('admin.accounts.openai.useCodex') }}</label>
         <p v-if="supportsCodex && form.use_codex" class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.useCodexHint') }}</p>
-        <label class="flex items-center gap-2"><input v-model="form.fingerprint_warmup" type="checkbox" />{{ t('admin.accounts.openai.fingerprint.warmup') }}</label>
+        <label class="flex items-center gap-2"><input v-model="form.fingerprint_warmup" name="fingerprint_warmup" type="checkbox" />{{ t('admin.accounts.openai.fingerprint.warmup') }}</label>
+        <p v-if="form.fingerprint_warmup && showCodexContext" class="pl-5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.fingerprint.warmupHint') }}</p>
         <label class="flex items-center gap-2"><input v-model="form.fingerprint_concurrent" type="checkbox" />{{ t('admin.accounts.openai.fingerprint.concurrent') }}</label>
       </div>
       <p class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'cost', { count: (plan ? 1 : accounts.length) * (form.fingerprint_warmup ? 4 : 3) }) }}</p>
-      <p v-if="form.use_codex && (plan || accounts.some(a => a.platform === 'openai'))" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'contextCost') }}</p>
+      <p v-if="showCodexContext" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'contextCost') }}</p>
       <p v-if="error" role="alert" class="text-rose-600 dark:text-rose-400">{{ error }}</p>
     </form>
     <template #footer>
@@ -44,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import { dubiasAPI, type DubiasPlan } from '@/api/admin/dubias'
@@ -63,6 +64,7 @@ const preset = ref(presets[form.value.cron_expression] ? form.value.cron_express
 const model = ref(props.plan?.model_id ?? '')
 const models = ref<string[]>([])
 const supportsCodex = props.accounts.length > 0 && props.accounts.every(a => a.platform === 'openai')
+const showCodexContext = computed(() => form.value.use_codex && (!!props.plan || props.accounts.some(a => a.platform === 'openai')))
 const error = ref('')
 const saving = ref(false)
 

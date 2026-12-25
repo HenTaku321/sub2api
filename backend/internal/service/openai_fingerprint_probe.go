@@ -50,8 +50,7 @@ type fingerprintSample struct {
 	Diagnostic   *TestDiagnostic `json:"diagnostic,omitempty"`
 }
 
-// Use a distinct, substantial prefix for each run. Each challenge branches
-// from this same conversation, without copying earlier number sequences.
+// Supply a shared prefix only when the round has no filled Codex template.
 func fingerprintWarmupPrompt() string {
 	var b strings.Builder
 	pick := func(options ...string) string { return options[rand.IntN(len(options))] }
@@ -80,8 +79,12 @@ func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, creden
 
 	var history []openAITestMessage
 	if target.warmup {
-		prompt := fingerprintWarmupPrompt()
-		warmup := fingerprintJob{messages: []openAITestMessage{{Role: "user", Content: prompt}}}
+		// newFingerprintRequest already prepends the filled template. In that
+		// case the warmup needs no extra prompt, just the prefix itself.
+		var warmup fingerprintJob
+		if target.codexInput == nil || len(target.codexInput.prefix) == 0 {
+			warmup.messages = []openAITestMessage{{Role: "user", Content: fingerprintWarmupPrompt()}}
+		}
 		err = s.runFingerprintBatch(c, account, credentials, target, []fingerprintJob{warmup}, func(result fingerprintReply) error {
 			if result.err != nil {
 				return fmt.Errorf("Dubias warmup: %w", result.err)

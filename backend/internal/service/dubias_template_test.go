@@ -188,7 +188,7 @@ func TestDubiasTemplateRoundIsolationAndRetry(t *testing.T) {
 		}
 		messages := root.Get("input").Array()
 		if i == 0 {
-			require.Len(t, messages, 5)
+			require.Len(t, messages, 4, "warmup should send only the filled template")
 			require.Equal(t, "developer", messages[0].Get("role").String())
 			require.False(t, messages[0].Get("type").Exists())
 			require.Len(t, messages[1].Get("content").Array(), 2)
@@ -197,19 +197,47 @@ func TestDubiasTemplateRoundIsolationAndRetry(t *testing.T) {
 			warmup = messages
 			continue
 		}
-		require.Len(t, messages, 7)
+		require.Len(t, messages, len(warmup)+2)
 		for j, msg := range warmup {
 			require.JSONEq(t, msg.Raw, messages[j].Raw)
 		}
-		require.Equal(t, "warmup answer", messages[5].Get("content.0.text").String())
-		require.Equal(t, "user", messages[6].Get("role").String())
-		require.NotEmpty(t, messages[6].Get("content.0.text").String())
+		reply, challenge := messages[len(warmup)], messages[len(warmup)+1]
+		require.Equal(t, "assistant", reply.Get("role").String())
+		require.Equal(t, "output_text", reply.Get("content.0.type").String())
+		require.Equal(t, "warmup answer", reply.Get("content.0.text").String())
+		require.Equal(t, "user", challenge.Get("role").String())
+		require.NotEmpty(t, challenge.Get("content.0.text").String())
 		if i == 2 {
 			failed = string(raw)
 		}
 		if i == 4 {
 			require.JSONEq(t, failed, string(raw))
 		}
+	}
+}
+
+func TestDubiasTemplateFallbackWarmup(t *testing.T) {
+	svc, up := newFingerprintTestService(dubiasTestAccount(), newJSONResponse(200, `{"output_text":"warmup answer"}`),
+		validFingerprintResponse(), validFingerprintResponse(), validFingerprintResponse())
+	svc.SetOpenAIGatewayService(&OpenAIGatewayService{})
+	run := svc.runDubias(t.Context(), &DubiasPlan{AccountID: 1, ModelID: "gpt-5.4", DubiasOptions: DubiasOptions{UseCodex: true, Warmup: true}})
+	require.Equal(t, "scored", run.Status, run.Error)
+	require.Equal(t, &DubiasContext{Source: "fallback", Reason: "waiting"}, run.CodexContext)
+	require.Len(t, up.requests, 1+fingerprintSamples)
+	var prompt string
+	for i, req := range up.requests {
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		messages := gjson.GetBytes(body, "input").Array()
+		if i == 0 {
+			require.Len(t, messages, 1)
+			prompt = messages[0].Get("content.0.text").String()
+			require.Contains(t, prompt, "I am reviewing accessibility work")
+			continue
+		}
+		require.Len(t, messages, 3)
+		require.Equal(t, prompt, messages[0].Get("content.0.text").String())
+		require.Equal(t, "warmup answer", messages[1].Get("content.0.text").String())
 	}
 }
 
