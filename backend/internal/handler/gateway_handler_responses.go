@@ -238,6 +238,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatResponses) {
 			return
 		}
+	} else if h.rejectGatewayCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatResponses) {
+		return
 	}
 	poolDenials := newCompositePoolPlatformDenials()
 

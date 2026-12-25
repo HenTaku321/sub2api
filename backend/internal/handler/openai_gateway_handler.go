@@ -5308,6 +5308,13 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 			cancel()
 		}
 	}
+	promptExcerpt := service.ExtractPostModerationAuditText(
+		service.InferContentModerationProtocol(inboundEndpoint, cyberBlockBody),
+		cyberBlockBody,
+	)
+	recordProvider := mark.EffectiveProvider(accountPlatform)
+	recordAction := mark.EffectiveAction()
+	recordCategory := mark.EffectiveCategory()
 	if opsSvc != nil {
 		entry := buildCyberPolicyOpsErrorEntry(opsMeta, mark)
 		entry.ErrorMessage = service.CyberOpsMessage(account, mark)
@@ -5351,7 +5358,11 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				GroupID:         groupID,
 				GroupName:       groupName,
 				Endpoint:        inboundEndpoint,
+				Provider:        recordProvider,
+				Action:          recordAction,
+				Category:        recordCategory,
 				Model:           model,
+				Prompt:          promptExcerpt,
 				UpstreamMessage: mark.Message,
 				UpstreamBody:    mark.Body,
 				UpstreamStatus:  mark.UpstreamStatus,
