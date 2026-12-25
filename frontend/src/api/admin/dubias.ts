@@ -33,6 +33,10 @@ export interface FingerprintResult {
   used_outputs: number
   results: { display_name: string; probability: number | null }[]
 }
+export interface DubiasCursor {
+  plans: number
+  references: number
+}
 export interface DubiasStatus {
   timezone: string
   codex_version: string
@@ -84,6 +88,16 @@ export interface DubiasPlan extends DubiasOptions {
 const base = '/admin/dubias'
 const plans = base + '/plans'
 export const dubiasAPI = {
+  changes: async (cursor: DubiasCursor | undefined, signal: AbortSignal) => {
+    const { data } = await apiClient.get<DubiasCursor>(base + '/changes', {
+      params: { ...cursor }, signal, timeout: cursor ? 30000 : 5000
+    })
+    // An older deployment or proxy can return an HTML fallback instead of a cursor.
+    if (!Number.isSafeInteger(data?.plans) || !Number.isSafeInteger(data?.references)) {
+      throw new Error('Invalid Dubias change cursor')
+    }
+    return data
+  },
   status: async () => (await apiClient.get<DubiasStatus>(base + '/status')).data,
   refresh: async () => (await apiClient.post<DubiasStatus>(base + '/refresh')).data,
   list: async (page: number, page_size: number, search: string, opts?: FetchOptions) =>

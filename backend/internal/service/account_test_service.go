@@ -421,10 +421,13 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 	bindAccountTestPlatform(c, account)
 	if normalizeAccountTestMode(mode) == AccountTestModeFingerprint {
-		if !account.IsOpenAI() || account.IsSyntheticUITest() {
-			return s.sendErrorAndEnd(c, "Model fingerprinting requires an OpenAI text account")
+		if account.IsSyntheticUITest() || !supportsDubiasPlatform(account) {
+			return s.sendErrorAndEnd(c, "Model fingerprinting requires a supported text account")
 		}
-		return s.testOpenAIAccountConnection(c, account, modelID, prompt, AccountTestModeFingerprint, testOpts)
+		if account.IsOpenAI() {
+			return s.testOpenAIAccountConnection(c, account, modelID, prompt, AccountTestModeFingerprint, testOpts)
+		}
+		return s.testNativeFingerprintConnection(c, account, modelID, testOpts)
 	}
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
@@ -935,6 +938,85 @@ func (s *AccountTestService) newResponsesTestRequest(ctx context.Context, creden
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 	return req, nil
+}
+
+func supportsDubiasPlatform(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	switch account.Platform {
+	case PlatformOpenAI:
+		return account.Type == AccountTypeOAuth || account.Type == AccountTypeSetupToken || account.Type == AccountTypeAPIKey
+	case PlatformAnthropic:
+		return account.Type == AccountTypeOAuth || account.Type == AccountTypeAPIKey
+	case PlatformGemini:
+		return account.Type == AccountTypeOAuth || account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount
+	default:
+		return false
+	}
+}
+
+func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, account *Account, modelID string, options AccountTestOptions) error {
+	credentials := account
+	if account.IsCredentialShadow() {
+		resolved, err := resolveCredentialAccount(c.Request.Context(), s.accountRepo, account)
+		if err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+		credentials = resolved
+	}
+	model := strings.TrimSpace(modelID)
+	if model == "" {
+		if account.IsAnthropic() {
+			model = claude.DefaultTestModel
+		} else {
+			model = geminiDefaultTestModel(account)
+		}
+	}
+	model = account.GetMappedModel(model)
+	if isOpenAIImageModel(model) || strings.Contains(strings.ToLower(model), "image") {
+		return s.sendErrorAndEnd(c, "Model fingerprinting requires a text model")
+	}
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+	target := openAIFingerprintTarget{model: model, platform: account.Platform, warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent, requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry}
+	if account.IsAnthropic() {
+		if credentials.IsOAuth() {
+			if s.claudeTokenProvider == nil {
+				return s.sendErrorAndEnd(c, "Claude token provider not configured")
+			}
+			token, err := s.claudeTokenProvider.GetAccessToken(c.Request.Context(), credentials)
+			if err != nil {
+				return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to get access token: %s", err))
+			}
+			target.token, target.url = token, testClaudeAPIURL
+		} else {
+			target.token = credentials.GetCredential("api_key")
+			base := credentials.GetBaseURL()
+			if base == "" {
+				base = "https://api.anthropic.com"
+			}
+			normalized, err := s.validateUpstreamBaseURL(base)
+			if err != nil {
+				return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err))
+			}
+			target.url = buildAnthropicMessagesURL(normalized)
+		}
+	} else {
+		target.url = strings.TrimSpace(credentials.GetCredential("base_url"))
+		if target.url == "" {
+			target.url = "https://generativelanguage.googleapis.com"
+		}
+		normalized, err := s.validateUpstreamBaseURL(target.url)
+		if err != nil {
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err))
+		}
+		target.url = normalized
+	}
+	return s.testOpenAIFingerprint(c, account, credentials, target)
 }
 
 // testOpenAIAccountConnection tests an OpenAI account's connection

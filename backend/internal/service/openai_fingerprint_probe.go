@@ -12,6 +12,7 @@ import (
 	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/dubias"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -27,6 +28,7 @@ const (
 type openAIFingerprintTarget struct {
 	url, token, model  string
 	chat, codex        bool
+	platform           string
 	warmup, concurrent bool
 	requestedModel     string
 	adminID            int64
@@ -285,6 +287,12 @@ func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, creden
 }
 
 func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.Context, account, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
+	if account.Platform == PlatformAnthropic {
+		return s.newAnthropicFingerprintRequest(ctx, credentials, target, messages)
+	}
+	if account.Platform == PlatformGemini {
+		return s.newGeminiFingerprintRequest(ctx, credentials, target, messages)
+	}
 	payload := gin.H{"model": target.model, "stream": true}
 	if target.chat {
 		payload["messages"] = messages
@@ -306,6 +314,165 @@ func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.C
 		return newChatTestRequest(c, ctx, account, target.url, target.token, body)
 	}
 	return s.newResponsesTestRequest(ctx, credentials, target.url, target.token, body, target.codex)
+}
+
+func (s *AccountTestService) newAnthropicFingerprintRequest(ctx context.Context, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
+	type wireMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	converted := make([]wireMessage, 0, len(messages))
+	for _, item := range messages {
+		converted = append(converted, wireMessage{Role: item.Role, Content: item.Content})
+	}
+	body, err := json.Marshal(map[string]any{"model": target.model, "messages": converted, "max_tokens": 2048, "stream": true})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.url, strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	for key, value := range claude.DefaultHeaders() {
+		req.Header.Set(key, value)
+	}
+	if credentials.IsOAuth() {
+		req.Header.Set("Authorization", "Bearer "+target.token)
+		req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
+	} else {
+		req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+		setAnthropicAPIKeyAuthHeader(req.Header, credentials, target.token, credentials.GetBaseURL())
+	}
+	credentials.ApplyHeaderOverrides(ctx, req.Header)
+	return req, nil
+}
+
+func (s *AccountTestService) newGeminiFingerprintRequest(ctx context.Context, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
+	type part struct {
+		Text string `json:"text"`
+	}
+	type content struct {
+		Role  string `json:"role"`
+		Parts []part `json:"parts"`
+	}
+	contents := make([]content, 0, len(messages))
+	for _, item := range messages {
+		role := "user"
+		if item.Role == "assistant" {
+			role = "model"
+		}
+		contents = append(contents, content{Role: role, Parts: []part{{Text: item.Content}}})
+	}
+	body, err := json.Marshal(map[string]any{"contents": contents, "generationConfig": map[string]any{"temperature": 0.7, "maxOutputTokens": 2048}})
+	if err != nil {
+		return nil, err
+	}
+	var req *http.Request
+	switch credentials.Type {
+	case AccountTypeAPIKey:
+		req, err = s.buildGeminiAPIKeyRequest(ctx, credentials, target.model, body)
+	case AccountTypeOAuth:
+		req, err = s.buildGeminiOAuthRequest(ctx, credentials, target.model, body)
+	case AccountTypeServiceAccount:
+		req, err = s.buildGeminiServiceAccountRequest(ctx, credentials, target.model, body)
+	default:
+		err = fmt.Errorf("unsupported Gemini account type: %s", credentials.Type)
+	}
+	if err != nil {
+		return nil, err
+	}
+	credentials.ApplyHeaderOverrides(ctx, req.Header)
+	return req, nil
+}
+
+func parseAnthropicFingerprintReply(body []byte, sample *fingerprintSample, diag *TestDiagnostic) (string, error) {
+	var out strings.Builder
+	failed, completed := false, false
+	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		dataLine, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		data := []byte(strings.TrimSpace(dataLine))
+		if len(data) == 0 {
+			continue
+		}
+		if string(data) == "[DONE]" {
+			completed = true
+			continue
+		}
+		root := gjson.ParseBytes(data)
+		if root.Get("type").String() == "error" || root.Get("error").Exists() {
+			diag.parse(data)
+			failed = true
+			continue
+		}
+		switch root.Get("type").String() {
+		case "message_start":
+			sample.readUsage(root.Get("message.usage"))
+		case "content_block_delta":
+			out.WriteString(root.Get("delta.text").String())
+		case "message_delta":
+			sample.readUsage(root.Get("usage"))
+		case "message_stop":
+			completed = true
+		}
+	}
+	if failed {
+		return "", diag
+	}
+	if !completed {
+		diag.Message = "upstream stream ended before completion"
+		return "", diag
+	}
+	return out.String(), nil
+}
+
+func parseGeminiFingerprintReply(body []byte, sample *fingerprintSample, diag *TestDiagnostic) (string, error) {
+	var out strings.Builder
+	completed := false
+	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "data:"))
+		if line == "" || line == "[DONE]" {
+			continue
+		}
+		root := gjson.Parse(line)
+		if root.Get("error").Exists() {
+			diag.parse([]byte(line))
+			return "", diag
+		}
+		candidates := root.Get("candidates")
+		if !candidates.IsArray() {
+			candidates = root.Get("response.candidates")
+		}
+		for _, candidate := range candidates.Array() {
+			for _, item := range candidate.Get("content.parts").Array() {
+				out.WriteString(item.Get("text").String())
+			}
+			if candidate.Get("finishReason").String() != "" {
+				completed = true
+			}
+		}
+		usage := root.Get("usageMetadata")
+		if !usage.Exists() {
+			usage = root.Get("response.usageMetadata")
+		}
+		if usage.Get("promptTokenCount").Type == gjson.Number {
+			n := int(usage.Get("promptTokenCount").Int())
+			sample.InputTokens = &n
+		}
+		if usage.Get("cachedContentTokenCount").Type == gjson.Number {
+			n := int(usage.Get("cachedContentTokenCount").Int())
+			sample.CachedTokens = &n
+		}
+	}
+	if !completed {
+		diag.Message = "upstream stream ended before completion"
+		return "", diag
+	}
+	return out.String(), nil
 }
 
 // Every upstream request, including warmup, competes for the same slots as
@@ -407,7 +574,12 @@ func (s *AccountTestService) requestFingerprintSample(req *http.Request, account
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
+	var resp *http.Response
+	if account.IsOpenAI() {
+		resp, err = s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
+	} else {
+		resp, err = s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+	}
 	if err != nil {
 		return "", diag.transport(err)
 	}
@@ -428,6 +600,12 @@ func (s *AccountTestService) requestFingerprintSample(req *http.Request, account
 			diag.Message = "upstream response exceeded the size limit"
 		}
 		return "", diag
+	}
+	if account.Platform == PlatformAnthropic {
+		return parseAnthropicFingerprintReply(data, sample, diag)
+	}
+	if account.Platform == PlatformGemini {
+		return parseGeminiFingerprintReply(data, sample, diag)
 	}
 	return parseFingerprintReply(data, sample, diag)
 }

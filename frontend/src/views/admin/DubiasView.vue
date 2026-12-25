@@ -58,6 +58,7 @@
             {{ t('common.refresh') }}
           </button>
         </div>
+        <p v-if="view === 'plans' && planError && planRows.length" role="alert" class="mt-2 text-sm text-rose-600 dark:text-rose-400">{{ planError }}</p>
       </template>
       <template #table>
         <DataTable v-if="view === 'plans'" :columns="planColumns" :data="planRows" :loading="planLoading && !planRows.length">
@@ -138,13 +139,18 @@
     <DubiasPlanDialog v-if="editing" :accounts="picked" :plan="edited" :timezone="info?.timezone" @saved="saved" @close="editing = false" />
     <ConfirmDialog :show="!!removing" danger :title="t('common.delete')" :message="t(ns + 'remove', { name: removing?.account_name, model: removing?.model_id })" @cancel="removing = undefined" @confirm="removePlan" />
     <BaseDialog :show="!!opened" width="wide" :title="t(ns + 'history') + ' · ' + (opened?.account_name || '') + ' / ' + (opened?.model_id || '')" @close="closeHistory">
-      <p v-if="historyLoading">{{ t('common.loading') }}</p>
+      <p v-if="historyLoading && !runs.length">{{ t('common.loading') }}</p>
       <p v-else-if="historyError" role="alert" class="text-rose-600 dark:text-rose-400">{{ historyError }}</p>
       <p v-else-if="!runs.length">{{ t('empty.noData') }}</p>
+      <p v-else class="mb-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t(ns + 'historyHint') }}</p>
       <details v-for="(run, i) in runs" :key="run.started_at" :open="i === 0" class="mb-3 rounded-xl border border-gray-200 p-3 text-sm dark:border-dark-600">
-        <summary class="cursor-pointer" :class="tone(run)">{{ time(run.started_at) }} · {{ summary(run) }} · {{ run.elapsed_ms }} ms</summary>
+        <summary class="cursor-pointer leading-relaxed [overflow-wrap:anywhere]" :class="tone(run)">
+          <span class="whitespace-nowrap tabular-nums">{{ time(run.started_at) }}</span> ·
+          {{ summary(run, true) }} ·
+          <span class="whitespace-nowrap tabular-nums" :title="run.elapsed_ms + ' ms'">{{ t(ns + 'elapsed') }} {{ duration(run.elapsed_ms) }}</span>
+        </summary>
         <div class="mt-3 space-y-2">
-          <p v-if="run.previous && (run.bank_changed || run.family_changed || run.model_changed)" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'previous') }} {{ run.previous.display_name }} · {{ run.previous.family }} · {{ date(run.previous.built_at) }} {{ run.bank_changed ? t(ns + 'bankChanged') : '' }}</p>
+          <p v-if="run.previous && (run.bank_changed || run.family_changed || run.model_changed)" class="text-xs text-amber-700 dark:text-amber-300">{{ t(ns + 'previous') }} {{ run.previous.display_name }} · {{ run.previous.family }} · {{ date(run.previous.built_at) }}</p>
           <DubiasReport :samples="run.samples" :ranking="run.ranking" :error="run.error" :diagnostic="run.diagnostic" fingerprint />
         </div>
       </details>
@@ -159,7 +165,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
@@ -171,8 +177,8 @@ import Icon from '@/components/icons/Icon.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import { useTableLoader } from '@/composables/useTableLoader'
-import type { AccountListItem } from '@/types'
-import { dubiasAPI, type DubiasPlan, type DubiasStatus, type DubiasRun } from '@/api/admin/dubias'
+import type { AccountListItem, BasePaginationResponse } from '@/types'
+import { dubiasAPI, type DubiasCursor, type DubiasPlan, type DubiasStatus, type DubiasRun } from '@/api/admin/dubias'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -197,7 +203,7 @@ const { items: accounts, params, pagination, loading, load, reload, handlePageCh
     failed.value = false
     try {
       return await adminAPI.accounts.list(page, size, {
-        platform: 'openai', lite: '1', include_scheduler_score: '0', search: filters.search.trim(),
+        lite: '1', include_scheduler_score: '0', search: filters.search.trim(),
         sort_by: 'name', sort_order: 'asc'
       }, options)
     } catch (error) {
@@ -228,12 +234,15 @@ const historyPage = ref(1)
 const historyPages = ref(1)
 const historyLoading = ref(false)
 let historyRequest = 0
+const pending = reactive({ plans: false, history: false, status: false })
 const planColumns = computed(() => ['target', 'schedule', 'prediction', 'status', 'actions'].map(key => ({
   key, label: key === 'status' || key === 'actions' ? t('common.' + key) : t(ns + key)
 })))
 const plans = useTableLoader<DubiasPlan, { search: string }>({
   initialParams: { search: '' },
-  fetchFn: async (page, size, params, opts) => {
+  fetchFn: async (page, size, params, opts): Promise<BasePaginationResponse<DubiasPlan>> => {
+    const background = pending.plans
+    pending.plans = false
     try {
       const result = await dubiasAPI.list(page, size, params.search.trim(), opts)
       planError.value = ''
@@ -241,6 +250,7 @@ const plans = useTableLoader<DubiasPlan, { search: string }>({
     } catch (e) {
       if (opts?.signal?.aborted) throw e
       planError.value = extractApiErrorMessage(e, t('common.error'))
+      if (background) return { items: planRows.value, ...plans.pagination }
       return { items: [], total: 0, page, page_size: size, pages: 0 }
     }
   }
@@ -255,18 +265,45 @@ const busy = (p: DubiasPlan) => saving.value || p.running || p.queued
 const tone = (r?: DubiasRun) => {
   if (!r) return 'text-gray-500'
   if (r.status === 'failed') return 'text-rose-600 dark:text-rose-400'
-  if (r.model_changed || r.family_changed || r.status !== 'scored') return 'text-amber-700 dark:text-amber-300'
+  if (r.model_changed || r.family_changed || r.bank_changed || r.status !== 'scored') return 'text-amber-700 dark:text-amber-300'
   return 'text-emerald-700 dark:text-emerald-400'
 }
-function summary(r?: DubiasRun) {
+function duration(ms: number) {
+  if (ms < 1000) return ms + ' ms'
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return t(ns + 'seconds', { seconds: (ms / 1000).toFixed(1) })
+  return t(ns + 'minutesSeconds', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
+}
+
+function summary(r?: DubiasRun, inHistory = false) {
   if (!r) return t(ns + 'pending')
-  if (r.status === 'failed') return r.diagnostic?.http_status && r.diagnostic.http_status >= 300 ? 'HTTP ' + r.diagnostic.http_status : t(ns + 'failed')
-  if (r.status === 'partial') return t(ns + 'partial', { count: r.ranking?.used_outputs, candidate: r.ranking?.results[0]?.display_name })
-  const changes = []
-  if (r.model_changed) changes.push(t(ns + 'modelChanged'))
-  if (r.family_changed) changes.push(t(ns + 'familyChanged'))
-  if (changes.length) return changes.join(' · ')
-  return t(ns + (r.status === 'scored' ? 'scored' : 'insufficient'))
+  if (r.status === 'failed') {
+    const http = r.diagnostic?.http_status
+    return t(ns + 'failed') + (http && http >= 300 ? ' · HTTP ' + http : '')
+  }
+  if (r.status === 'not_model') return t(ns + 'noMatch')
+  const best = r.ranking?.results?.[0]
+  if (!best?.display_name) return t(ns + 'insufficient')
+  if (r.status === 'partial') {
+    return t(ns + 'partial', { count: r.ranking?.used_outputs, candidate: best.display_name })
+  }
+  if (r.status !== 'scored') return t(ns + 'insufficient')
+
+  // The plan table already has a prediction column. History needs the result on each row.
+  const parts = []
+  if (r.model_changed) {
+    parts.push(t(ns + 'modelChanged', { previous: r.previous?.display_name || '—', candidate: best.display_name }))
+  } else if (inHistory) {
+    parts.push(t(ns + 'closest', { candidate: best.display_name }))
+  }
+  if (inHistory && best.probability != null) {
+    parts.push(t(ns + 'probability', { value: (best.probability * 100).toFixed(2) }))
+  }
+  if (r.family_changed) {
+    parts.push(t(ns + 'familyChanged', { previous: r.previous?.family || '—', family: r.ranking?.family || '—' }))
+  }
+  if (inHistory && r.bank_changed) parts.push(t(ns + 'bankChanged'))
+  return parts.join(' · ') || t(ns + 'scored')
 }
 function showError(e: unknown) { app.showError(extractApiErrorMessage(e, t('common.error'))) }
 function pick(row: AccountListItem) {
@@ -313,21 +350,27 @@ function removePlan() {
 }
 function closeHistory() {
   historyRequest++
+  pending.history = false
+  historyLoading.value = false
   opened.value = undefined
   runs.value = []
 }
-async function history(p: DubiasPlan, page = 1) {
+async function history(p: DubiasPlan, page = 1, silent = false) {
+  pending.history = false
   const req = ++historyRequest
   opened.value = p
   historyLoading.value = true
-  historyError.value = ''
-  runs.value = []
-  historyPages.value = 1
+  historyPage.value = page
+  if (!silent) {
+    historyError.value = ''
+    runs.value = []
+    historyPages.value = 1
+  }
   try {
     const res = await dubiasAPI.history(p.id, page)
     if (req !== historyRequest) return
+    historyError.value = ''
     historyPages.value = res.pages
-    historyPage.value = page
     runs.value = res.items
   } catch (e) {
     if (req === historyRequest) historyError.value = extractApiErrorMessage(e, t('common.error'))
@@ -337,6 +380,7 @@ async function history(p: DubiasPlan, page = 1) {
 }
 async function loadStatus(force = false) {
   if (checking.value) return
+  pending.status = false
   checking.value = true
   try {
     info.value = force ? await dubiasAPI.refresh() : await dubiasAPI.status()
@@ -347,18 +391,62 @@ async function loadStatus(force = false) {
   } finally { checking.value = false }
 }
 function refresh() { void loadStatus(); void plans.load() }
-let timer: ReturnType<typeof setInterval>
-onMounted(() => {
-  refresh()
-  let ticks = 0
-  timer = setInterval(() => {
-    if (document.hidden) return
-    ticks++
-    if (bank.value?.checking || ticks % 20 === 0) void loadStatus()
-    if (!editing.value && !opened.value && !removing.value && view.value === 'plans' && !planLoading.value && (planRows.value.some(p => p.queued || p.running) || ticks % 20 === 0)) void plans.load()
-  }, 3000)
+
+// Clear each flag when its read starts. A change during that read queues one
+// more refresh, without cancelling pagination or interrupting an open editor.
+watchEffect(() => {
+  if (pending.plans && !planLoading.value && !editing.value && !removing.value && !saving.value) void plans.load()
+  if (pending.history && opened.value && !historyLoading.value) void history(opened.value, historyPage.value, true)
+  if (pending.status && !checking.value) void loadStatus()
 })
-onBeforeUnmount(() => { clearInterval(timer); historyRequest++ })
+
+let subscription: AbortController | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
+function disconnect() {
+  subscription?.abort()
+  clearTimeout(timer)
+  pending.plans = false
+  pending.history = false
+  pending.status = false
+}
+function syncVisibility() {
+  disconnect()
+  if (document.hidden) return
+  subscription = new AbortController()
+  const { signal } = subscription
+  let cursor: DubiasCursor | undefined
+  let lastSync = 0
+  let retry = 3000
+  async function poll() {
+    // Acquire the cursor before reading snapshots so changes during the first
+    // load are visible to the next request. Reconnect from scratch on error.
+    const next = await dubiasAPI.changes(cursor, signal).catch(() => undefined)
+    if (signal.aborted) return
+    const now = Date.now()
+    // Notifications are process-local. Reconcile writes by other instances,
+    // expired leases and Codex version changes at a much lower frequency.
+    const sync = !cursor || !next || now - lastSync >= 60000
+    if (sync) lastSync = now
+    const plansChanged = sync || next?.plans !== cursor?.plans
+    if (plansChanged || planError.value) pending.plans = view.value === 'plans'
+    if (plansChanged || historyError.value) pending.history = !!opened.value
+    if (sync || next?.references !== cursor?.references || statusError.value) pending.status = true
+    cursor = next
+    // Bound request frequency even if writes arrive in rapid bursts.
+    timer = setTimeout(poll, next ? 500 : retry)
+    retry = next ? 3000 : Math.min(30000, retry * 2)
+  }
+  void poll()
+}
+onMounted(() => {
+  syncVisibility()
+  document.addEventListener('visibilitychange', syncVisibility)
+})
+onBeforeUnmount(() => {
+  disconnect()
+  document.removeEventListener('visibilitychange', syncVisibility)
+  historyRequest++
+})
 </script>
 
 <style scoped>

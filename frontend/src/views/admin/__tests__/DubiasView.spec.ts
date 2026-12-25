@@ -1,23 +1,22 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { createI18n } from 'vue-i18n'
+import zh from '@/i18n/locales/zh'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DubiasView from '../DubiasView.vue'
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 
-const { list, plans, status, create, refresh, history } = vi.hoisted(() => ({
-  list: vi.fn(), plans: vi.fn(), status: vi.fn(), create: vi.fn(), refresh: vi.fn(), history: vi.fn()
+const { list, plans, status, create, refresh, history, changes } = vi.hoisted(() => ({
+  list: vi.fn(), plans: vi.fn(), status: vi.fn(), create: vi.fn(), refresh: vi.fn(), history: vi.fn(), changes: vi.fn()
 }))
 vi.mock('@/api/admin', () => ({ adminAPI: { accounts: { list, getAvailableModels: async () => [] } } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
-vi.mock('@/api/admin/dubias', () => ({ dubiasAPI: { list: plans, status, create, refresh, history } }))
-vi.mock('vue-i18n', async () => ({
-  ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
-  useI18n: () => ({ t: (key: string, args?: { count?: number }) => args?.count ? key + args.count : key })
-}))
+vi.mock('@/api/admin/dubias', () => ({ dubiasAPI: { list: plans, status, create, refresh, history, changes } }))
 vi.mock('@/composables/usePersistedPageSize', () => ({ getPersistedPageSize: () => 20 }))
 
 function mountView() {
-  return mount(DubiasView, { global: { stubs: {
+  const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
+  return mount(DubiasView, { global: { plugins: [i18n], stubs: {
     AppLayout: { template: '<div><slot /></div>' },
     TablePageLayout: { template: '<div><slot name="actions" /><slot name="filters" /><slot name="table" /></div>' },
     DataTable: {
@@ -32,12 +31,132 @@ function mountView() {
 }
 
 describe('DubiasView', () => {
-  it('searches OpenAI accounts and opens the dedicated test on demand', async () => {
+  const data = { codex_version: '0.178.0', codex_source: 'synced', timezone: 'UTC', references: { built_at: '2026-12-14', embedded_at: '2026-12-11', source: 'online', model_count: 83 } }
+  const cursor = { plans: 0, references: 0 }
+  let hidden = false
+  beforeEach(() => {
+    vi.clearAllMocks()
+    hidden = false
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    changes.mockReset().mockResolvedValue(cursor)
     plans.mockResolvedValue({ items: [], total: 0, pages: 1 })
-    const data = { codex_version: '0.178.0', codex_source: 'synced', timezone: 'UTC', references: { built_at: '2026-12-14', embedded_at: '2026-12-11', source: 'online', model_count: 83 } }
     status.mockResolvedValue(data)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('refreshes the plan list and open history separately from reference changes, not on idle replies', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const row = { id: 9, account_name: 'Demo', model_id: 'gpt-test', queued: true }
+    plans.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    history.mockResolvedValue({ items: [], total: 12, pages: 2 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(changes).toHaveBeenCalledWith(undefined, expect.any(AbortSignal))
+      await (wrapper.vm as any).history(row, 2)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(changes).toHaveBeenLastCalledWith(cursor, expect.any(AbortSignal))
+      expect(plans).toHaveBeenCalledOnce()
+      expect(history).toHaveBeenCalledOnce()
+      expect(status).toHaveBeenCalledOnce()
+
+      changes.mockResolvedValue({ plans: 1, references: 0 })
+      plans.mockResolvedValue({ items: [{ ...row, queued: false, running: true }], total: 1, pages: 1 })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(plans).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('检测中')
+      expect(history).toHaveBeenCalledTimes(2)
+      expect(history).toHaveBeenLastCalledWith(9, 2)
+      expect(status).toHaveBeenCalledOnce()
+
+      changes.mockResolvedValue({ plans: 1, references: 2 })
+      status.mockResolvedValue({ ...data, references: { ...data.references, model_count: 84 } })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(status).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('84 个模型')
+      expect(plans).toHaveBeenCalledTimes(2)
+      expect(history).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('reconciles an idle cursor and keeps the previous rows on a failed background read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const row = { id: 9, account_name: 'Demo', model_id: 'gpt-test', queued: true }
+    plans.mockResolvedValue({ items: [row], total: 1, pages: 1 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      plans.mockRejectedValueOnce(new Error('offline'))
+      vi.setSystemTime(Date.now() + 60000)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(plans).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('排队中')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(plans).toHaveBeenCalledTimes(3)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(status).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps a reference invalidation received during a pending read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let finish!: (value: typeof data) => void
+    status.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      changes.mockResolvedValue({ plans: 0, references: 1 })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(status).toHaveBeenCalledOnce()
+      finish(data)
+      await flushPromises()
+      expect(status).toHaveBeenCalledTimes(2)
+      expect(plans).toHaveBeenCalledOnce()
+    } finally { wrapper.unmount() }
+  })
+
+  it('falls back to snapshots, backs off, and cancels long polls when hidden or unmounted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    changes.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountView()
+    let resumed!: AbortSignal
+    try {
+      await flushPromises()
+      expect(plans).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(changes).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(plans).toHaveBeenCalledTimes(2)
+      changes.mockImplementationOnce((_: unknown, signal: AbortSignal) => new Promise(resolve => {
+        signal.addEventListener('abort', () => resolve({ plans: 1, references: 1 }), { once: true })
+      }))
+      await vi.advanceTimersByTimeAsync(500)
+      const signal = changes.mock.calls[2][1] as AbortSignal
+      expect(signal.aborted).toBe(false)
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(signal.aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(changes).toHaveBeenCalledTimes(3)
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(changes).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal))
+      expect(plans).toHaveBeenCalledTimes(3)
+      resumed = changes.mock.calls[3][1]
+    } finally { wrapper.unmount() }
+    expect(resumed.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(changes).toHaveBeenCalledTimes(4)
+  })
+
+  it('searches accounts and opens the dedicated test on demand', async () => {
     refresh.mockResolvedValue({ ...data, references: { ...data.references, checking: true } })
-    const row = { id: 42, name: 'test', platform: 'openai', type: 'apikey' }
+    const row = { id: 42, name: 'test', platform: 'openai', type: 'apikey', status: 'active' }
     list.mockResolvedValue({ items: [row, { ...row, id: 43 }, { ...row, id: 44, type: 'bedrock' }], total: 2, pages: 1 })
     const wrapper = mountView()
     await flushPromises()
@@ -46,18 +165,19 @@ describe('DubiasView', () => {
     expect(wrapper.text()).toContain('2026-12-14')
     const bank = wrapper.get('[aria-labelledby="dubias-bank"]')
     const codex = wrapper.get('[aria-labelledby="dubias-codex"]')
-    expect(bank.get('strong').element.parentElement?.textContent).toContain('dubias.models83')
+    expect(bank.get('strong').element.parentElement?.textContent).toContain('83 个模型')
     expect(codex.text()).toContain('0.178.0')
-    expect(codex.text()).toContain('dubias.synced')
+    expect(codex.text()).toContain('自动同步')
     expect(codex.find('button').exists()).toBe(false)
     await bank.get('button').trigger('click')
     await flushPromises()
-    expect(bank.text()).toContain('dubias.checking')
-    expect(codex.text()).not.toContain('dubias.checking')
+    expect(bank.text()).toContain('正在检查更新')
+    expect(codex.text()).not.toContain('正在检查更新')
     expect(refresh).toHaveBeenCalledOnce()
     vm.switchView('accounts')
     await flushPromises()
-    expect(list).toHaveBeenCalledWith(1, 20, expect.objectContaining({ platform: 'openai', lite: '1' }), expect.anything())
+    expect(list).toHaveBeenCalledWith(1, 20, expect.objectContaining({ lite: '1' }), expect.anything())
+    expect(list.mock.calls[0][2]).not.toHaveProperty('platform')
     const search = wrapper.getComponent(SearchInput)
     search.vm.$emit('update:modelValue', ' test ')
     search.vm.$emit('search', ' test ')
@@ -65,7 +185,7 @@ describe('DubiasView', () => {
     expect(list).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ search: 'test' }), expect.anything())
     const modal = wrapper.getComponent(AccountTestModal)
     expect(modal.props('show')).toBe(false)
-    const [configure, , unsupported] = wrapper.findAll('button.btn-primary').filter(b => b.text().includes('fingerprint.configure'))
+    const [configure, , unsupported] = wrapper.findAll('button.btn-primary').filter(b => b.text().includes('配置检测'))
     expect(unsupported.attributes('disabled')).toBeDefined()
     await configure.trigger('click')
     expect(modal.props()).toMatchObject({ show: true, fingerprintOnly: true, account: row })
@@ -98,14 +218,17 @@ describe('DubiasView', () => {
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.text()).toContain('Previous model')
-    expect(wrapper.text()).toContain('dubias.lastValid')
-    expect(wrapper.text()).toContain('dubias.partial2')
-    await wrapper.findAll('button').find(b => b.text().includes('dubias.history'))!.trigger('click')
+    expect(wrapper.text()).toContain('显示上次完整评分结果')
+    expect(wrapper.text()).toContain('初步匹配：Tentative model')
+    await wrapper.findAll('button').find(b => b.text().includes('历史记录'))!.trigger('click')
     await flushPromises()
+    const partial = wrapper.get('details > summary').text()
+    expect(partial).toContain('初步匹配：Tentative model（仅 2/3 个样本有效，不计算概率）')
+    expect(partial).not.toContain('→')
     expect(wrapper.get('details').text()).toContain('1. Tentative model')
-    expect(wrapper.get('details').text()).toContain('fingerprint.partial2')
+    expect(wrapper.get('details').text()).toContain('参考排名 · 有效样本 2/3')
     expect(wrapper.get('details details').text()).toContain('upstream_error')
-    expect(wrapper.text()).not.toContain('fingerprint.retrySample')
+    expect(wrapper.text()).not.toContain('重试此条')
     expect(wrapper.get('details').text()).not.toContain('%')
     wrapper.unmount()
   })
@@ -117,29 +240,37 @@ describe('DubiasView', () => {
       samples: [{ sample: 1, candidate: 'First sample' }]
     }
     const scored = {
-      status: 'scored', started_at: '2026-12-15T01:00:00Z', model_changed: true, family_changed: true, bank_changed: true,
+      status: 'scored', started_at: '2026-12-15T01:00:00Z', elapsed_ms: 126938, model_changed: true, family_changed: true, bank_changed: true,
       previous: { display_name: 'Old model', family: 'Old family', built_at: '2026-12-11' },
       ranking: { decision: 'scored', family: 'New family', built_at: '2026-12-14', results: [{ display_name: 'New model', probability: 0.76 }] }
     }
     const row = { id: 3, account_name: 'Demo', model_id: 'gpt-test', last_scored: { display_name: 'New model' }, latest }
     plans.mockResolvedValue({ items: [row], total: 1, pages: 1 })
-    history.mockResolvedValue({ items: [latest, scored], total: 2, pages: 1 })
+    const unchanged = { status: 'scored', started_at: '2026-12-14T01:00:00Z', elapsed_ms: 52087, ranking: scored.ranking, samples: [] }
+    history.mockResolvedValue({ items: [latest, scored, unchanged], total: 3, pages: 1 })
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.text()).toContain('HTTP 429')
     expect(wrapper.text()).toContain('New model')
-    expect(wrapper.text()).toContain('dubias.lastValid')
-    await wrapper.findAll('button').find(b => b.text().includes('dubias.history'))!.trigger('click')
+    expect(wrapper.text()).toContain('显示上次完整评分结果')
+    await wrapper.findAll('button').find(b => b.text().includes('历史记录'))!.trigger('click')
     await flushPromises()
     expect(history).toHaveBeenCalledWith(3, 1)
     const reports = wrapper.findAll('details')
     expect(reports[0].text()).toContain('req-429')
     expect(reports[0].text()).toContain('First sample')
-    expect(reports[1].text()).toContain('dubias.modelChanged')
-    expect(reports[1].text()).toContain('dubias.familyChanged')
-    expect(reports[1].text()).toContain('dubias.bankChanged')
-    expect(reports[1].text()).toContain('Old model')
-    expect(reports[1].text()).toContain('76.00%')
+    expect(reports[0].get('summary').text()).toContain('检测失败 · HTTP 429')
+    const changed = reports[1].get('summary').text()
+    expect(changed).toContain('最相似模型：Old model → New model')
+    expect(changed).toContain('模型家族：Old family → New family')
+    expect(changed).toContain('参考库版本已变化')
+    expect(changed).toContain('匹配概率 76.00%')
+    expect(changed).toContain('耗时 2 分 7 秒')
+    const normal = reports[2].get('summary').text()
+    expect(normal).toContain('最相似模型：New model')
+    expect(normal).toContain('匹配概率 76.00%')
+    expect(normal).not.toContain('→')
+    expect(wrapper.text()).toContain('上次与本次完整评分')
     wrapper.unmount()
   })
 })

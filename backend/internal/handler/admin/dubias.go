@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/dubias"
@@ -26,6 +27,7 @@ func (h *ScheduledTestHandler) RegisterDubias(g *gin.RouterGroup) {
 		}
 	})
 	g.GET("/status", h.dubiasStatus)
+	g.GET("/changes", h.dubiasChanges)
 	g.POST("/refresh", h.dubiasStatus)
 	plans := g.Group("/plans")
 	plans.GET("", h.dubiasList)
@@ -44,6 +46,29 @@ func (h *ScheduledTestHandler) RegisterDubias(g *gin.RouterGroup) {
 	plan.POST("/run", h.dubiasAction)
 	plan.GET("/results", h.dubiasList)
 }
+
+// The first request returns a cursor before the browser reads its snapshots.
+// Subsequent requests wait without holding a database connection. Keep the
+// timeout below the admin client's 30s deadline.
+func (h *ScheduledTestHandler) dubiasChanges(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	s := h.scheduledTestSvc.Dubias
+	plans, plansChanged := s.PlanChanges()
+	refs, refsChanged := dubias.ReferenceChanges()
+	if c.Query("plans") == strconv.FormatUint(plans, 10) && c.Query("references") == strconv.FormatUint(refs, 10) {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case <-plansChanged:
+		case <-refsChanged:
+		case <-time.After(20 * time.Second):
+		}
+		plans, _ = s.PlanChanges()
+		refs, _ = dubias.ReferenceChanges()
+	}
+	response.Success(c, gin.H{"plans": plans, "references": refs})
+}
+
 func (h *ScheduledTestHandler) dubiasStatus(c *gin.Context) {
 	if c.Request.Method == http.MethodPost && !dubias.TriggerCheck() {
 		response.Error(c, 503, "updater unavailable")

@@ -41,6 +41,14 @@ func (s *store) snapshot() UpdateStatus {
 	return st
 }
 
+// The manual trigger and updater may both enter the same check.
+func (s *store) setCheckingLocked(checking bool) {
+	if s.status.Checking != checking {
+		s.status.Checking = checking
+		s.changes.Notify()
+	}
+}
+
 // TriggerCheck coalesces concurrent callers into the single writer's check.
 func TriggerCheck() bool { return references.trigger() }
 func (s *store) trigger() bool {
@@ -50,7 +58,7 @@ func (s *store) trigger() bool {
 		return false
 	}
 	if !s.status.Checking {
-		s.status.Checking = true
+		s.setCheckingLocked(true)
 		select {
 		case s.check <- struct{}{}:
 		default:

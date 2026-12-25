@@ -79,6 +79,7 @@ func TestRefreshAndRestore(t *testing.T) {
 	require.NoError(t, err)
 	before := pinned.BuiltAt()
 	initial := u.store.snapshot()
+	beforeInstall, _ := u.store.changes.Watch()
 	require.Equal(t, "embedded", initial.Source)
 	require.Equal(t, initial.EmbeddedAt, initial.BuiltAt)
 	require.Positive(t, initial.ModelCount)
@@ -101,6 +102,8 @@ func TestRefreshAndRestore(t *testing.T) {
 	require.Equal(t, before, pinned.BuiltAt())
 	require.Equal(t, builtAt, current.BuiltAt())
 	online := u.store.snapshot()
+	afterInstall, _ := u.store.changes.Watch()
+	require.Greater(t, afterInstall, beforeInstall)
 	require.Equal(t, "online", online.Source)
 	require.True(t, online.BuiltAt.After(initial.BuiltAt))
 	require.Equal(t, initial.EmbeddedAt, online.EmbeddedAt)
@@ -245,6 +248,7 @@ func TestManualCheckCoalescesAndRestoresDailyInterval(t *testing.T) {
 	failed := u.store.snapshot()
 	require.Equal(t, "HTTP 503", failed.Error)
 	require.Equal(t, time.Hour, failed.NextCheckAt.Sub(failed.CheckedAt))
+	before, _ := u.store.changes.Watch()
 	require.True(t, u.store.trigger())
 	select {
 	case <-entered:
@@ -255,8 +259,17 @@ func TestManualCheckCoalescesAndRestoresDailyInterval(t *testing.T) {
 		require.True(t, u.store.trigger())
 	}
 	require.True(t, u.store.snapshot().Checking)
+	checking, changed := u.store.changes.Watch()
+	require.Equal(t, before+1, checking, "coalesce notifications for duplicate checks")
 	close(resume)
 	require.Eventually(t, finished, 5*time.Second, time.Millisecond)
+	select {
+	case <-changed:
+	default:
+		t.Fatal("check completion did not wake listeners")
+	}
+	after, _ := u.store.changes.Watch()
+	require.Equal(t, checking+1, after)
 	checked := u.store.snapshot()
 	require.Empty(t, checked.Error)
 	require.Equal(t, 24*time.Hour, checked.NextCheckAt.Sub(checked.CheckedAt))

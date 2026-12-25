@@ -25,8 +25,8 @@
       </div>
       <div class="space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-700">
         <label class="flex items-center gap-2"><input v-model="form.enabled" type="checkbox" />{{ t(ns + 'enable') }}</label>
-        <label class="flex items-center gap-2"><input v-model="form.use_codex" type="checkbox" />{{ t('admin.accounts.openai.useCodex') }}</label>
-        <p v-if="form.use_codex" class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.useCodexHint') }}</p>
+        <label v-if="supportsCodex" class="flex items-center gap-2"><input v-model="form.use_codex" type="checkbox" />{{ t('admin.accounts.openai.useCodex') }}</label>
+        <p v-if="supportsCodex && form.use_codex" class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.useCodexHint') }}</p>
         <label class="flex items-center gap-2"><input v-model="form.fingerprint_warmup" type="checkbox" />{{ t('admin.accounts.openai.fingerprint.warmup') }}</label>
         <label class="flex items-center gap-2"><input v-model="form.fingerprint_concurrent" type="checkbox" />{{ t('admin.accounts.openai.fingerprint.concurrent') }}</label>
       </div>
@@ -61,6 +61,7 @@ const form = ref(dubiasOptions(props.plan))
 const preset = ref(presets[form.value.cron_expression] ? form.value.cron_expression : '')
 const model = ref(props.plan?.model_id ?? '')
 const models = ref<string[]>([])
+const supportsCodex = props.accounts.length > 0 && props.accounts.every(a => a.platform === 'openai')
 const error = ref('')
 const saving = ref(false)
 
@@ -68,7 +69,7 @@ onMounted(async () => {
   if (props.plan || !props.accounts.length) return
   // Suggestions come from the first account. The server validates the entire batch atomically.
   const choices = await adminAPI.accounts.getAvailableModels(props.accounts[0].id).catch(() => [])
-  models.value = choices.map(m => m.id).filter(id => !id.toLowerCase().startsWith('gpt-image-'))
+  models.value = choices.map(m => m.id).filter(id => !/^(gpt-image-|gemini-.*image)/i.test(id))
 })
 async function save() {
   if (saving.value || !model.value) return

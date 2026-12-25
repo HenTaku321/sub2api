@@ -26,6 +26,11 @@ export function dubiasOptions(plan?: DubiasOptions): DubiasOptions {
 }
 
 export function supportsDubias(account: Pick<Account, 'platform' | 'type' | 'extra'>) {
-  return account.platform === 'openai' && ['oauth', 'setup-token', 'apikey'].includes(account.type)
-    && account.extra?.synthetic_ui_test !== true
+	const supportedTypes: Record<string, string[]> = {
+		openai: ['oauth', 'setup-token', 'apikey'],
+		anthropic: ['oauth', 'apikey'],
+		gemini: ['oauth', 'apikey', 'service_account']
+	}
+	return supportedTypes[account.platform]?.includes(account.type) === true &&
+		account.extra?.synthetic_ui_test !== true
 }
