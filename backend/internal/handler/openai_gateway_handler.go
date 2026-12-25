@@ -4967,7 +4967,10 @@ func writeCyberSessionBlockedWSError(ctx context.Context, conn traffic.WSConn) {
 
 // cyberPolicyRecordedKey guards against double-firing recordCyberPolicyIfMarked
 // within one request (e.g. in a retry/failover loop).
-const cyberPolicyRecordedKey = "ops_cyber_recorded"
+const (
+	cyberPolicyRecordedKey = "ops_cyber_recorded"
+	openAISafetyRecordedKey = "ops_openai_safety_recorded"
+)
 
 // cyberPolicyOpsErrorMeta carries request-scoped fields captured outside the
 // async goroutine for building the cyber ops_error_logs entry.
