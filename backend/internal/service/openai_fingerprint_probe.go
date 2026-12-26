@@ -104,9 +104,10 @@ func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, creden
 		round.outputs[i].ExpectedCount = challenge.ExpectedCount
 		messages := make([]openAITestMessage, len(history), len(history)+1)
 		copy(messages, history)
+		messages = append(messages, openAITestMessage{Role: "user", Content: challenge.Prompt})
 		round.jobs[i] = fingerprintJob{
 			sample:   fingerprintSample{Sample: i + 1, Expected: challenge.ExpectedCount},
-			messages: append(messages, openAITestMessage{Role: "user", Content: challenge.Prompt}),
+			messages: messages,
 		}
 	}
 	return round, nil

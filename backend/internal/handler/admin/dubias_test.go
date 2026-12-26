@@ -241,14 +241,16 @@ func TestDubiasRequiresUnrestrictedAdmin(t *testing.T) {
 	router := gin.New()
 	NewScheduledTestHandler(nil).RegisterDubias(router.Group("/dubias"))
 	for _, route := range []struct{ method, path string }{
-		{"GET", "/dubias/status"}, {"GET", "/dubias/changes"}, {"GET", "/dubias/notifications"},
-		{"PUT", "/dubias/notifications"}, {"POST", "/dubias/notifications/test"},
+		{"GET", "/dubias/status"}, {"GET", "/dubias/changes"},
 	} {
 		req := httptest.NewRequest(route.method, route.path, nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{})))
 		require.Equal(t, http.StatusForbidden, w.Code)
 	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/dubias/notifications", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
 }
 
 type dubiasNotificationRepo struct {
@@ -268,17 +270,22 @@ func (r *dubiasNotificationRepo) Set(_ context.Context, key, value string) error
 	return nil
 }
 
-func TestDubiasNotificationAPIProtectsToken(t *testing.T) {
+func TestTelegramNotificationAPIProtectsToken(t *testing.T) {
 	cfg := &config.Config{Totp: config.TotpConfig{EncryptionKey: strings.Repeat("ab", 32), EncryptionKeyConfigured: true}}
 	encryptor, err := repository.NewAESEncryptor(cfg)
 	require.NoError(t, err)
 	repo := &dubiasNotificationRepo{}
-	n := service.NewDubiasNotifications(repo, encryptor, cfg)
+	n := service.NewTelegramNotifications(repo, encryptor, cfg)
 	router := gin.New()
-	NewScheduledTestHandler(service.ProvideScheduledTestService(nil, nil, nil, nil, n)).RegisterDubias(router.Group("/dubias"))
+	NewTelegramNotificationHandler(n).Register(router.Group("/notifications"))
+	restricted := httptest.NewRequest(http.MethodGet, "/notifications/telegram", nil)
+	restricted = restricted.WithContext(adminaccess.WithPrincipal(restricted.Context(), &adminaccess.Principal{}))
+	restrictedRecorder := httptest.NewRecorder()
+	router.ServeHTTP(restrictedRecorder, restricted)
+	require.Equal(t, http.StatusForbidden, restrictedRecorder.Code)
 	request := func(method, body string, status int) gjson.Result {
 		t.Helper()
-		path := "/dubias/notifications"
+		path := "/notifications/telegram"
 		if method == "POST" {
 			path += "/test"
 		}

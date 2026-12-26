@@ -84,7 +84,7 @@ type DubiasRepository interface {
 
 // Each worker claims a single plan at a time. The database also fences other instances.
 type DubiasService struct {
-	Notifications *DubiasNotifications
+	Notifications *TelegramNotifications
 	repo          DubiasRepository
 	tests         *AccountTestService
 	wake          chan struct{}
@@ -202,7 +202,7 @@ func (s *DubiasService) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	if s.Notifications != nil {
-		s.workers.Go(func() { s.Notifications.run(ctx) })
+		s.workers.Go(func() { s.Notifications.Run(ctx) })
 	}
 	for i := 0; i < cap(s.wake); i++ {
 		s.workers.Go(func() {
@@ -251,7 +251,7 @@ func (s *DubiasService) execute(parent context.Context, p *DubiasPlan) {
 		slog.Error("dubias result not saved", "plan", p.ID, "error", err)
 		return
 	}
-	s.Notifications.enqueue(p, run)
+	s.Notifications.EnqueueDubias(p, run)
 }
 func (r *DubiasRun) consume(e TestEvent) {
 	switch data := e.Data.(type) {

@@ -62,8 +62,8 @@ func (r *auditCaptureRepository) DeleteBefore(context.Context, time.Time, int) (
 	return 0, nil
 }
 
-func TestDubiasNotificationsOmitCredentialBodies(t *testing.T) {
-	for _, route := range []string{"PUT /api/v1/admin/dubias/notifications", "POST /api/v1/admin/dubias/notifications/test"} {
+func TestTelegramNotificationsOmitCredentialBodies(t *testing.T) {
+	for _, route := range []string{"PUT /api/v1/admin/notifications/telegram", "POST /api/v1/admin/notifications/telegram/test"} {
 		require.Contains(t, auditBodyOmittedRoutes, route)
 	}
 }

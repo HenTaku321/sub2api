@@ -161,6 +161,11 @@
         </div>
         <!-- /Tab: Security — Admin API Key -->
 
+        <!-- Tab: Notifications -->
+        <div v-if="activeTab === 'notifications'" class="space-y-6">
+          <TelegramNotificationSettings />
+        </div>
+
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
           <!-- Overload Cooldown (529) Settings -->
@@ -9070,6 +9075,7 @@ import {
   stepUpBlockReason,
 } from "@/composables/useStepUp";
 import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeysSettings.vue";
+import TelegramNotificationSettings from "@/components/admin/settings/TelegramNotificationSettings.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
@@ -9118,6 +9124,7 @@ type SettingsTab =
   | "agreement"
   | "features"
   | "security"
+  | "notifications"
   | "users"
   | "gateway"
   | "payment"
@@ -9129,6 +9136,7 @@ const settingsTabs = [
   { key: "agreement" as SettingsTab, icon: "document" as const },
   { key: "features" as SettingsTab, icon: "bolt" as const },
   { key: "security" as SettingsTab, icon: "shield" as const },
+  { key: "notifications" as SettingsTab, icon: "bell" as const },
   { key: "users" as SettingsTab, icon: "user" as const },
   { key: "gateway" as SettingsTab, icon: "server" as const },
   { key: "payment" as SettingsTab, icon: "creditCard" as const },

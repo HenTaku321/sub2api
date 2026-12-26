@@ -1,39 +1,6 @@
 export default {
     accounts: {
       dubias: {
-        notifications: {
-          title: 'Notification settings',
-          enable: 'Enable Telegram notifications',
-          scope: 'Applies to all Dubias plans, including Run now. Messages include the account name and ID, requested model and a result summary, never prompts, raw replies or credentials.',
-          keepToken: 'Configured. Leave blank to keep the current token',
-          tokenHint: 'Enter the token from BotFather',
-          clearToken: 'Remove the saved token and turn off notifications when saving',
-          chatHint: 'Enter a private or group chat ID, or a public channel username (e.g. {example}). Send /start to the bot first or grant it permission to post.',
-          results: 'Test results',
-          success: 'Success (full score)',
-          failure: 'Failure',
-          incomplete: 'Incomplete or unscorable',
-          includeManual: 'Include manual tests (except single-sample retries)',
-          changes: 'Changes in plan results',
-          model_changed: 'Closest model changed',
-          family_changed: 'Model family changed',
-          bank_changed: 'Reference bank version changed',
-          changeHint: 'Changes compare consecutive full scores for the same plan, never the first run. Multiple matches send one message. A different fingerprint match does not prove the upstream model changed.',
-          test: 'Send test message',
-          sending: 'Sending…',
-          sent: 'Test message sent. Saved settings are unchanged.',
-          saved: 'Dubias notification settings saved',
-          errors: {
-            SECRET_ENCRYPTION_KEY_NOT_CONFIGURED: 'Set a fixed TOTP_ENCRYPTION_KEY on the server before saving a new token. Test messages are still available.',
-            TELEGRAM_TOKEN_INVALID: 'Check the Telegram bot token.',
-            TELEGRAM_CHAT_INVALID: 'Check the chat ID and the bot’s permission to post.',
-            TELEGRAM_SEND_FAILED: 'Could not send the message. Check server connectivity to Telegram.',
-            TELEGRAM_RATE_LIMITED: 'Telegram rate limit reached. Try again later.',
-            DUBIAS_TOKEN_UNREADABLE: 'Could not decrypt the saved token. Enter it again.',
-            DUBIAS_NOTIFICATION_SETTINGS_ERROR: 'Could not access Dubias notification settings. Try again later.',
-            DUBIAS_EVENTS_REQUIRED: 'Select at least one notification event.'
-          }
-        },
         bank: 'Dubias reference bank',
         templateTitle: 'Codex request template',
         fallbackVersion: 'Fallback request version',

@@ -158,7 +158,7 @@ type AccountTestService struct {
 	pluginManager             *PluginManager
 	openaiGatewayService      *OpenAIGatewayService
 	fingerprintRetries        fingerprintRetryCache
-	dubiasNotifications       *DubiasNotifications
+	telegramNotifications     *TelegramNotifications
 	agentIdentityTaskMu       sync.Mutex
 	agentIdentityWS           agentIdentityWSConnectionInvalidator
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
@@ -428,7 +428,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		// Plan results are notified only after Finish commits. A single-sample
 		// retry continues a previous round and isn't a new notification.
 		var manual *DubiasRun
-		if s.dubiasNotifications != nil && !c.GetBool(accountTestBackgroundKey) && testOpts.FingerprintRetry == nil {
+		if s.telegramNotifications != nil && !c.GetBool(accountTestBackgroundKey) && testOpts.FingerprintRetry == nil {
 			manual = &DubiasRun{Started: time.Now(), Status: "failed"}
 			c.Set(dubiasRunKey, manual)
 		}
@@ -444,7 +444,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 					manual.Status = manual.Ranking.Decision
 				}
 				manual.Duration = time.Since(manual.Started).Milliseconds()
-				s.dubiasNotifications.enqueue(&DubiasPlan{AccountID: accountID, AccountName: account.Name, ModelID: modelID}, *manual)
+				s.telegramNotifications.EnqueueDubias(&DubiasPlan{AccountID: accountID, AccountName: account.Name, ModelID: modelID}, *manual)
 			}
 		}
 		return err

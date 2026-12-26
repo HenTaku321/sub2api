@@ -566,10 +566,27 @@ function mountView() {
         ProxySelector: true,
         ImageUpload: ImageUploadStub,
         BackupSettings: true,
+        TelegramNotificationSettings: { template: '<div data-testid="telegram-notification-settings" />' },
       },
     },
   });
 }
+
+describe("admin SettingsView Telegram notifications tab", () => {
+  it("mounts the global Telegram settings from the notifications tab", async () => {
+    getProviders.mockResolvedValue({ data: [] });
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="telegram-notification-settings"]').exists()).toBe(false);
+
+    const tab = wrapper.findAll("button").find((button) => button.text().includes("admin.settings.tabs.notifications"));
+    expect(tab).toBeDefined();
+    await tab?.trigger("click");
+
+    expect(wrapper.find('[data-testid="telegram-notification-settings"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
 
 async function openPaymentTab(wrapper: ReturnType<typeof mountView>) {
   const paymentTabButton = wrapper

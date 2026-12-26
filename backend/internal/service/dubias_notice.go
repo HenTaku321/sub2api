@@ -19,7 +19,7 @@ type dubiasNotice struct {
 	text          string
 }
 
-func (n dubiasNotice) matches(cfg DubiasNotificationOptions) bool {
+func (n dubiasNotice) matches(cfg TelegramNotificationOptions) bool {
 	if !cfg.Enabled || (n.planID == 0 && !cfg.IncludeManual) {
 		return false
 	}

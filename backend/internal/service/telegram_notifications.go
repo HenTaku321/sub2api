@@ -12,14 +12,14 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-const settingKeyDubiasNotifications = "dubias_telegram_notifications"
+const settingKeyTelegramNotifications = "telegram_notifications"
 
 var (
-	errDubiasSettings  = infraerrors.InternalServer("DUBIAS_NOTIFICATION_SETTINGS_ERROR", "Could not access Dubias notification settings")
-	errDubiasTokenRead = infraerrors.BadRequest("DUBIAS_TOKEN_UNREADABLE", "Could not decrypt the saved bot token; enter it again")
+	errTelegramSettings  = infraerrors.InternalServer("TELEGRAM_NOTIFICATION_SETTINGS_ERROR", "Could not access Telegram notification settings")
+	errTelegramTokenRead = infraerrors.BadRequest("TELEGRAM_TOKEN_UNREADABLE", "Could not decrypt the saved bot token; enter it again")
 )
 
-type DubiasNotificationEvents struct {
+type TelegramNotificationEvents struct {
 	Success       bool `json:"success"`
 	Failure       bool `json:"failure"`
 	Incomplete    bool `json:"incomplete"`
@@ -28,33 +28,33 @@ type DubiasNotificationEvents struct {
 	BankChanged   bool `json:"bank_changed"`
 }
 
-type DubiasNotificationOptions struct {
-	Enabled       bool                     `json:"enabled"`
-	ChatID        string                   `json:"chat_id"`
-	IncludeManual bool                     `json:"include_manual"`
-	Events        DubiasNotificationEvents `json:"events"`
+type TelegramNotificationOptions struct {
+	Enabled       bool                       `json:"enabled"`
+	ChatID        string                     `json:"chat_id"`
+	IncludeManual bool                       `json:"include_manual"`
+	Events        TelegramNotificationEvents `json:"events"`
 }
 
 // Keep the API response separate from both the write request and stored secret.
-type DubiasNotificationSettings struct {
-	DubiasNotificationOptions
+type TelegramNotificationSettings struct {
+	TelegramNotificationOptions
 	BotTokenConfigured      bool `json:"bot_token_configured"`
 	EncryptionKeyConfigured bool `json:"encryption_key_configured"`
 }
 
-type DubiasNotificationUpdate struct {
-	DubiasNotificationOptions
+type TelegramNotificationUpdate struct {
+	TelegramNotificationOptions
 	BotToken      string `json:"bot_token"`
 	ClearBotToken bool   `json:"clear_bot_token"`
 }
 
-type storedDubiasNotifications struct {
-	DubiasNotificationOptions
+type storedTelegramNotifications struct {
+	TelegramNotificationOptions
 	EncryptedToken string `json:"encrypted_bot_token,omitempty"`
 	updatedAt      time.Time
 }
 
-type DubiasNotifications struct {
+type TelegramNotifications struct {
 	settings      SettingRepository
 	encryptor     SecretEncryptor
 	keyConfigured bool
@@ -62,8 +62,8 @@ type DubiasNotifications struct {
 	queue         chan dubiasNotice
 }
 
-func NewDubiasNotifications(settings SettingRepository, encryptor SecretEncryptor, cfg *config.Config) *DubiasNotifications {
-	return &DubiasNotifications{
+func NewTelegramNotifications(settings SettingRepository, encryptor SecretEncryptor, cfg *config.Config) *TelegramNotifications {
+	return &TelegramNotifications{
 		settings:      settings,
 		encryptor:     encryptor,
 		keyConfigured: cfg != nil && cfg.Totp.EncryptionKeyConfigured,
@@ -71,51 +71,51 @@ func NewDubiasNotifications(settings SettingRepository, encryptor SecretEncrypto
 	}
 }
 
-func (n *DubiasNotifications) load(ctx context.Context) (storedDubiasNotifications, error) {
-	var cfg storedDubiasNotifications
-	row, err := n.settings.Get(ctx, settingKeyDubiasNotifications)
+func (n *TelegramNotifications) load(ctx context.Context) (storedTelegramNotifications, error) {
+	var cfg storedTelegramNotifications
+	row, err := n.settings.Get(ctx, settingKeyTelegramNotifications)
 	if errors.Is(err, ErrSettingNotFound) {
 		cfg.IncludeManual = true
-		cfg.Events = DubiasNotificationEvents{Failure: true, ModelChanged: true, FamilyChanged: true}
+		cfg.Events = TelegramNotificationEvents{Failure: true, ModelChanged: true, FamilyChanged: true}
 		return cfg, nil
 	}
 	if err != nil || row == nil || json.Unmarshal([]byte(row.Value), &cfg) != nil {
-		return storedDubiasNotifications{}, errDubiasSettings
+		return storedTelegramNotifications{}, errTelegramSettings
 	}
 	cfg.updatedAt = row.UpdatedAt
 	return cfg, nil
 }
 
-func (n *DubiasNotifications) Settings(ctx context.Context) (DubiasNotificationSettings, error) {
+func (n *TelegramNotifications) Settings(ctx context.Context) (TelegramNotificationSettings, error) {
 	cfg, err := n.load(ctx)
-	return DubiasNotificationSettings{
-		DubiasNotificationOptions: cfg.DubiasNotificationOptions,
-		BotTokenConfigured:        cfg.EncryptedToken != "",
-		EncryptionKeyConfigured:   n.keyConfigured,
+	return TelegramNotificationSettings{
+		TelegramNotificationOptions: cfg.TelegramNotificationOptions,
+		BotTokenConfigured:          cfg.EncryptedToken != "",
+		EncryptionKeyConfigured:     n.keyConfigured,
 	}, err
 }
 
-func (n *DubiasNotifications) token(cfg storedDubiasNotifications) (string, error) {
+func (n *TelegramNotifications) token(cfg storedTelegramNotifications) (string, error) {
 	if cfg.EncryptedToken == "" {
 		return "", errTelegramToken
 	}
 	token, err := n.encryptor.Decrypt(cfg.EncryptedToken)
 	if err != nil || !telegramTokenPattern.MatchString(token) {
-		return "", errDubiasTokenRead
+		return "", errTelegramTokenRead
 	}
 	return token, nil
 }
 
-func (n *DubiasNotifications) Save(ctx context.Context, req DubiasNotificationUpdate) error {
+func (n *TelegramNotifications) Save(ctx context.Context, req TelegramNotificationUpdate) error {
 	req.ChatID = strings.TrimSpace(req.ChatID)
 	req.BotToken = strings.TrimSpace(req.BotToken)
 	if (req.Enabled || req.ChatID != "") && !telegramChatPattern.MatchString(req.ChatID) {
 		return errTelegramChat
 	}
-	if req.Enabled && req.Events == (DubiasNotificationEvents{}) {
-		return infraerrors.BadRequest("DUBIAS_EVENTS_REQUIRED", "Select at least one notification event")
+	if req.Enabled && req.Events == (TelegramNotificationEvents{}) {
+		return infraerrors.BadRequest("TELEGRAM_EVENTS_REQUIRED", "Select at least one notification event")
 	}
-	cfg := storedDubiasNotifications{DubiasNotificationOptions: req.DubiasNotificationOptions}
+	cfg := storedTelegramNotifications{TelegramNotificationOptions: req.TelegramNotificationOptions}
 	switch {
 	case req.ClearBotToken:
 		if req.Enabled || req.BotToken != "" {
@@ -130,7 +130,7 @@ func (n *DubiasNotifications) Save(ctx context.Context, req DubiasNotificationUp
 		}
 		encrypted, err := n.encryptor.Encrypt(req.BotToken)
 		if err != nil {
-			return errDubiasSettings
+			return errTelegramSettings
 		}
 		cfg.EncryptedToken = encrypted
 	default:
@@ -146,14 +146,14 @@ func (n *DubiasNotifications) Save(ctx context.Context, req DubiasNotificationUp
 		cfg.EncryptedToken = prev.EncryptedToken
 	}
 	data, err := json.Marshal(cfg)
-	if err != nil || n.settings.Set(ctx, settingKeyDubiasNotifications, string(data)) != nil {
-		return errDubiasSettings
+	if err != nil || n.settings.Set(ctx, settingKeyTelegramNotifications, string(data)) != nil {
+		return errTelegramSettings
 	}
 	return nil
 }
 
 // Testing uses the form's destination without changing the saved settings.
-func (n *DubiasNotifications) Test(ctx context.Context, req DubiasNotificationUpdate) error {
+func (n *TelegramNotifications) Test(ctx context.Context, req TelegramNotificationUpdate) error {
 	if req.ClearBotToken {
 		return errTelegramToken
 	}
@@ -173,7 +173,7 @@ func (n *DubiasNotifications) Test(ctx context.Context, req DubiasNotificationUp
 
 // A single bounded worker owns delivery. Neither the admin SSE stream nor the
 // scheduled workers wait for the settings store or the Telegram API.
-func (n *DubiasNotifications) enqueue(p *DubiasPlan, r DubiasRun) {
+func (n *TelegramNotifications) EnqueueDubias(p *DubiasPlan, r DubiasRun) {
 	if n == nil {
 		return
 	}
@@ -184,7 +184,7 @@ func (n *DubiasNotifications) enqueue(p *DubiasPlan, r DubiasRun) {
 	}
 }
 
-func (n *DubiasNotifications) run(ctx context.Context) {
+func (n *TelegramNotifications) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -207,13 +207,13 @@ func (n *DubiasNotifications) run(ctx context.Context) {
 	}
 }
 
-func (n *DubiasNotifications) deliver(ctx context.Context, notice dubiasNotice) (time.Duration, error) {
+func (n *TelegramNotifications) deliver(ctx context.Context, notice dubiasNotice) (time.Duration, error) {
 	cfg, err := n.load(ctx)
 	if err != nil {
 		return 0, err
 	}
 	// Never reroute a backlog to a newly configured destination.
-	if cfg.updatedAt.After(notice.at) || !notice.matches(cfg.DubiasNotificationOptions) {
+	if cfg.updatedAt.After(notice.at) || !notice.matches(cfg.TelegramNotificationOptions) {
 		return 0, nil
 	}
 	token, err := n.token(cfg)

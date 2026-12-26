@@ -34,10 +34,10 @@ type dubiasTransport func(*http.Request) (*http.Response, error)
 
 func (f dubiasTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestDubiasTelegramTestAndDelivery(t *testing.T) {
+func TestTelegramNotificationTestAndDelivery(t *testing.T) {
 	ctx := t.Context()
 	repo := &dubiasSettingsRepo{stubSettingRepo: newStubSettingRepo()}
-	n := NewDubiasNotifications(repo, reversibleEncryptor{}, &config.Config{})
+	n := NewTelegramNotifications(repo, reversibleEncryptor{}, &config.Config{})
 	var messages []string
 	var paths []string
 	n.telegram.transport = dubiasTransport(func(r *http.Request) (*http.Response, error) {
@@ -56,7 +56,7 @@ func TestDubiasTelegramTestAndDelivery(t *testing.T) {
 	settings, err := n.Settings(ctx)
 	require.NoError(t, err)
 	require.False(t, settings.Enabled || settings.BotTokenConfigured || settings.EncryptionKeyConfigured)
-	update := DubiasNotificationUpdate{BotToken: "123:secret_ABC-123", DubiasNotificationOptions: settings.DubiasNotificationOptions}
+	update := TelegramNotificationUpdate{BotToken: "123:secret_ABC-123", TelegramNotificationOptions: settings.TelegramNotificationOptions}
 	update.ChatID = "-10012345"
 	require.Equal(t, "SECRET_ENCRYPTION_KEY_NOT_CONFIGURED", infraerrors.Reason(n.Save(ctx, update)))
 	require.NoError(t, n.Test(ctx, update))
@@ -97,11 +97,11 @@ func TestDubiasTelegramTestAndDelivery(t *testing.T) {
 	require.ErrorIs(t, n.Save(ctx, update), errTelegramToken)
 	update.Enabled = false
 	require.NoError(t, n.Save(ctx, update))
-	require.NotContains(t, repo.values[settingKeyDubiasNotifications], "secret")
-	require.ErrorIs(t, n.Test(ctx, DubiasNotificationUpdate{}), errTelegramToken)
+	require.NotContains(t, repo.values[settingKeyTelegramNotifications], "secret")
+	require.ErrorIs(t, n.Test(ctx, TelegramNotificationUpdate{}), errTelegramToken)
 }
 
-func TestDubiasTelegramRejectsUnsafeInputAndHidesTransportErrors(t *testing.T) {
+func TestTelegramNotificationRejectsUnsafeInputAndHidesTransportErrors(t *testing.T) {
 	const token = "123:secret_ABC-123"
 	for _, tc := range []struct {
 		status       int
@@ -135,26 +135,26 @@ func TestDubiasTelegramRejectsUnsafeInputAndHidesTransportErrors(t *testing.T) {
 	}
 }
 
-func TestDubiasNotificationFiltersAndSummary(t *testing.T) {
+func TestTelegramNotificationFiltersAndSummary(t *testing.T) {
 	probability := 0.875
 	p := &DubiasPlan{ID: 1, AccountID: 8, AccountName: "demo", ModelID: "alias"}
 	r := DubiasRun{Status: "scored", Started: time.Now(), Ranking: &DubiasRanking{
 		Decision: "scored", Used: 3, FamilyID: "new", Family: "New Family", BuiltAt: "2026-12-15",
 		Results: []lmfpd.AnalysisResult{{Model: "model-b", DisplayName: "Model B", Probability: &probability}},
 	}}
-	changes := DubiasNotificationOptions{Enabled: true, Events: DubiasNotificationEvents{ModelChanged: true}}
+	changes := TelegramNotificationOptions{Enabled: true, Events: TelegramNotificationEvents{ModelChanged: true}}
 	r.compare(p)
 	first := newDubiasNotice(p, r)
 	require.False(t, first.matches(changes))
-	results := DubiasNotificationOptions{Enabled: true, Events: DubiasNotificationEvents{Success: true}}
+	results := TelegramNotificationOptions{Enabled: true, Events: TelegramNotificationEvents{Success: true}}
 	require.True(t, first.matches(results))
 	p.LastScored = &DubiasBaseline{Model: "model-a", Name: "Model A", FamilyID: "old", Family: "Old Family", BuiltAt: "2026-12-12"}
 	r.compare(p)
 	changed := newDubiasNotice(p, r)
 	require.True(t, changed.matches(changes))
-	changes.Events = DubiasNotificationEvents{FamilyChanged: true}
+	changes.Events = TelegramNotificationEvents{FamilyChanged: true}
 	require.True(t, changed.matches(changes))
-	changes.Events = DubiasNotificationEvents{BankChanged: true}
+	changes.Events = TelegramNotificationEvents{BankChanged: true}
 	require.True(t, changed.matches(changes))
 	for _, want := range []string{"Model A → Model B", "Old Family → New Family", "2026-12-12 → 2026-12-15", "87.50%", "3/3", "alias"} {
 		require.Contains(t, changed.text, want)
@@ -163,7 +163,7 @@ func TestDubiasNotificationFiltersAndSummary(t *testing.T) {
 		r.Status = status
 		notice := newDubiasNotice(p, r)
 		require.False(t, notice.matches(changes) || notice.matches(results))
-		require.True(t, notice.matches(DubiasNotificationOptions{Enabled: true, Events: DubiasNotificationEvents{Incomplete: true}}))
+		require.True(t, notice.matches(TelegramNotificationOptions{Enabled: true, Events: TelegramNotificationEvents{Incomplete: true}}))
 		require.NotContains(t, notice.text, "%")
 		require.NotContains(t, notice.text, "→")
 	}
@@ -180,13 +180,13 @@ func (r *dubiasNotifyPlanRepo) Finish(context.Context, *DubiasPlan, DubiasRun, t
 	return r.finishErr
 }
 
-func TestDubiasNotificationWorkerDoesNotBlockOrHoldUpShutdown(t *testing.T) {
+func TestTelegramNotificationWorkerDoesNotBlockOrHoldUpShutdown(t *testing.T) {
 	repo := &dubiasSettingsRepo{stubSettingRepo: newStubSettingRepo()}
-	n := NewDubiasNotifications(repo, reversibleEncryptor{}, &config.Config{Totp: config.TotpConfig{EncryptionKeyConfigured: true}})
-	require.NoError(t, n.Save(t.Context(), DubiasNotificationUpdate{
+	n := NewTelegramNotifications(repo, reversibleEncryptor{}, &config.Config{Totp: config.TotpConfig{EncryptionKeyConfigured: true}})
+	require.NoError(t, n.Save(t.Context(), TelegramNotificationUpdate{
 		BotToken: "123:test",
-		DubiasNotificationOptions: DubiasNotificationOptions{
-			Enabled: true, ChatID: "-123", Events: DubiasNotificationEvents{Success: true, ModelChanged: true},
+		TelegramNotificationOptions: TelegramNotificationOptions{
+			Enabled: true, ChatID: "-123", Events: TelegramNotificationEvents{Success: true, ModelChanged: true},
 		},
 	}))
 	sent := make(chan string, 1)
@@ -227,9 +227,9 @@ func TestDubiasNotificationWorkerDoesNotBlockOrHoldUpShutdown(t *testing.T) {
 	}
 }
 
-func TestDubiasNotificationOnlyOnceAfterCommit(t *testing.T) {
+func TestTelegramNotificationOnlyOnceAfterCommit(t *testing.T) {
 	svc, _ := newFingerprintTestService(dubiasTestAccount(), validFingerprintResponse(), validFingerprintResponse(), validFingerprintResponse(), newJSONResponse(401, ""))
-	n := NewDubiasNotifications(nil, nil, nil)
+	n := NewTelegramNotifications(nil, nil, nil)
 	repo := &dubiasNotifyPlanRepo{}
 	plans := ProvideScheduledTestService(nil, nil, repo, svc, n).Dubias
 	p := &DubiasPlan{ID: 4, AccountID: 1, ModelID: "probe", DubiasOptions: DubiasOptions{Cron: "0 0 * * *", MaxResults: 1}, LastScored: &DubiasBaseline{Model: "old", FamilyID: "old"}}
@@ -244,9 +244,9 @@ func TestDubiasNotificationOnlyOnceAfterCommit(t *testing.T) {
 	require.Empty(t, n.queue)
 }
 
-func TestDubiasNotificationManualPreservesSSESkipsRetryAndCancel(t *testing.T) {
+func TestTelegramNotificationManualPreservesSSESkipsRetryAndCancel(t *testing.T) {
 	svc, _ := newFingerprintTestService(dubiasTestAccount(), validFingerprintResponse(), newJSONResponse(429, ""), validFingerprintResponse(), validFingerprintResponse(), newJSONResponse(401, ""))
-	n := NewDubiasNotifications(nil, nil, nil)
+	n := NewTelegramNotifications(nil, nil, nil)
 	ProvideScheduledTestService(nil, nil, nil, svc, n)
 	c, rec := newTestContext()
 	require.NoError(t, svc.TestAccountConnection(c, 1, "probe", "", AccountTestModeFingerprint))
@@ -256,7 +256,7 @@ func TestDubiasNotificationManualPreservesSSESkipsRetryAndCancel(t *testing.T) {
 	msg := <-n.queue
 	require.Equal(t, "partial", msg.status)
 	require.Contains(t, msg.text, "手动检测")
-	cfg := DubiasNotificationOptions{Enabled: true, Events: DubiasNotificationEvents{Incomplete: true}}
+	cfg := TelegramNotificationOptions{Enabled: true, Events: TelegramNotificationEvents{Incomplete: true}}
 	require.False(t, msg.matches(cfg))
 	cfg.IncludeManual = true
 	require.True(t, msg.matches(cfg))

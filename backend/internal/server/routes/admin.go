@@ -78,6 +78,7 @@ func RegisterAdminRoutes(
 
 		// 系统设置
 		registerSettingsRoutes(admin, h, stepUpAuth)
+		h.Admin.TelegramNotifications.Register(admin.Group("/notifications"))
 
 		// 数据管理
 		registerDataManagementRoutes(admin, h, stepUpAuth)

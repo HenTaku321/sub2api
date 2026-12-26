@@ -672,13 +672,13 @@ func ProvideScheduledTestService(
 	planRepo ScheduledTestPlanRepository,
 	resultRepo ScheduledTestResultRepository,
 	dubiasRepo DubiasRepository, tests *AccountTestService,
-	notifications *DubiasNotifications,
+	notifications *TelegramNotifications,
 ) *ScheduledTestService {
 	svc := NewScheduledTestService(planRepo, resultRepo)
 	svc.Dubias = NewDubiasService(dubiasRepo, tests)
 	svc.Dubias.Notifications = notifications
 	if tests != nil {
-		tests.dubiasNotifications = notifications
+		tests.telegramNotifications = notifications
 	}
 	return svc
 }
@@ -1066,7 +1066,7 @@ var ProviderSet = wire.NewSet(
 	ProvideIdempotencyCoordinator,
 	ProvideSystemOperationLockService,
 	ProvideIdempotencyCleanupService,
-	NewDubiasNotifications,
+	NewTelegramNotifications,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
 	NewGroupCapacityService,
