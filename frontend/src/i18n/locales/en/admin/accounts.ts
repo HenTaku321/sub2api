@@ -822,6 +822,13 @@ export default {
         passthroughModelFilter: 'Filter passthrough accounts by model',
         passthroughModelFilterDesc:
           'Use the account model whitelist and mapping source names to select this account. Mapping targets do not rename passthrough requests. An empty list allows all models. Disabled by default.',
+        codexSessionMasking: 'Mask Codex session IDs',
+        codexSessionMaskingDesc:
+          'Assign each session a separate alias per client API key on this account for Responses requests, including passthrough. Only matching cache keys follow the alias. Content and thread IDs stay unchanged.',
+        codexSessionMaskSeed: 'Session masking seed',
+        codexSessionMaskRotate: 'Regenerate',
+        codexSessionMaskSeedHint:
+          'Enter a value or generate one. Saving a different seed changes all session aliases on this account. Existing WebSockets switch on reconnect. Disabling masking keeps the saved seed.',
         responsesFillMissingId: 'Backfill missing response.id',
         responsesFillMissingIdDesc:
           'Automatically inject a response.id when upstream Responses SSE events (such as response.completed) omit it, reusing the stream ID or generating a fallback resp_* ID to prevent strict client parse errors (disabled by default).',

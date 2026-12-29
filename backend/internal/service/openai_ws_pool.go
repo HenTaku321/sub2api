@@ -87,6 +87,9 @@ type openAIWSAcquireRequest struct {
 type openAIWSHandshakeCompatibilityKey struct {
 	betaFeatures        string
 	codexInstallationID string
+	sessionMasking      bool
+	sessionMaskSeed     string
+	turnSessionID       string
 	sessionIDHyphen     string
 	sessionIDUnderscore string
 	threadID            string
@@ -2384,6 +2387,17 @@ func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Head
 	key := openAIWSHandshakeCompatibilityKey{
 		betaFeatures:     normalizeOpenAIWSBetaFeatures(headers),
 		reportedIdentity: account.headerOverrideReportedIdentity(headers),
+	}
+	// A socket keeps its original handshake. Don't reuse an unmasked socket
+	// after opt-in, or a socket that reported a different session alias.
+	if account.IsOpenAICodexSessionMaskingEnabled() {
+		key.sessionMasking = true
+		// A session ID can be present only in the message, not the handshake.
+		key.sessionMaskSeed = account.codexSessionMaskSeed()
+		key.sessionIDHyphen = normalizeOpenAIWSStableIdentityHeader(headers, "session-id")
+		key.sessionIDUnderscore = normalizeOpenAIWSStableIdentityHeader(headers, "session_id")
+		key.turnSessionID = codexTurnSessionID(headers)
+		return key
 	}
 	mode := activeCodexFingerprintMode(account)
 	if mode == codexFingerprintOff {

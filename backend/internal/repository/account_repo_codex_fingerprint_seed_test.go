@@ -42,6 +42,39 @@ func TestBulkUpdateEnsuresCodexFingerprintSeedWithPerRowSQL(t *testing.T) {
 	require.Equal(t, `{"codex_fingerprint_mode":"session"}`, string(payload))
 }
 
+func TestCodexSessionMaskSeedBulkUpdate(t *testing.T) {
+	const enabled = service.OpenAICodexSessionMaskingExtraKey
+	const seed = service.OpenAICodexSessionMaskSeedExtraKey
+	for _, tc := range []struct {
+		name     string
+		extra    map[string]any
+		generate bool
+	}{
+		{"enable", map[string]any{enabled: true}, true},
+		{"disable", map[string]any{enabled: false}, false},
+		{"custom", map[string]any{enabled: true, seed: "custom"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &recordingSQLExecutor{result: rowsAffectedResult(0)}
+			repo := newAccountRepositoryWithSQL(nil, exec, nil)
+			_, err := repo.BulkUpdate(context.Background(), []int64{27, 28}, service.AccountBulkUpdate{Extra: tc.extra})
+			require.NoError(t, err)
+			require.NotEmpty(t, exec.execQueries)
+			query := normalizeSQLWhitespace(exec.execQueries[0])
+			if tc.generate {
+				require.Contains(t, query, "platform = 'openai' AND type = 'apikey'")
+				require.Contains(t, query, "NULLIF(btrim(extra ->> 'openai_codex_session_mask_seed'), '') IS NULL")
+				require.Contains(t, query, "jsonb_build_object('openai_codex_session_mask_seed', gen_random_uuid()::text)")
+			} else {
+				require.NotContains(t, query, "gen_random_uuid()")
+			}
+			if tc.extra[seed] != nil {
+				require.Contains(t, string(exec.execArgs[0][0].([]byte)), `"openai_codex_session_mask_seed":"custom"`)
+			}
+		})
+	}
+}
+
 func TestUpdateExtraEnsuresCodexFingerprintSeedAtomicallyWhenEnabling(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

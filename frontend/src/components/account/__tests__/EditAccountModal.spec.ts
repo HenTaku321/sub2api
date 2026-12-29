@@ -557,6 +557,77 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('rotates only the draft seed until saved and resets it when switching accounts', async () => {
+    const account = buildAccount()
+    account.extra = { openai_codex_session_masking: true, openai_codex_session_mask_seed: 'saved' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const input = wrapper.get<HTMLInputElement>('#edit-codex-session-seed')
+    expect(input.element.value).toBe('saved')
+    const rotate = wrapper.get('[data-testid="rotate-codex-session-seed"]')
+    expect(rotate.attributes('type')).toBe('button')
+    await rotate.trigger('click')
+    const draft = input.element.value
+    expect(draft).toMatch(/^[0-9a-f]{32}$/)
+    await rotate.trigger('click')
+    const next = input.element.value
+    expect(next).not.toBe(draft)
+    expect(account.extra.openai_codex_session_mask_seed).toBe('saved')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).toMatchObject({
+      openai_codex_session_masking: true,
+      openai_codex_session_mask_seed: next
+    })
+    await wrapper.setProps({ account: { ...account, id: 2, extra: {
+      openai_codex_session_masking: true, openai_codex_session_mask_seed: 'another'
+    } } })
+    expect(wrapper.get<HTMLInputElement>('#edit-codex-session-seed').element.value).toBe('another')
+    wrapper.unmount()
+  })
+
+  it('disables session masking without replacing the saved seed or changing passthrough', async () => {
+    const account = buildAccount()
+    account.extra = {
+      openai_passthrough: true,
+      openai_codex_session_masking: true,
+      openai_codex_session_mask_seed: 'keep'
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const selector = '[data-testid="edit-openai-codex-session-masking-toggle"]'
+    expect(wrapper.get(selector).attributes('aria-checked')).toBe('true')
+    await wrapper.get('#edit-codex-session-seed').setValue('discard')
+    await wrapper.get(selector).trigger('click')
+    expect(wrapper.find('#edit-codex-session-seed').exists()).toBe(false)
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra.openai_passthrough).toBe(true)
+    expect(extra).not.toHaveProperty('openai_codex_session_masking')
+    expect(extra.openai_codex_session_mask_seed).toBe('keep')
+    await wrapper.setProps({ account: { ...account, extra } })
+    await wrapper.get(selector).trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#edit-codex-session-seed').element.value).toBe('keep')
+    await wrapper.setProps({ account: { ...account, type: 'oauth' } })
+    expect(wrapper.find(selector).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('discards an unsaved session seed when the account editor is reopened', async () => {
+    const account = buildAccount()
+    account.extra = { openai_codex_session_masking: true, openai_codex_session_mask_seed: 'original' }
+    updateAccountMock.mockReset()
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="rotate-codex-session-seed"]').trigger('click')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    expect(wrapper.get<HTMLInputElement>('#edit-codex-session-seed').element.value).toBe('original')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('loads the saved model filter and removes it when passthrough is disabled', async () => {
     const account = buildAccount()
     account.extra = { openai_passthrough: true, openai_passthrough_model_filter: true }

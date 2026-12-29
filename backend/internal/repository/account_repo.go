@@ -93,6 +93,18 @@ func ensureCodexFingerprintSeedSQL(extraExpr string) string {
 		"ELSE " + extraExpr + " END"
 }
 
+// Extra patches merge into the stored JSON. Generate a missing seed per row in
+// that same UPDATE so concurrent enables cannot overwrite a saved custom seed.
+func ensureCodexSessionMaskSeedSQL(extraExpr string, updates map[string]any) string {
+	const seed = service.OpenAICodexSessionMaskSeedExtraKey
+	if _, supplied := updates[seed]; supplied || updates[service.OpenAICodexSessionMaskingExtraKey] != true {
+		return extraExpr
+	}
+	return "(" + extraExpr + ") || CASE WHEN platform = 'openai' AND type = 'apikey'" +
+		" AND NULLIF(btrim(extra ->> '" + seed + "'), '') IS NULL" +
+		" THEN jsonb_build_object('" + seed + "', gen_random_uuid()::text) ELSE '{}'::jsonb END"
+}
+
 func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]any {
 	if extra == nil {
 		return nil
@@ -3018,6 +3030,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 	}
+	extraExpression = ensureCodexSessionMaskSeedSQL(extraExpression, updates)
 	result, err := client.ExecContext(
 		ctx,
 		"UPDATE accounts SET extra = "+extraExpression+", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
@@ -3500,6 +3513,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 		}
+		extraExpression = ensureCodexSessionMaskSeedSQL(extraExpression, updates.Extra)
 		setClauses = append(setClauses, "extra = "+extraExpression)
 	}
 

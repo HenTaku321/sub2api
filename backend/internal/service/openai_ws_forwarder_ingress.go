@@ -1127,6 +1127,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return lease, nil
 	}
 
+	// The HTTP bridge masks at HTTP request construction. Native WS masks only
+	// the outgoing copy, never the payload saved for replay or failover.
+	sessionMask := newCodexSessionMask(c, account)
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
@@ -1146,7 +1149,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			payload:     payload,
 		}
 		defer invalidEncryptedTracker.flush()
-		upstreamPayload := payload
+		upstreamPayload, maskErr := sessionMask.applyRaw(payload)
+		if maskErr != nil {
+			return nil, wrapOpenAIWSIngressTurnError("mask_session", maskErr, false)
+		}
 		if account.UsesOpenAICodexProtocol() {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
 			// 字符串会被以 "Input must be a list" 拒绝。只改发往原生上游 WS 的副本，

@@ -10,6 +10,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSchedulerMetadataKeepsCodexSessionMasking(t *testing.T) {
+	account := service.Account{
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeAPIKey,
+		Extra: map[string]any{
+			"openai_codex_session_masking":   true,
+			"openai_codex_session_mask_seed": "test-seed",
+		},
+	}
+	projected := buildSchedulerMetadataAccount(account)
+	require.True(t, projected.IsOpenAICodexSessionMaskingEnabled())
+	require.Equal(t, "test-seed", projected.GetExtraString(service.OpenAICodexSessionMaskSeedExtraKey))
+}
+
 func TestFilterSchedulerCredentialsKeepsSubscriptionPlanType(t *testing.T) {
 	filtered := filterSchedulerCredentials(map[string]any{
 		"plan_type":     "plus",

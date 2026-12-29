@@ -70,8 +70,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		turnState = strings.TrimSpace(c.GetHeader(openAIWSTurnStateHeader))
 		turnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
 	}
-	setOpenAIWSTurnMetadata(payload, turnMetadata)
-	applyStagedCodexFingerprintClientMetadata(c, account, payload)
+	sessionMask := newCodexSessionMask(c, account)
+	if sessionMask == nil {
+		setOpenAIWSTurnMetadata(payload, turnMetadata)
+		applyStagedCodexFingerprintClientMetadata(c, account, payload)
+	}
 	previousResponseID := openAIWSPayloadString(payload, "previous_response_id")
 	previousResponseIDKind := ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
 	promptCacheKey := strings.TrimSpace(clientPromptCacheKey)
@@ -79,6 +82,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		// Fingerprint convergence may inject a default key when the client did
 		// not send one; retain that fallback without replacing an explicit raw key.
 		promptCacheKey = openAIWSPayloadString(payload, "prompt_cache_key")
+	}
+	if sessionMask != nil {
+		// Keep the original promptCacheKey for routing and handshake construction.
+		sessionMask.applyWSMetadata(payload, turnMetadata)
 	}
 	_, hasTools := payload["tools"]
 	debugEnabled := isOpenAIWSModeDebugEnabled()

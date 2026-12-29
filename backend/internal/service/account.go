@@ -2416,6 +2416,15 @@ func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
 	return a.IsOpenAIPassthroughEnabled() && a.Extra["openai_passthrough_model_filter"] == true
 }
 
+// IsOpenAICodexSessionMaskingEnabled 仅对显式开启的 OpenAI API Key 上游脱敏会话 ID。
+func (a *Account) IsOpenAICodexSessionMaskingEnabled() bool {
+	return a != nil && a.IsOpenAIApiKey() && a.getExtraBool(OpenAICodexSessionMaskingExtraKey)
+}
+
+func (a *Account) codexSessionMaskSeed() string {
+	return strings.TrimSpace(a.GetExtraString(OpenAICodexSessionMaskSeedExtraKey))
+}
+
 // IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。
 //
 // 分类型新字段：

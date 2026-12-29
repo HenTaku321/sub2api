@@ -2026,6 +2026,13 @@
         </label>
       </div>
 
+      <CodexSessionMaskSettings
+        v-if="account?.platform === 'openai' && account.type === 'apikey'"
+        v-model:enabled="codexSessionMask.enabled"
+        v-model:seed="codexSessionMask.seed"
+        prefix="edit"
+      />
+
       <!-- 补全缺失的 response.id（OpenAI 兼容开关，默认关闭） -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
@@ -3679,6 +3686,8 @@
 <script setup lang="ts">
 import AccountRetrySettings from './AccountRetrySettings.vue'
 import AnthropicResponsesSettings from './AnthropicResponsesSettings.vue'
+import CodexSessionMaskSettings from './CodexSessionMaskSettings.vue'
+import { readCodexSessionMask, writeCodexSessionMask } from './codexSessionMask'
 import { readAnthropicResponses, writeAnthropicResponses } from './anthropicResponses'
 import { modelsDevForceMatchChanged, parseModelsDevForceMatchIDs, syncModelCapabilitiesAfterSave } from './modelCapabilitySync'
 import { accountRetryValidationError, applyAccountRetrySettings, loadAccountRetrySettings } from '@/utils/accountRetry'
@@ -4469,6 +4478,7 @@ const customBaseUrl = ref('')
 
 // OpenAI 自动透传开关（OAuth/API Key）
 const openaiPassthroughEnabled = ref(false)
+const codexSessionMask = ref(readCodexSessionMask())
 const openaiResponsesFillMissingIdEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
@@ -5155,6 +5165,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load OpenAI passthrough toggle (OpenAI OAuth/SetupToken/API Key)
   openaiPassthroughEnabled.value = false
+  codexSessionMask.value = readCodexSessionMask(
+    newAccount.platform === 'openai' && newAccount.type === 'apikey' ? extra : undefined
+  )
   openaiPassthroughModelFilterEnabled.value = false
   openaiResponsesFillMissingIdEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
@@ -6791,6 +6804,9 @@ const handleSubmit = async () => {
         newExtra.openai_passthrough_model_filter = true
       } else {
         delete newExtra.openai_passthrough_model_filter
+      }
+      if (props.account.type === 'apikey') {
+        writeCodexSessionMask(newExtra, codexSessionMask.value)
       }
       if (openaiResponsesFillMissingIdEnabled.value) {
         newExtra.openai_responses_fill_missing_id = true

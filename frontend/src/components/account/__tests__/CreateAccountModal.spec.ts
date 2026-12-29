@@ -284,6 +284,27 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
+  it('only opts OpenAI API key accounts into Codex session masking on request', async () => {
+    const wrapper = mountModal()
+    const selector = '[data-testid="create-openai-codex-session-masking-toggle"]'
+    await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await selectButtonByText(wrapper, 'API Key')
+    expect(wrapper.get(selector).attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('#create-codex-session-seed').exists()).toBe(false)
+    await wrapper.get(selector).trigger('click')
+    const input = wrapper.get<HTMLInputElement>('#create-codex-session-seed')
+    expect(input.element.value).toMatch(/^[0-9a-f]{32}$/)
+    await input.setValue('  自定义:test  ')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('masked sessions')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra.openai_codex_session_masking).toBe(true)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra.openai_codex_session_mask_seed).toBe('自定义:test')
+    wrapper.unmount()
+  })
+
   it('can create a passthrough account with model filtering enabled', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
@@ -299,6 +320,8 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const payload = createAccountMock.mock.calls[0]?.[0]
     expect(payload.extra.openai_passthrough).toBe(true)
     expect(payload.extra.openai_passthrough_model_filter).toBe(true)
+    expect(payload.extra).not.toHaveProperty('openai_codex_session_masking')
+    expect(payload.extra).not.toHaveProperty('openai_codex_session_mask_seed')
     expect(payload.credentials.model_mapping).toEqual({ 'qwen3.8-max': 'qwen3.8-max' })
     wrapper.unmount()
   })

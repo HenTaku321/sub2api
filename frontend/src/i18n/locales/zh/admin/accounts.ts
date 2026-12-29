@@ -952,6 +952,13 @@ export default {
         passthroughModelFilter: '透传时按账号模型筛选',
         passthroughModelFilterDesc:
           '使用账号模型白名单与映射的来源模型名筛选候选账号，映射目标不会改写透传请求的模型名。列表为空时允许所有模型。默认关闭。',
+        codexSessionMasking: 'Codex 会话 ID 脱敏',
+        codexSessionMaskingDesc:
+          '向此账号转发 Responses 请求时，为每个用户 API Key 下的不同会话生成独立别名，透传模式也生效。仅同步替换与会话 ID 相同的缓存键，不改正文或线程 ID。',
+        codexSessionMaskSeed: '会话脱敏种子',
+        codexSessionMaskRotate: '一键换新',
+        codexSessionMaskSeedHint:
+          '可手动填写或随机生成。更改并保存后，此账号的所有会话都会使用新别名，已有 WebSocket 连接重连后生效。关闭脱敏会保留已保存的种子。',
         responsesFillMissingId: '补全缺失的 response.id',
         responsesFillMissingIdDesc:
           '当上游 Responses 流式事件（如 response.completed）缺少 response.id 时自动补全，优先复用同流已有 ID，否则生成 resp_ 兜底，避免 Codex 等严格客户端解析报错（默认关闭）',

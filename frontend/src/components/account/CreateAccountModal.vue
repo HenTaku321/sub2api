@@ -3459,6 +3459,13 @@
         </label>
       </div>
 
+      <CodexSessionMaskSettings
+        v-if="form.platform === 'openai' && accountCategory === 'apikey'"
+        v-model:enabled="codexSessionMask.enabled"
+        v-model:seed="codexSessionMask.seed"
+        prefix="create"
+      />
+
       <!-- 补全缺失的 response.id（OpenAI 兼容开关，默认关闭） -->
       <div
         v-if="form.platform === 'openai'"
@@ -4475,6 +4482,8 @@
 <script setup lang="ts">
 import AccountRetrySettings from './AccountRetrySettings.vue'
 import AnthropicResponsesSettings from './AnthropicResponsesSettings.vue'
+import CodexSessionMaskSettings from './CodexSessionMaskSettings.vue'
+import { readCodexSessionMask, writeCodexSessionMask } from './codexSessionMask'
 import { readAnthropicResponses, writeAnthropicResponses } from './anthropicResponses'
 import { accountRetryValidationError, applyAccountRetrySettings, loadAccountRetrySettings } from '@/utils/accountRetry'
 import { ref, reactive, computed, watch } from 'vue'
@@ -5162,6 +5171,7 @@ const applyGrokOAuthUpstreamConfig = (credentials: Record<string, unknown>) => {
 const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(true)
 const openaiPassthroughEnabled = ref(false)
+const codexSessionMask = ref(readCodexSessionMask())
 const openaiResponsesFillMissingIdEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
@@ -5749,6 +5759,7 @@ watch(
     }
     if (newPlatform !== 'openai') {
       openaiPassthroughEnabled.value = false
+      codexSessionMask.value = readCodexSessionMask()
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -6222,6 +6233,7 @@ const resetForm = () => {
   interceptWarmupRequests.value = false
   autoPauseOnExpired.value = true
   openaiPassthroughEnabled.value = false
+  codexSessionMask.value = readCodexSessionMask()
   openaiPassthroughModelFilterEnabled.value = false
   openaiResponsesFillMissingIdEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
@@ -6321,6 +6333,9 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_passthrough_model_filter = true
   } else {
     delete extra.openai_passthrough_model_filter
+  }
+  if (accountCategory.value === 'apikey') {
+    writeCodexSessionMask(extra, codexSessionMask.value)
   }
   if (openaiResponsesFillMissingIdEnabled.value) {
     extra.openai_responses_fill_missing_id = true
