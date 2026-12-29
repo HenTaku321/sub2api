@@ -686,6 +686,8 @@ readLoop:
 				}
 				return nil, errOpenAICyberPolicyForwarded
 			}
+		} else if eventType == "error" || eventType == "response.failed" || eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, message) {
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 		}
 
 		if eventType == "error" {

@@ -26,10 +26,11 @@ func recordGatewayStreamHeartbeat(c *gin.Context, written int) {
 	total, _ := c.Get(gatewayStreamHeartbeatBytesKey)
 	bytes, _ := total.(int)
 	c.Set(gatewayStreamHeartbeatBytesKey, bytes+written)
+	service.RecordOpenAIStreamKeepaliveBytes(c, written)
 }
 
 func gatewayStreamHasOnlyHeartbeats(c *gin.Context) bool {
-	if c == nil || c.Writer == nil {
+	if c == nil || c.Writer == nil || !c.Writer.Written() {
 		return false
 	}
 	value, _ := c.Get(gatewayStreamHeartbeatBytesKey)
@@ -141,6 +142,17 @@ const (
 	// SSEPingFormatComment is an SSE comment ping for OpenAI/Codex CLI clients
 	SSEPingFormatComment SSEPingFormat = ":\n\n"
 )
+
+// resolveSSEPingFormat maps Claude JSON pings to SSE comments on OpenAI-compatible routes.
+func resolveSSEPingFormat(c *gin.Context, configured SSEPingFormat) SSEPingFormat {
+	if configured != SSEPingFormatClaude {
+		return configured
+	}
+	if inboundIsOpenAICompatible(c) {
+		return SSEPingFormatComment
+	}
+	return configured
+}
 
 // ConcurrencyError represents a concurrency limit error with context
 type ConcurrencyError struct {
@@ -491,7 +503,8 @@ func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int6
 	}
 
 	// Determine if ping is needed (streaming + ping format defined)
-	needPing := isStream && h.pingFormat != "" && h.pingInterval > 0
+	pingFormat := resolveSSEPingFormat(c, h.pingFormat)
+	needPing := isStream && pingFormat != "" && h.pingInterval > 0
 
 	var flusher http.Flusher
 	if needPing {
@@ -534,7 +547,7 @@ func (h *ConcurrencyHelper) waitForSlot(c *gin.Context, slotType string, id int6
 				c.Header("X-Accel-Buffering", "no")
 				*streamStarted = true
 			}
-			written, err := fmt.Fprint(c.Writer, string(h.pingFormat))
+			written, err := fmt.Fprint(c.Writer, string(pingFormat))
 			if err != nil {
 				return nil, err
 			}
