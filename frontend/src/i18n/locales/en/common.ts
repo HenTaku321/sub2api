@@ -182,6 +182,7 @@ export default {
     modelPlaza: 'Model Plaza',
     subscriptions: 'Subscriptions',
     accounts: 'Accounts',
+    modelEffects: 'Model Preview',
     dubias: 'Dubias Fingerprints',
     plugins: 'Plugins',
     proxies: 'Proxies',

@@ -1,5 +1,5 @@
-import type { Account } from '@/types'
 import type { DubiasContext, DubiasOptions, FingerprintResult } from '@/api/admin/dubias'
+export { supportsTextProbe as supportsDubias } from './textProbe'
 
 // Keep the on-screen report and clipboard output consistent.
 export function fingerprintContextLabel(
@@ -33,15 +33,4 @@ export function dubiasOptions(plan?: DubiasOptions): DubiasOptions {
     fingerprint_warmup: plan?.fingerprint_warmup ?? false,
     fingerprint_concurrent: plan?.fingerprint_concurrent ?? false
   }
-}
-
-export function supportsDubias(account: Pick<Account, 'platform' | 'type' | 'extra'>) {
-  const supportedTypes: Record<string, readonly string[]> = {
-    openai: ['oauth', 'setup-token', 'apikey'],
-    anthropic: ['oauth', 'apikey'],
-    deepseek: ['apikey'],
-    gemini: ['oauth', 'apikey', 'service_account']
-  }
-  return supportedTypes[account.platform]?.includes(account.type) === true &&
-    account.extra?.synthetic_ui_test !== true
 }

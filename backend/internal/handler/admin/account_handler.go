@@ -1362,8 +1362,8 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
-	// A fingerprint is a diagnostic ranking, independent of account health.
-	if h.rateLimitService != nil && !strings.EqualFold(strings.TrimSpace(req.Mode), service.AccountTestModeFingerprint) {
+	// Generating a preview or a fingerprint says nothing about account health.
+	if h.rateLimitService != nil && !service.IsAccountDiagnosticTest(req.Mode) {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

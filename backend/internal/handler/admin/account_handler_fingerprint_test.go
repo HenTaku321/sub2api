@@ -79,4 +79,18 @@ func TestAccountHandlerFingerprintDoesNotRecoverAccount(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"type":"fingerprint_result"`)
 	require.Contains(t, rec.Body.String(), `"type":"test_complete"`)
 	require.Zero(t, recoveryRepo.reads)
+
+	upstream.responses = append(upstream.responses, &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"<html>preview</html>"},"finish_reason":"stop"}]}`)),
+	})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/42/test", strings.NewReader(
+		`{"model_id":"gpt-5.4","mode":" Effect "}`))
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, upstream.requests, 5)
+	require.Contains(t, rec.Body.String(), `"type":"effect_result"`)
+	require.Contains(t, rec.Body.String(), `"type":"test_complete"`)
+	require.Zero(t, recoveryRepo.reads)
 }

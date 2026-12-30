@@ -240,8 +240,8 @@ func TestNativeFingerprintRequestAndStreamParsing(t *testing.T) {
 
 	antAccount := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_key": "anthropic-key", "base_url": "https://api.anthropic.com"}}
-	antReq, err := service.newAnthropicFingerprintRequest(context.Background(), antAccount,
-		openAIFingerprintTarget{url: "https://api.anthropic.com/v1/messages?beta=true", token: "anthropic-key", model: "claude-sonnet", protocol: APIProtocolAnthropic}, messages)
+	antReq, err := service.newAnthropicTextRequest(context.Background(), antAccount,
+		textProbeTarget{url: "https://api.anthropic.com/v1/messages?beta=true", token: "anthropic-key", model: "claude-sonnet", protocol: APIProtocolAnthropic}, messages)
 	require.NoError(t, err)
 	require.Equal(t, "https://api.anthropic.com/v1/messages?beta=true", antReq.URL.String())
 	require.Equal(t, "anthropic-key", antReq.Header.Get("x-api-key"))
@@ -257,8 +257,8 @@ func TestNativeFingerprintRequestAndStreamParsing(t *testing.T) {
 
 	gemAccount := &Account{ID: 2, Platform: PlatformGemini, Type: AccountTypeAPIKey,
 		Credentials: map[string]any{"api_key": "gemini-key", "base_url": "https://generativelanguage.googleapis.com"}}
-	gemReq, err := service.newGeminiFingerprintRequest(context.Background(), gemAccount,
-		openAIFingerprintTarget{model: "gemini-2.5-flash", protocol: PlatformGemini}, messages)
+	gemReq, err := service.newGeminiTextRequest(context.Background(), gemAccount,
+		textProbeTarget{model: "gemini-2.5-flash", protocol: PlatformGemini}, messages)
 	require.NoError(t, err)
 	require.Equal(t, "POST", gemReq.Method)
 	require.Equal(t, "gemini-key", gemReq.Header.Get("x-goog-api-key"))
@@ -274,7 +274,7 @@ func TestNativeFingerprintRequestAndStreamParsing(t *testing.T) {
 	require.Equal(t, 12, *gemSample.InputTokens)
 }
 
-func TestSupportsDubiasPlatformAccountTypes(t *testing.T) {
+func TestSupportsTextProbePlatformAccountTypes(t *testing.T) {
 	for _, tc := range []struct {
 		platform, accountType string
 		want                  bool
@@ -295,7 +295,7 @@ func TestSupportsDubiasPlatformAccountTypes(t *testing.T) {
 	} {
 		t.Run(tc.platform+"/"+tc.accountType, func(t *testing.T) {
 			account := &Account{Platform: tc.platform, Type: tc.accountType}
-			require.Equal(t, tc.want, supportsDubiasPlatform(account))
+			require.Equal(t, tc.want, supportsTextProbePlatform(account))
 		})
 	}
 }

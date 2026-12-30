@@ -181,7 +181,7 @@ func (s *DubiasService) Save(ctx context.Context, id int64, ids []int64, model s
 		return infraerrors.BadRequest("INVALID_DUBIAS_PLAN", "missing or duplicate account")
 	}
 	for _, a := range accounts {
-		if !supportsDubiasPlatform(a) || a.IsSyntheticUITest() || (a.IsOpenAI() && isOpenAIImageModel(a.GetMappedModel(model))) || (a.IsGemini() && strings.Contains(strings.ToLower(a.GetMappedModel(model)), "image")) || !a.IsModelSupported(model) {
+		if !supportsTextProbePlatform(a) || a.IsSyntheticUITest() || (a.IsOpenAI() && isOpenAIImageModel(a.GetMappedModel(model))) || (a.IsGemini() && strings.Contains(strings.ToLower(a.GetMappedModel(model)), "image")) || !a.IsModelSupported(model) {
 			return infraerrors.BadRequest("INVALID_DUBIAS_PLAN", fmt.Sprintf("account #%d does not support this text model", a.ID))
 		}
 	}

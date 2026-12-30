@@ -15,7 +15,11 @@
               <Icon name="play" size="sm" class="text-green-500" :stroke-width="2" />
               {{ t('admin.accounts.testConnection') }}
             </button>
-            <button v-if="supportsDubias(account)" @click="$emit('test', account, true); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="supportsTextProbe(account)" @click="$router.push({ name: 'AdminModelEffects', query: { account: account.id } }); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+              <Icon name="sparkles" size="sm" class="text-amber-500" />
+              {{ t('nav.modelEffects') }}
+            </button>
+            <button v-if="supportsTextProbe(account)" @click="$emit('test', account, true); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="beaker" size="sm" class="text-violet-500" />
               {{ t('nav.dubias') }}
             </button>
@@ -77,7 +81,7 @@ import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
-import { supportsDubias } from '@/utils/dubias'
+import { supportsTextProbe } from '@/utils/textProbe'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
 const emit = defineEmits(['close', 'test', 'stats', 'schedule', 'duplicate', 'custom-duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])

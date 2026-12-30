@@ -15,6 +15,8 @@ const (
 	AccountTestModeCompact = "compact"
 	// AccountTestModeFingerprint runs a manual Dubias sampling round.
 	AccountTestModeFingerprint = "fingerprint"
+	// AccountTestModeEffect generates a single HTML preview, not a health check.
+	AccountTestModeEffect = "effect"
 )
 
 func normalizeAccountTestMode(mode string) string {
@@ -23,9 +25,16 @@ func normalizeAccountTestMode(mode string) string {
 		return AccountTestModeCompact
 	case AccountTestModeFingerprint:
 		return AccountTestModeFingerprint
+	case AccountTestModeEffect:
+		return AccountTestModeEffect
 	default:
 		return AccountTestModeDefault
 	}
+}
+
+func IsAccountDiagnosticTest(mode string) bool {
+	mode = normalizeAccountTestMode(mode)
+	return mode == AccountTestModeFingerprint || mode == AccountTestModeEffect
 }
 
 // createOpenAICompactProbePayload 构造原生 remote compaction v2 探测载荷：

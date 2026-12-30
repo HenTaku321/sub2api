@@ -26,7 +26,7 @@ func (r FingerprintRetry) Valid() bool {
 type fingerprintRound struct {
 	detector   *lmfpd.Detector
 	codexInput *dubiasCodexInput
-	jobs       [fingerprintSamples]fingerprintJob
+	jobs       [fingerprintSamples]textProbeJob
 	outputs    [fingerprintSamples]lmfpd.Output
 	failed     [fingerprintSamples]bool
 	completed  int
@@ -41,7 +41,7 @@ type fingerprintScope struct {
 	oauth, chat, codex, warmup, concurrent bool
 }
 
-func (t openAIFingerprintTarget) scope(account, credentials *Account) fingerprintScope {
+func (t textProbeTarget) scope(account, credentials *Account) fingerprintScope {
 	return fingerprintScope{
 		adminID: t.adminID, accountID: account.ID, credentialID: credentials.ID, platform: account.Platform, protocol: t.protocol,
 		endpoint:       sha256.Sum256([]byte(t.url)),

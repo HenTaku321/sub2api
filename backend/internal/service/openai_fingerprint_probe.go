@@ -25,15 +25,23 @@ const (
 	fingerprintWaitTimeout = (fingerprintSamples + 1) * time.Minute
 )
 
-type openAIFingerprintTarget struct {
+type textProbeTarget struct {
 	url, token, model  string
 	chat, codex        bool
+	effect             bool
 	codexInput         *dubiasCodexInput
 	protocol           string
 	warmup, concurrent bool
 	requestedModel     string
 	adminID            int64
 	retry              *FingerprintRetry
+}
+
+func (t textProbeTarget) outputBudget() int {
+	if t.effect {
+		return 8192
+	}
+	return 2048
 }
 
 // Only report usage, rankings and sanitized diagnostics. Raw replies stay local.
@@ -48,6 +56,7 @@ type fingerprintSample struct {
 	Family       string          `json:"family,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	Diagnostic   *TestDiagnostic `json:"diagnostic,omitempty"`
+	stopReason   string
 }
 
 // Supply a shared prefix only when the round has no filled Codex template.
@@ -67,7 +76,7 @@ func fingerprintWarmupPrompt() string {
 	return b.String()
 }
 
-func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget) (*fingerprintRound, error) {
+func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, credentials *Account, target textProbeTarget) (*fingerprintRound, error) {
 	detector, err := dubias.Load(c.Request.Context())
 	if err != nil {
 		return nil, fmt.Errorf("Could not load the bundled Dubias reference data: %w", err)
@@ -79,13 +88,13 @@ func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, creden
 
 	var history []openAITestMessage
 	if target.warmup {
-		// newFingerprintRequest already prepends the filled template. In that
+		// newTextProbeRequest already prepends the filled template. In that
 		// case the warmup needs no extra prompt, just the prefix itself.
-		var warmup fingerprintJob
+		var warmup textProbeJob
 		if target.codexInput == nil || len(target.codexInput.prefix) == 0 {
 			warmup.messages = []openAITestMessage{{Role: "user", Content: fingerprintWarmupPrompt()}}
 		}
-		err = s.runFingerprintBatch(c, account, credentials, target, []fingerprintJob{warmup}, func(result fingerprintReply) error {
+		err = s.runTextProbeBatch(c, account, credentials, target, []textProbeJob{warmup}, func(result textProbeReply) error {
 			if result.err != nil {
 				return fmt.Errorf("Dubias warmup: %w", result.err)
 			}
@@ -108,7 +117,7 @@ func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, creden
 		messages := make([]openAITestMessage, len(history), len(history)+1)
 		copy(messages, history)
 		messages = append(messages, openAITestMessage{Role: "user", Content: challenge.Prompt})
-		round.jobs[i] = fingerprintJob{
+		round.jobs[i] = textProbeJob{
 			sample:   fingerprintSample{Sample: i + 1, Expected: challenge.ExpectedCount},
 			messages: messages,
 		}
@@ -125,10 +134,10 @@ func (s *AccountTestService) sendFingerprintError(c *gin.Context, err error, com
 	return s.sendErrorAndEnd(c, err.Error())
 }
 
-func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget) error {
+func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, credentials *Account, target textProbeTarget) error {
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: target.model})
 	var round *fingerprintRound
-	var jobs []fingerprintJob
+	var jobs []textProbeJob
 	var err error
 	if retry := target.retry; retry != nil {
 		round, err = s.fingerprintRetries.acquire(target.scope(account, credentials), *retry)
@@ -159,7 +168,7 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 	}
 
 	var failure *TestDiagnostic
-	score := func(result fingerprintReply) error {
+	score := func(result textProbeReply) error {
 		sample := result.sample
 		i := sample.Sample - 1
 		if result.err != nil {
@@ -197,7 +206,7 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 		batchSize = len(jobs)
 	}
 	for len(jobs) > 0 {
-		if err := s.runFingerprintBatch(c, account, credentials, target, jobs[:batchSize], score); err != nil {
+		if err := s.runTextProbeBatch(c, account, credentials, target, jobs[:batchSize], score); err != nil {
 			return s.sendFingerprintError(c, err, round.completed)
 		}
 		// Do not start another serial request with rejected credentials. Already
@@ -235,12 +244,12 @@ func (s *AccountTestService) testOpenAIFingerprint(c *gin.Context, account, cred
 	return nil
 }
 
-type fingerprintJob struct {
+type textProbeJob struct {
 	sample   fingerprintSample
 	messages []openAITestMessage
 }
 
-type fingerprintReply struct {
+type textProbeReply struct {
 	sample fingerprintSample
 	text   string
 	err    error
@@ -248,7 +257,7 @@ type fingerprintReply struct {
 
 // Only the handler goroutine prepares requests, writes SSE and scores replies.
 // A buffered result per job lets all workers exit even on early cancellation.
-func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, credentials *Account, target openAIFingerprintTarget, jobs []fingerprintJob, consume func(fingerprintReply) error) error {
+func (s *AccountTestService) runTextProbeBatch(c *gin.Context, account, credentials *Account, target textProbeTarget, jobs []textProbeJob, consume func(textProbeReply) error) error {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	var workers sync.WaitGroup
 	defer func() {
@@ -260,18 +269,20 @@ func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, creden
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.sendEvent(c, TestEvent{Type: "fingerprint_progress", Data: job.sample})
-		req, err := s.newFingerprintRequest(c, ctx, account, credentials, target, job.messages)
+		if !target.effect {
+			s.sendEvent(c, TestEvent{Type: "fingerprint_progress", Data: job.sample})
+		}
+		req, err := s.newTextProbeRequest(c, ctx, account, credentials, target, job.messages)
 		if err != nil {
 			return err
 		}
 		requests[i] = req
 	}
-	results := make(chan fingerprintReply, len(jobs))
+	results := make(chan textProbeReply, len(jobs))
 	for i, req := range requests {
 		workers.Go(func() {
-			result := fingerprintReply{sample: jobs[i].sample}
-			result.text, result.err = s.requestFingerprintSample(req, account, &result.sample, target.protocol, jobs[i].messages...)
+			result := textProbeReply{sample: jobs[i].sample}
+			result.text, result.err = s.requestTextProbe(req, account, &result.sample, target.protocol, jobs[i].messages...)
 			results <- result
 		})
 	}
@@ -299,12 +310,12 @@ func (s *AccountTestService) runFingerprintBatch(c *gin.Context, account, creden
 	return nil
 }
 
-func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.Context, account, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
+func (s *AccountTestService) newTextProbeRequest(c *gin.Context, ctx context.Context, account, credentials *Account, target textProbeTarget, messages []openAITestMessage) (*http.Request, error) {
 	switch target.protocol {
 	case APIProtocolAnthropic:
-		return s.newAnthropicFingerprintRequest(ctx, credentials, target, messages)
+		return s.newAnthropicTextRequest(ctx, credentials, target, messages)
 	case PlatformGemini:
-		return s.newGeminiFingerprintRequest(ctx, credentials, target, messages)
+		return s.newGeminiTextRequest(ctx, credentials, target, messages)
 	}
 	payload := gin.H{"model": target.model, "stream": true}
 	if target.chat {
@@ -325,6 +336,16 @@ func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.C
 			payload["instructions"] = "You are a helpful assistant."
 		}
 	}
+	if target.effect && !credentials.IsOAuth() {
+		switch {
+		case target.chat && account.IsDeepseek():
+			payload["max_tokens"] = target.outputBudget()
+		case target.chat:
+			payload["max_completion_tokens"] = target.outputBudget()
+		default:
+			payload["max_output_tokens"] = target.outputBudget()
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -343,7 +364,7 @@ func (s *AccountTestService) newFingerprintRequest(c *gin.Context, ctx context.C
 	return req, err
 }
 
-func (s *AccountTestService) newAnthropicFingerprintRequest(ctx context.Context, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
+func (s *AccountTestService) newAnthropicTextRequest(ctx context.Context, credentials *Account, target textProbeTarget, messages []openAITestMessage) (*http.Request, error) {
 	type wireMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -352,7 +373,7 @@ func (s *AccountTestService) newAnthropicFingerprintRequest(ctx context.Context,
 	for _, item := range messages {
 		converted = append(converted, wireMessage{Role: item.Role, Content: item.Content})
 	}
-	body, err := json.Marshal(map[string]any{"model": target.model, "messages": converted, "max_tokens": 2048, "stream": true})
+	body, err := json.Marshal(map[string]any{"model": target.model, "messages": converted, "max_tokens": target.outputBudget(), "stream": true})
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +401,7 @@ func (s *AccountTestService) newAnthropicFingerprintRequest(ctx context.Context,
 	return req, nil
 }
 
-func (s *AccountTestService) newGeminiFingerprintRequest(ctx context.Context, credentials *Account, target openAIFingerprintTarget, messages []openAITestMessage) (*http.Request, error) {
+func (s *AccountTestService) newGeminiTextRequest(ctx context.Context, credentials *Account, target textProbeTarget, messages []openAITestMessage) (*http.Request, error) {
 	type part struct {
 		Text string `json:"text"`
 	}
@@ -396,7 +417,7 @@ func (s *AccountTestService) newGeminiFingerprintRequest(ctx context.Context, cr
 		}
 		contents = append(contents, content{Role: role, Parts: []part{{Text: item.Content}}})
 	}
-	body, err := json.Marshal(map[string]any{"contents": contents, "generationConfig": map[string]any{"temperature": 0.7, "maxOutputTokens": 2048}})
+	body, err := json.Marshal(map[string]any{"contents": contents, "generationConfig": map[string]any{"temperature": 0.7, "maxOutputTokens": target.outputBudget()}})
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +441,21 @@ func (s *AccountTestService) newGeminiFingerprintRequest(ctx context.Context, cr
 
 func parseAnthropicFingerprintReply(body []byte, sample *fingerprintSample, diag *TestDiagnostic) (string, error) {
 	var out strings.Builder
+	if gjson.ValidBytes(body) {
+		root := gjson.ParseBytes(body)
+		if root.Get("error").Exists() || root.Get("type").String() != "message" {
+			diag.parse(body)
+			return "", diag
+		}
+		sample.readUsage(root.Get("usage"))
+		sample.stopReason = root.Get("stop_reason").String()
+		for _, item := range root.Get("content").Array() {
+			if item.Get("type").String() == "text" {
+				out.WriteString(item.Get("text").String())
+			}
+		}
+		return out.String(), nil
+	}
 	failed, completed := false, false
 	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
 		dataLine, ok := strings.CutPrefix(line, "data:")
@@ -447,6 +483,9 @@ func parseAnthropicFingerprintReply(body []byte, sample *fingerprintSample, diag
 			out.WriteString(root.Get("delta.text").String())
 		case "message_delta":
 			sample.readUsage(root.Get("usage"))
+			if reason := root.Get("delta.stop_reason").String(); reason != "" {
+				sample.stopReason = reason
+			}
 		case "message_stop":
 			completed = true
 		}
@@ -480,9 +519,12 @@ func parseGeminiFingerprintReply(body []byte, sample *fingerprintSample, diag *T
 		}
 		for _, candidate := range candidates.Array() {
 			for _, item := range candidate.Get("content.parts").Array() {
-				out.WriteString(item.Get("text").String())
+				if !item.Get("thought").Bool() {
+					out.WriteString(item.Get("text").String())
+				}
 			}
-			if candidate.Get("finishReason").String() != "" {
+			if reason := candidate.Get("finishReason").String(); reason != "" {
+				sample.stopReason = reason
 				completed = true
 			}
 		}
@@ -575,7 +617,7 @@ func (s *AccountTestService) acquireFingerprintSlot(ctx context.Context, account
 	}
 }
 
-func (s *AccountTestService) requestFingerprintSample(req *http.Request, account *Account, sample *fingerprintSample, protocol string, messages ...openAITestMessage) (string, error) {
+func (s *AccountTestService) requestTextProbe(req *http.Request, account *Account, sample *fingerprintSample, protocol string, messages ...openAITestMessage) (string, error) {
 	diag := newTestDiagnostic("concurrency")
 	diag.protectRequest(req)
 	for _, message := range messages {

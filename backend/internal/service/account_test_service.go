@@ -405,13 +405,14 @@ func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToke
 // Official Anthropic API keys (api.anthropic.com) use standard API probes;
 // OAuth and third-party Anthropic relays retain Claude Code probes.
 // modelID is optional - if empty, defaults to claude.DefaultTestModel
-// mode is optional - "compact" routes OpenAI accounts to the /responses/compact probe path
+// The fingerprint and effect modes are diagnostics, not account health checks.
 // opts carries per-run request format, fingerprint and media options.
 func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int64, modelID string, prompt string, mode string, opts ...AccountTestOptions) error {
 	initAccountTestLogger(c, accountID, modelID, mode)
 	ctx := c.Request.Context()
 	testOpts := firstAccountTestOptions(opts)
-	if testOpts.FingerprintRetry != nil && normalizeAccountTestMode(mode) != AccountTestModeFingerprint {
+	testMode := normalizeAccountTestMode(mode)
+	if testOpts.FingerprintRetry != nil && testMode != AccountTestModeFingerprint {
 		return s.sendErrorAndEnd(c, "Invalid Dubias sample retry")
 	}
 
@@ -421,8 +422,25 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
-	if normalizeAccountTestMode(mode) == AccountTestModeFingerprint {
-		if account.IsSyntheticUITest() || !supportsDubiasPlatform(account) {
+	if testMode == AccountTestModeEffect {
+		modelID = strings.TrimSpace(modelID)
+		if account.IsSyntheticUITest() || !supportsTextProbePlatform(account) {
+			return s.sendErrorAndEnd(c, "Model preview requires a supported text account")
+		}
+		if !isEffectTextModel(modelID) || !account.IsModelSupported(modelID) {
+			return s.sendErrorAndEnd(c, "Model preview requires a supported text model")
+		}
+		// Neither user-supplied prompts nor Dubias/Codex options affect this test.
+		ctx, cancel := context.WithTimeout(ctx, modelEffectTimeout)
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		if account.IsOpenAI() {
+			return s.testOpenAIAccountConnection(c, account, modelID, "", AccountTestModeEffect)
+		}
+		return s.testNativeTextProbe(c, account, modelID, AccountTestModeEffect, AccountTestOptions{})
+	}
+	if testMode == AccountTestModeFingerprint {
+		if account.IsSyntheticUITest() || !supportsTextProbePlatform(account) {
 			return s.sendErrorAndEnd(c, "Model fingerprinting requires a supported text account")
 		}
 		// Plan results are notified only after Finish commits. A single-sample
@@ -435,7 +453,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		if account.IsOpenAI() {
 			err = s.testOpenAIAccountConnection(c, account, modelID, prompt, AccountTestModeFingerprint, testOpts)
 		} else {
-			err = s.testNativeFingerprintConnection(c, account, modelID, testOpts)
+			err = s.testNativeTextProbe(c, account, modelID, AccountTestModeFingerprint, testOpts)
 		}
 		if manual != nil {
 			c.Set(dubiasRunKey, nil)
@@ -1015,7 +1033,7 @@ func (s *AccountTestService) newResponsesTestRequest(ctx context.Context, creden
 	return req, nil
 }
 
-func supportsDubiasPlatform(account *Account) bool {
+func supportsTextProbePlatform(account *Account) bool {
 	if account == nil {
 		return false
 	}
@@ -1033,7 +1051,7 @@ func supportsDubiasPlatform(account *Account) bool {
 	}
 }
 
-func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, account *Account, modelID string, options AccountTestOptions) error {
+func (s *AccountTestService) testNativeTextProbe(c *gin.Context, account *Account, modelID, mode string, options AccountTestOptions) error {
 	credentials := account
 	if account.IsCredentialShadow() {
 		resolved, err := resolveCredentialAccount(c.Request.Context(), s.accountRepo, account)
@@ -1054,7 +1072,11 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 		}
 	}
 	model = account.GetMappedModel(model)
-	if isOpenAIImageModel(model) || strings.Contains(strings.ToLower(model), "image") {
+	if mode == AccountTestModeEffect {
+		if !isEffectTextModel(model) {
+			return s.sendErrorAndEnd(c, "Model preview requires a text model")
+		}
+	} else if isOpenAIImageModel(model) || strings.Contains(strings.ToLower(model), "image") {
 		return s.sendErrorAndEnd(c, "Model fingerprinting requires a text model")
 	}
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
@@ -1062,11 +1084,11 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
-	target := openAIFingerprintTarget{model: model, warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent, requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry}
+	target := textProbeTarget{model: model, warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent, requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry}
 	switch account.Platform {
 	case PlatformDeepseek:
 		target.model = normalizeClaudeCodeLongContextModel(model)
-		if err := s.configureDeepSeekFingerprintTarget(credentials, &target); err != nil {
+		if err := s.configureDeepSeekTextTarget(credentials, &target); err != nil {
 			return s.sendErrorAndEnd(c, err.Error())
 		}
 	case PlatformAnthropic:
@@ -1104,12 +1126,14 @@ func (s *AccountTestService) testNativeFingerprintConnection(c *gin.Context, acc
 		}
 		target.url = normalized
 	}
+	if mode == AccountTestModeEffect {
+		return s.testModelEffect(c, account, credentials, target)
+	}
 	return s.testOpenAIFingerprint(c, account, credentials, target)
 }
 
-// Adaptive DeepSeek accounts use the Chat Completions endpoint for a single
-// Dubias round; pinned protocols use the endpoint configured on the account.
-func (s *AccountTestService) configureDeepSeekFingerprintTarget(account *Account, target *openAIFingerprintTarget) error {
+// Adaptive DeepSeek accounts use Chat Completions; pinned protocols use the configured endpoint.
+func (s *AccountTestService) configureDeepSeekTextTarget(account *Account, target *textProbeTarget) error {
 	target.token = strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if target.token == "" {
 		return errors.New("No API key available")
@@ -1156,7 +1180,16 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// account model mapping. Native remote compaction v2 rides the ordinary
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = account.GetMappedModel(testModelID)
+	if mode == AccountTestModeEffect {
+		// Preview the same target as live traffic, including passthrough and
+		// the raw Chat Completions fallback. This also normalizes OAuth names.
+		testModelID = resolveOpenAIAccountUpstreamModelForRequest(account, testModelID, false)
+		if !isEffectTextModel(testModelID) {
+			return s.sendErrorAndEnd(c, "Model preview requires a text model")
+		}
+	} else {
+		testModelID = account.GetMappedModel(testModelID)
+	}
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
@@ -1222,7 +1255,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		}
 		// A manual Codex test exercises /responses without changing the account's routing preference.
 		if !useCodex && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
-			if mode != AccountTestModeFingerprint {
+			if !IsAccountDiagnosticTest(mode) {
 				return s.testOpenAIChatCompletionsConnection(c, account, testModelID, prompt, normalizedBaseURL, authToken)
 			}
 			useChat = true
@@ -1244,15 +1277,19 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// Create OpenAI Responses API payload. OAuth accounts use ChatGPT Codex
 	// upstream and must apply the same model normalization as real forwarding.
 	upstreamTestModelID := testModelID
-	if isOAuth {
+	if isOAuth && mode != AccountTestModeEffect {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
-	if mode == AccountTestModeFingerprint {
-		return s.testOpenAIFingerprint(c, account, credentialAccount, openAIFingerprintTarget{
+	if IsAccountDiagnosticTest(mode) {
+		target := textProbeTarget{
 			url: apiURL, token: authToken, model: upstreamTestModelID, chat: useChat, codex: useCodex,
 			warmup: options.FingerprintWarmup, concurrent: options.FingerprintConcurrent,
 			requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry,
-		})
+		}
+		if mode == AccountTestModeEffect {
+			return s.testModelEffect(c, account, credentialAccount, target)
+		}
+		return s.testOpenAIFingerprint(c, account, credentialAccount, target)
 	}
 	// A standard Platform API connectivity test must not identify as Codex:
 	// an organization can have Responses access without Codex API-key access.
