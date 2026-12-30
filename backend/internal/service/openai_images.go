@@ -882,7 +882,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
-		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+		if ruleErr := s.applyUpstreamErrorRule(upstreamCtx, c, account, resp, respBody, upstreamModel); ruleErr != nil {
 			return nil, ruleErr
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -902,7 +902,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 				Message:            OpenAIImagesInsufficientBalanceMessage,
 			})
 			s.coolOpenAIImagesInsufficientBalance(upstreamCtx, account)
-			return nil, newOpenAIImagesInsufficientBalanceFailoverError(resp.StatusCode, resp.Header, respBody)
+			return nil, s.withBuiltInHTTPRule(c, account, newOpenAIImagesInsufficientBalanceFailoverError(resp.StatusCode, resp.Header, respBody), false)
 		}
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -921,12 +921,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			retryableOnSameAccount := !shouldDisable && account.ShouldRetryOnSameAccount(resp.StatusCode)
 			if (account.IsOpenAIOAuthLike() && resp.StatusCode == http.StatusTooManyRequests) ||
 				openAIImageSizeLimitMessage(resp.StatusCode, upstreamMsg, respBody) != "" {
-				return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+				return nil, s.withBuiltInHTTPRule(c, account, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, retryableOnSameAccount), false)
 			}
 			if isOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMsg, respBody) {
-				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMsg, retryableOnSameAccount)
+				return nil, s.withBuiltInHTTPRule(c, account, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMsg, retryableOnSameAccount), false)
 			}
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			return nil, s.withBuiltInHTTPRule(c, account, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}, false)
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}

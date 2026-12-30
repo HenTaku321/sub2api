@@ -175,3 +175,96 @@ func TestUpstreamErrorRuleHTTPPriority(t *testing.T) {
 	account.Platform = PlatformGrok
 	require.Nil(t, s.applyUpstreamErrorRule(ctx, c, account, resp, []byte("other")))
 }
+
+func TestBuiltInUpstreamPreviewPaths(t *testing.T) {
+	const missing = `{"error":{"type":"model_not_found","message":"Model is not supported by any configured account in this group"}}`
+	for _, tc := range []struct {
+		path        string
+		status      int
+		body, id    string
+		conditional bool
+	}{
+		{"responses", 404, missing, builtInModelUnavailable, true},
+		{"responses", 404, "no endpoint", "", true},
+		{"passthrough", 404, missing, "", true},
+		{"embeddings", 404, missing, "", true},
+		{"chat", 401, "unauthorized", builtInCredential, false},
+		{"messages", 429, "rate limited", builtInCapacity, false},
+		{"responses", 413, "too large", builtInCompatibility, false},
+		{"responses", 408, "timeout", builtInClientError, false},
+		{"images", 503, "unavailable", builtInServerError, false},
+		{"passthrough", 503, "unavailable", builtInServerError, true},
+		{"passthrough", 501, "not implemented", "", true},
+		{"responses", 502, `{"error":{"code":"context_length_exceeded"}}`, "", false},
+	} {
+		m, conditional, err := PreviewOpenAIUpstreamRuleConfiguration([]UpstreamErrorRule{}, nil, 0, 0, tc.status, tc.path, []byte(tc.body))
+		require.NoError(t, err)
+		require.Equal(t, tc.conditional, conditional, "%+v", tc)
+		if tc.id == "" {
+			require.Nil(t, m, "%+v", tc)
+			continue
+		}
+		require.NotNil(t, m, "%+v", tc)
+		require.Equal(t, tc.id, m.ID, "%+v", tc)
+		require.Equal(t, "built_in", m.Source)
+		require.Equal(t, "switch", m.Action)
+	}
+}
+
+func TestBuiltInUpstreamRequestSnapshot(t *testing.T) {
+	settings := NewSettingService(&upstreamRuleTestRepo{}, nil)
+	s := &OpenAIGatewayService{settingService: settings}
+	enabled := false
+	overrides := []BuiltInUpstreamRuleOverride{{ID: builtInServerError, Enabled: &enabled, MaxSwitches: 2}}
+	rules := []UpstreamErrorRule{{ID: "multi", Name: "multi", Scope: "global", Enabled: true, Action: "return", StatusCodes: []int{429, 401, 429}}}
+	ctx := context.Background()
+	saved, err := settings.SetUpstreamRuleConfiguration(ctx, rules, &overrides)
+	require.NoError(t, err)
+	require.Equal(t, []int{401, 429}, saved.Rules[0].StatusCodes)
+	saved.Rules[0].StatusCodes[0] = 400
+	rules[0].StatusCodes[0] = 400
+	enabled = true
+	c := &gin.Context{}
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	classify := func(c *gin.Context) *UpstreamErrorRuleMatch {
+		return s.withBuiltInHTTPRule(c, account, &UpstreamFailoverError{StatusCode: 502}, false).UpstreamRule
+	}
+	require.Equal(t, "return", classify(c).Action)
+	_, err = settings.SetUpstreamRuleConfiguration(ctx, []UpstreamErrorRule{}, &[]BuiltInUpstreamRuleOverride{})
+	require.NoError(t, err)
+	require.Equal(t, "return", classify(c).Action)
+	require.Equal(t, "switch", classify(&gin.Context{}).Action)
+	for _, status := range []int{401, 429} {
+		m, _ := s.openAIHTTPRuleSnapshot(c).match(0, 1, status, nil)
+		require.NotNil(t, m)
+		require.Equal(t, "custom", m.Source)
+	}
+	m, _ := s.openAIHTTPRuleSnapshot(c).match(0, 1, 400, nil)
+	require.Nil(t, m)
+	for _, status := range []int{200, 399, 600} {
+		require.Nil(t, s.withBuiltInHTTPRule(c, account, &UpstreamFailoverError{StatusCode: status}, false).UpstreamRule)
+	}
+	account.Platform = PlatformGrok
+	require.Nil(t, classify(c))
+}
+
+func TestBuiltInUpstreamPreviewRequestFiltered(t *testing.T) {
+	body := []byte(`{"error":{"code":"request_filtered","message":"Request filtered"}}`)
+	for _, path := range []string{"responses", "passthrough", "chat", "messages", "images", "embeddings"} {
+		rules := []UpstreamErrorRule{{ID: "override", Name: "Override", Enabled: true, Scope: "global", Action: "switch"}}
+		match, conditional, err := PreviewOpenAIUpstreamRuleConfiguration(rules, nil, 0, 0, 400, path, body)
+		require.NoError(t, err)
+		require.True(t, conditional)
+		if path == "responses" {
+			require.NotNil(t, match)
+			require.Equal(t, "override", match.ID)
+		} else {
+			require.Nil(t, match)
+		}
+	}
+	match, conditional, err := PreviewOpenAIUpstreamRuleConfiguration([]UpstreamErrorRule{}, nil, 0, 0, 400, "responses", body)
+	require.NoError(t, err)
+	require.True(t, conditional)
+	require.NotNil(t, match)
+	require.Equal(t, builtInCompatibility, match.ID)
+}

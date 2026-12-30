@@ -28,7 +28,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key })
+    useI18n: () => ({ t: (key: string) => key, te: (key: string) => key.endsWith('.model_unavailable.name') })
   }
 })
 
@@ -46,11 +46,12 @@ describe('OpsErrorDetailModal', () => {
         { account_id: 1, message: 'old event', kind: 'failover', dropped_earlier_attempts: 2 },
         { account_id: 2, message: 'retry me', decision: { action: 'retry', retry_count: 1, retry_limit: 3, delay_ms: 10000, next_account_id: 2 } },
         { account_id: 2, message: 'busy', decision: { action: 'switch', switch_count: 1, max_switches: 2, next_account_id: 3 } },
+        { account_id: 3, message: 'model unavailable', decision: { action: 'stop', rule_id: 'model_unavailable', rule_name: 'Model unavailable', rule_source: 'built_in', rule_decision: 'disabled' } },
       ]),
     })
     const wrapper = shallowMount(OpsErrorDetailModal, {
       props: { show: true, errorId: 3, errorType: 'request' },
-      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true, OpsMatchedRule: false } },
     })
     await flushPromises()
     const timeline = wrapper.get('[data-testid="retry-timeline"]')
@@ -60,11 +61,14 @@ describe('OpsErrorDetailModal', () => {
     expect(outcome).not.toContain('429')
     expect(timeline.text()).toContain('admin.ops.errorDetail.dropped')
     const rows = timeline.findAll('li')
-    expect(rows).toHaveLength(3)
+    expect(rows).toHaveLength(4)
     expect(rows[0].text()).not.toContain('actions.switch')
     expect(rows[1].text()).toContain('10000 ms')
     expect(rows[1].text()).toContain('1/3')
     expect(rows[2].text()).toContain('→ #3')
+    expect(rows[3].text()).toContain('admin.accounts.upstreamRules.built_in')
+    expect(rows[3].text()).toContain('admin.accounts.upstreamRules.builtIns.model_unavailable.name (model_unavailable)')
+    expect(rows[3].text()).toContain('admin.ops.errorDetail.ruleDecisions.disabled')
   })
 
   it('prioritizes upstream root cause and deduplicates diagnostic payloads', async () => {

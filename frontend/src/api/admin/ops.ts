@@ -27,6 +27,10 @@ export type OpsUpstreamErrorEvent = {
   dropped_earlier_attempts?: number
   decision?: {
     action: 'retry' | 'switch' | 'stop' | 'canceled'
+    rule_id?: string
+    rule_name?: string
+    rule_source?: 'custom' | 'built_in'
+    rule_decision?: string
     retry_count?: number
     retry_limit?: number
     delay_ms?: number

@@ -402,10 +402,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			probeBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
-			if hit, _, _ := detectCyberError(probeBody, true); hit {
+			if protectedOpenAIHTTPRule(account, resp.StatusCode, probeBody, actualModel) {
 				return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
-			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, probeBody); ruleErr != nil {
+			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, probeBody, canonicalOpenAIAccountSchedulingModel(account, actualModel)); ruleErr != nil {
 				return nil, ruleErr
 			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
@@ -458,7 +458,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 5xx 应先触发多账号 failover，且此时尚未写入下游响应。
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
 			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
-				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
+				return nil, s.withBuiltInHTTPRule(c, account, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody), false)
 			}
 			return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 		}
@@ -789,10 +789,7 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 }
 
 func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte) bool {
-	if hit, _, _ := detectCyberError(responseBody, true); hit {
-		return false
-	}
-	if isOpenAIContextWindowError("", responseBody) {
+	if protectedOpenAIHTTPRule(account, statusCode, responseBody) {
 		return false
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
@@ -1073,7 +1070,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 	account *Account,
 	requestBody []byte,
 	responseBody []byte,
-) error {
+) *UpstreamFailoverError {
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))

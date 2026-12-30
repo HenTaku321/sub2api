@@ -435,7 +435,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if hit, _, _ := detectCyberError(respBody, true); hit {
 			return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
 		}
-		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody, upstreamModel, billingModel, originalModel); ruleErr != nil {
 			return nil, ruleErr
 		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {

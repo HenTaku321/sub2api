@@ -351,6 +351,11 @@ export default {
       errorDetail: {
         timeline: '上游尝试记录',
         dropped: '已省略更早的 {count} 条记录',
+        ruleDecisions: {
+          same_account_retry: '先按账号策略重试', disabled: '内置换号已关闭', return: '规则要求直接返回',
+          switch: '允许换号', gateway_limit: '已达网关换号上限', rule_limit: '已达规则换号上限', oauth_limit: '已达 OAuth 429 保护上限', replay_blocked: '无法安全重放',
+          retry_account_unavailable: '原账号不可重试'
+        },
         actions: { retry: '计划同号重试', switch: '计划换号', stop: '停止重试', canceled: '请求取消' },
         delay: '计划等待',
         budget: '剩余时间',

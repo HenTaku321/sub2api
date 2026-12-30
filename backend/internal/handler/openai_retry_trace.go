@@ -15,10 +15,14 @@ const opsForwardIncompleteKey = "ops_openai_forward_incomplete"
 // One trace per HTTP request. A planned retry can actually route to a different
 // account. Keep that score pending until we know which accounts were abandoned.
 type openAIRetryTrace struct {
+	rules   upstreamRuleBudget
 	ctx     *gin.Context
 	start   int
 	event   *service.OpsUpstreamErrorEvent
 	pending map[int64]openAIPendingFailure
+	// When a rule denies rotation, scheduler fallback from an ineligible
+	// same-account retry target must not silently send to a different account.
+	strictRetry *openAIPendingFailure
 }
 
 type openAIPendingFailure struct {
@@ -29,6 +33,7 @@ type openAIPendingFailure struct {
 
 func (t *openAIRetryTrace) begin(c *gin.Context, account *service.Account) {
 	t.ctx = c
+	t.strictRetry = nil
 	if t.event != nil {
 		t.event.Decision.NextAccountID = account.ID
 		service.PublishOpsAttempts(c)
@@ -39,7 +44,23 @@ func (t *openAIRetryTrace) begin(c *gin.Context, account *service.Account) {
 	t.start = len(service.OpsAttemptEvents(c))
 }
 
+func (t *openAIRetryTrace) rejectRetryAlternate(selection *service.AccountSelectionResult, err error) *service.UpstreamFailoverError {
+	p := t.strictRetry
+	if p == nil || (err == nil && selection != nil && selection.Account != nil && selection.Account.ID == p.account.ID) {
+		return nil
+	}
+	if release := selectionReleaseFunc(selection); release != nil {
+		release()
+	}
+	if t.event != nil {
+		t.event.Decision.Action = "stop"
+		t.event.Decision.RuleDecision = "retry_account_unavailable"
+	}
+	return p.failure
+}
+
 func (t *openAIRetryTrace) forwarded(c *gin.Context, account *service.Account, result *service.OpenAIForwardResult, err error) {
+	t.rules.completed = err == nil
 	if service.GetOpsCyberPolicy(c) != nil {
 		return
 	}
@@ -85,6 +106,7 @@ func (t *openAIRetryTrace) abandon(reporter openAIScheduleReporter, id int64) {
 }
 
 func (t *openAIRetryTrace) finish(c *gin.Context, reporter openAIScheduleReporter) {
+	defer t.rules.finish(c)
 	if c.Request.Context().Err() != nil {
 		if t.event != nil {
 			t.event.Decision.Action = "canceled"
@@ -126,14 +148,24 @@ func (t *openAIRetryTrace) wait(ctx context.Context, c *gin.Context, log *zap.Lo
 	if ev := t.event; ev != nil {
 		d := ev.Decision
 		d.Action, d.RetryCount, d.RetryLimit = "retry", count, limit
+		if d.RuleID != "" {
+			d.RuleDecision = "same_account_retry"
+		}
 		d.DelayMs, d.BudgetMs = delay.Milliseconds(), budget.Milliseconds()
 		if !ev.SkipMonitoring {
 			fields := retryLogFields(selection.Account, f, count, limit, delay, budget)
+			if d.RuleID != "" {
+				fields = append(fields, zap.String("rule_id", d.RuleID), zap.String("rule_name", d.RuleName), zap.String("rule_source", d.RuleSource), zap.String("decision", d.RuleDecision))
+			}
 			log.Warn(name, append(fields, zap.String("upstream_summary", ev.Message))...)
 		}
 	}
 	service.PublishOpsAttempts(c)
-	service.SetOpenAIAccountRetryTarget(ctx, selection, f.AccountRetryConfigured)
+	if rule := f.UpstreamRule; rule != nil && rule.Source == "built_in" &&
+		(rule.Action == "return" || (rule.MaxSwitches > 0 && t.rules.counts[rule.Source+":"+rule.ID] >= rule.MaxSwitches)) {
+		t.strictRetry = &openAIPendingFailure{account: selection.Account, failure: f}
+	}
+	service.SetOpenAIAccountRetryTarget(ctx, selection, f.AccountRetryConfigured || t.strictRetry != nil)
 	if !waitForAccountRetry(ctx, c, delay) {
 		if t.event != nil {
 			t.event.Decision.Action = "canceled"

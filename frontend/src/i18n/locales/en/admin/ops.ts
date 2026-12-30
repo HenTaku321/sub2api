@@ -351,6 +351,11 @@ export default {
       errorDetail: {
         timeline: 'Upstream attempts',
         dropped: '{count} earlier events omitted',
+        ruleDecisions: {
+          same_account_retry: 'Retry policy first', disabled: 'Built-in switch disabled', return: 'Return by rule',
+          switch: 'Switch allowed', gateway_limit: 'Gateway limit reached', rule_limit: 'Rule limit reached', oauth_limit: 'OAuth 429 limit reached', replay_blocked: 'No safe replay available',
+          retry_account_unavailable: 'Original account unavailable for retry'
+        },
         actions: { retry: 'Same-account retry planned', switch: 'Account switch planned', stop: 'Retries stopped', canceled: 'Request canceled' },
         delay: 'Planned delay',
         budget: 'Time remaining',
