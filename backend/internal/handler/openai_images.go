@@ -160,8 +160,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
-	var ruleBudget upstreamRuleBudget
-	defer ruleBudget.finish(c)
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -180,6 +178,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		selection, scheduleDecision, err := queueRoute.selectNext(requestCtx, failedAccountIDs, func(ctx context.Context, ids map[int64]struct{}) (*service.AccountSelectionResult, service.OpenAIAccountScheduleDecision, error) {
 			return h.gatewayService.SelectAccountWithSchedulerForImages(ctx, apiKey.GroupID, sessionHash, routingModel, ids, parsed.RequiredCapabilityForModel(channelMapping.MappedModel))
 		})
+		if failure := retryTrace.rejectRetryAlternate(selection, err); failure != nil {
+			if !failoverClientGone(c) {
+				h.handleFailoverExhausted(c, failure, streamStarted)
+			}
+			return
+		}
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.images.account_select_aborted_client_disconnected", zap.Error(err))
@@ -339,11 +343,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						)
 						return
 					}
-					if !ruleBudget.allow(reqLog, account.ID, failoverErr, switchCount, maxAccountSwitches) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
-						return
-					}
-					if failoverErr.RetryableOnSameAccount {
+					if failoverErr.ShouldRetryNextAccount() && failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
@@ -353,20 +353,16 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 							continue
 						}
 					}
+					if !h.allowAccountSwitch(&retryTrace, reqLog, account, failoverErr, switchCount, maxAccountSwitches, &oauth429FailoverState) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					retryTrace.abandon(h.gatewayService, account.ID)
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
-					if switchCount >= maxAccountSwitches {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
-						return
-					}
 					switchCount++
-					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
-						return
-					}
-					if failoverErr.UpstreamRule == nil {
+					if !failoverErr.HasCustomUpstreamRule() {
 						h.gatewayService.RecordOpenAIAccountFailover(requestCtx, apiKey.GroupID, sessionHash, routingModel, account)
 					}
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{
@@ -398,7 +394,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				return
 			}
 		}
-		ruleBudget.completed = err == nil
 		h.gatewayService.CommitOpenAIPriorityFailback(requestCtx, selection, result, err)
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。

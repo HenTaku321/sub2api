@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { supportsDubias } from '../dubias'
+import { dubiasOptions, supportsDubias } from '../dubias'
+
+it('preserves the plan kind when pausing a built-in or custom effect plan', () => {
+  const defaults = dubiasOptions()
+  expect(defaults).not.toHaveProperty('effect_prompt')
+  for (const effect_prompt of ['', 'custom']) {
+    expect(dubiasOptions({ ...defaults, effect_prompt })).toHaveProperty('effect_prompt', effect_prompt)
+  }
+})
 
 describe('supportsDubias', () => {
   it.each([

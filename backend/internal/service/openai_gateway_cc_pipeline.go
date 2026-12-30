@@ -122,7 +122,7 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	if hit, _, _ := detectCyberError(respBody, true); hit {
 		return nil
 	}
-	if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+	if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody, upstreamModel); ruleErr != nil {
 		return ruleErr
 	}
 	return s.failoverOpenAIHTTPErrorAfterRules(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel)
@@ -130,6 +130,9 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 
 // Chat and Messages already checked rules before attempting protocol repair.
 func (s *OpenAIGatewayService) failoverOpenAIHTTPErrorAfterRules(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, respBody []byte, upstreamMsg, upstreamModel string) *UpstreamFailoverError {
+	if account != nil && account.Platform == PlatformOpenAI && protectedOpenAIHTTPRule(account, resp.StatusCode, respBody, upstreamModel) {
+		return nil
+	}
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	tempUnscheduled := false
 	if c != nil && account != nil && account.Platform != PlatformGrok && !shouldFailover && !IsResponseCommitted(c) && s.rateLimitService != nil {
@@ -169,7 +172,7 @@ func (s *OpenAIGatewayService) failoverOpenAIHTTPErrorAfterRules(ctx context.Con
 	if account.Platform != PlatformGrok && !tempUnscheduled {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 	}
-	return s.newOpenAIAccountFailoverError(
+	return s.withBuiltInHTTPRule(c, account, s.newOpenAIAccountFailoverError(
 		account,
 		resp.StatusCode,
 		resp.Header,
@@ -177,7 +180,7 @@ func (s *OpenAIGatewayService) failoverOpenAIHTTPErrorAfterRules(ctx context.Con
 		upstreamMsg,
 		shouldDisable,
 		!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
-	)
+	), tempUnscheduled)
 }
 
 // openAIChatCompletionsTargetURL 解析账号的（非 Grok）Chat Completions 上游端点。

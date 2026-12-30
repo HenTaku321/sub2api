@@ -119,6 +119,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
+		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody, upstreamModel); ruleErr != nil {
+			return nil, ruleErr
+		}
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
@@ -148,12 +151,12 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 			shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 			retryableOnSameAccount := !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode)
 			if account.IsOpenAIOAuth() && resp.StatusCode == http.StatusTooManyRequests {
-				return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+				return nil, s.withBuiltInHTTPRule(c, account, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, respBody, upstreamMsg, shouldDisable, retryableOnSameAccount), false)
 			}
 			if isOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMsg, respBody) {
-				return nil, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMsg, retryableOnSameAccount)
+				return nil, s.withBuiltInHTTPRule(c, account, newOpenAIUpstreamFailoverError(resp.StatusCode, resp.Header, respBody, upstreamMsg, retryableOnSameAccount), false)
 			}
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}
+			return nil, s.withBuiltInHTTPRule(c, account, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: retryableOnSameAccount}, false)
 		}
 		if isOpenAIDeterministicClientError(resp.StatusCode) {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)

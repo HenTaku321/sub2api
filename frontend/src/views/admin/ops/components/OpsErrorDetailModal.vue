@@ -156,6 +156,7 @@
             </div>
             <p v-if="ev.message" class="break-words text-sm">{{ ev.message }}</p>
             <div v-if="ev.decision" class="flex flex-wrap gap-x-3 gap-y-1 text-primary-700 dark:text-primary-300">
+              <OpsMatchedRule v-if="ev.decision.rule_id" :decision="ev.decision" />
               <span>{{ t('admin.ops.errorDetail.actions.' + ev.decision.action) }}</span>
               <span v-if="ev.decision.retry_count">{{ ev.decision.retry_count }}{{ (ev.decision.retry_limit ?? 0) > 0 ? '/' + ev.decision.retry_limit : '' }}</span>
               <span v-if="ev.decision.switch_count">{{ ev.decision.switch_count }}/{{ ev.decision.max_switches }}</span>
@@ -307,6 +308,7 @@
 </template>
 
 <script setup lang="ts">
+import OpsMatchedRule from './OpsMatchedRule.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'

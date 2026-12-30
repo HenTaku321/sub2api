@@ -924,7 +924,10 @@ func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
 	if e == nil || e.Stage == GatewayFailureStageRequestCompatibility || e.RequestScopedTransient || e.ConnectionResetBeforeOutput {
 		return false
 	}
-	if e.UpstreamRule != nil || e.IsOpenAIImageSizeLimit() {
+	// Rules can match deterministic client errors. Custom rules are routing
+	// decisions; any applicable account policy is handled before forwarding
+	// their result, not inferred from whether the rule caused a switch.
+	if e.HasCustomUpstreamRule() || e.IsOpenAIImageSizeLimit() {
 		return false
 	}
 	return !e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount

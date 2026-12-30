@@ -12,6 +12,10 @@ import (
 
 // OpsRetryDecision records intent. Only a subsequent Forward can confirm NextAccountID.
 type OpsRetryDecision struct {
+	RuleID        string `json:"rule_id,omitempty"`
+	RuleName      string `json:"rule_name,omitempty"`
+	RuleSource    string `json:"rule_source,omitempty"`
+	RuleDecision  string `json:"rule_decision,omitempty"`
 	Action        string `json:"action"`
 	RetryCount    int    `json:"retry_count,omitempty"`
 	RetryLimit    int    `json:"retry_limit,omitempty"`
@@ -101,5 +105,10 @@ func OpsFailoverEvent(c *gin.Context, start int, account *Account, failure *Upst
 	event.UpstreamResponseBody = redactOpsRetryText(account, event.UpstreamResponseBody)
 	event.SkipMonitoring = event.SkipMonitoring || c.GetBool(OpsSkipPassthroughKey)
 	event.Decision = &OpsRetryDecision{Action: "stop", RetryAfterMs: failure.UpstreamRetryAfter.Milliseconds()}
+	if rule := failure.UpstreamRule; rule != nil {
+		event.Decision.RuleID = rule.ID
+		event.Decision.RuleName = rule.Name
+		event.Decision.RuleSource = rule.Source
+	}
 	return event
 }

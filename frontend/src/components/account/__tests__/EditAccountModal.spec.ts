@@ -1231,6 +1231,7 @@ describe('EditAccountModal', () => {
   it('submits OpenAI compact mode and compact-only model mapping', async () => {
     const account = buildAccount()
     account.extra = {
+      openai_compact_account_id: 1234,
       openai_compact_mode: 'force_on'
     }
     account.credentials = {
@@ -1250,9 +1251,25 @@ describe('EditAccountModal', () => {
 
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_compact_mode).toBe('force_on')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_compact_account_id).toBe(1234)
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.compact_model_mapping).toEqual({
       'gpt-5.4': 'gpt-5.4-openai-compact'
     })
+  })
+
+  it('clears the dedicated compact account without changing compact mode', async () => {
+    const account = buildAccount()
+    account.extra = { openai_compact_account_id: 1234, openai_compact_mode: 'force_on' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const field = wrapper.findComponent({ name: 'OpenAICompactAccountField' })
+    expect(field.props('modelValue')).toBe(1234)
+    field.vm.$emit('update:modelValue', null)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).not.toHaveProperty('openai_compact_account_id')
+    expect(extra?.openai_compact_mode).toBe('force_on')
   })
 
   it('loads and submits the per-account OpenAI long-context billing toggle', async () => {

@@ -1008,6 +1008,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 	if len(requestedModel) > 0 {
 		modelForCooldown = strings.TrimSpace(requestedModel[0])
 	}
+	if account.Platform == PlatformOpenAI && protectedOpenAIHTTPRule(account, resp.StatusCode, body, requestedModel...) {
+		upErr := openAIImagesUpstreamErrorFromHTTP(resp.StatusCode, resp.Header, body)
+		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+		return nil, upErr
+	}
 	shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, modelForCooldown)
 	failoverErr := s.newOpenAIAccountFailoverError(
 		account,
@@ -1036,7 +1041,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldFailover {
-		return nil, failoverErr
+		return nil, s.withBuiltInHTTPRule(c, account, failoverErr, true)
 	}
 
 	// Surface the real upstream error to the client.
@@ -1947,7 +1952,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		if s.writeOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody) {
 			return nil, errOpenAICyberPolicyForwarded
 		}
-		if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+		if ruleErr := s.applyUpstreamErrorRule(upstreamCtx, c, account, resp, respBody, upstreamModel); ruleErr != nil {
 			return nil, ruleErr
 		}
 		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
@@ -1985,7 +1990,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				Message:            upstreamMsg,
 			})
 			shouldDisable := s.handleFailoverSideEffects(upstreamCtx, resp, account, respBody, upstreamModel)
-			return nil, s.newOpenAIAccountFailoverError(
+			return nil, s.withBuiltInHTTPRule(c, account, s.newOpenAIAccountFailoverError(
 				account,
 				resp.StatusCode,
 				resp.Header,
@@ -1993,7 +1998,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				upstreamMsg,
 				shouldDisable,
 				!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
-			)
+			), false)
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}

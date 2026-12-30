@@ -20,6 +20,8 @@ var (
 )
 
 type TelegramNotificationEvents struct {
+	EffectSuccess bool `json:"effect_success"`
+	EffectFailure bool `json:"effect_failure"`
 	Success       bool `json:"success"`
 	Failure       bool `json:"failure"`
 	Incomplete    bool `json:"incomplete"`

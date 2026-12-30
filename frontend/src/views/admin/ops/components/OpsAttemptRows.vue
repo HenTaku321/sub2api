@@ -28,6 +28,7 @@
             <template v-else>{{ a.message || '—' }}</template>
           </div>
           <div v-if="a.decision" class="flex flex-wrap gap-x-1.5 gap-y-1 tabular-nums text-primary-700 dark:text-primary-300">
+            <OpsMatchedRule v-if="a.decision.rule_id" :decision="a.decision" />
             <span>{{ t('admin.ops.errorDetail.actions.' + a.decision.action) }}</span>
             <span v-if="a.decision.retry_count">{{ a.decision.retry_count }}{{ (a.decision.retry_limit || 0) > 0 ? '/' + a.decision.retry_limit : '' }}</span>
             <span v-if="a.decision.switch_count">{{ a.decision.switch_count }}/{{ a.decision.max_switches }}</span>
@@ -50,6 +51,7 @@
 </template>
 
 <script setup lang="ts">
+import OpsMatchedRule from './OpsMatchedRule.vue'
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OpsErrorLog } from '@/api/admin/ops'

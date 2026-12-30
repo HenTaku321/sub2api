@@ -252,14 +252,14 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					)
 					return
 				}
+				if !h.allowAccountSwitch(&retryTrace, reqLog, account, failoverErr, switchCount, maxAccountSwitches, nil) {
+					h.handleFailoverExhausted(c, failoverErr, false)
+					return
+				}
 				retryTrace.abandon(h.gatewayService, account.ID)
 				h.gatewayService.RecordOpenAIAccountSwitch()
 				failedAccountIDs[account.ID] = struct{}{}
 				lastFailoverErr = failoverErr
-				if switchCount >= maxAccountSwitches {
-					h.handleFailoverExhausted(c, failoverErr, false)
-					return
-				}
 				switchCount++
 				switchFields := appendUpstreamRetryAfterField([]zap.Field{
 					zap.Int64("account_id", account.ID),

@@ -19,17 +19,20 @@ import (
 )
 
 type DubiasOptions struct {
-	Cron       string `json:"cron_expression"`
-	Enabled    bool   `json:"enabled"`
-	UseCodex   bool   `json:"use_codex"`
-	Warmup     bool   `json:"fingerprint_warmup"`
-	Concurrent bool   `json:"fingerprint_concurrent"`
-	MaxResults int    `json:"max_results"`
+	// Set only for a single-generation HTML plan. Empty selects Flying Burger.
+	EffectPrompt *string `json:"effect_prompt,omitempty"`
+	Cron         string  `json:"cron_expression"`
+	Enabled      bool    `json:"enabled"`
+	UseCodex     bool    `json:"use_codex"`
+	Warmup       bool    `json:"fingerprint_warmup"`
+	Concurrent   bool    `json:"fingerprint_concurrent"`
+	MaxResults   int     `json:"max_results"`
 }
 type DubiasPlan struct {
 	ID          int64  `json:"id"`
 	AccountID   int64  `json:"account_id"`
 	AccountName string `json:"account_name"`
+	Platform    string `json:"platform,omitempty"`
 	ModelID     string `json:"model_id"`
 	DubiasOptions
 	NextRun    time.Time       `json:"next_run_at"`
@@ -55,6 +58,8 @@ type DubiasBaseline struct {
 	BuiltAt  string `json:"built_at"`
 }
 type DubiasRun struct {
+	Effect        *ModelEffectResult  `json:"effect,omitempty"`
+	EffectPrompt  *string             `json:"effect_prompt,omitempty"`
 	CodexContext  *DubiasContext      `json:"codex_context,omitempty"`
 	Started       time.Time           `json:"started_at"`
 	Duration      int64               `json:"elapsed_ms"`
@@ -72,7 +77,7 @@ type DubiasRun struct {
 var ErrDubiasConflict = errors.New("plan already exists, queued, running or unavailable")
 
 type DubiasRepository interface {
-	List(context.Context, string, int, int) ([]DubiasPlan, int64, error)
+	List(context.Context, string, int, int, bool) ([]DubiasPlan, int64, error)
 	Create(context.Context, []int64, string, DubiasOptions, time.Time) error
 	Update(context.Context, int64, DubiasOptions, time.Time) error
 	Delete(context.Context, int64) error
@@ -96,8 +101,8 @@ type DubiasService struct {
 func NewDubiasService(repo DubiasRepository, tests *AccountTestService) *DubiasService {
 	return &DubiasService{repo: repo, tests: tests, wake: make(chan struct{}, 4)}
 }
-func (s *DubiasService) List(ctx context.Context, search string, page, size int) ([]DubiasPlan, int64, error) {
-	return s.repo.List(ctx, strings.TrimSpace(search), page, size)
+func (s *DubiasService) List(ctx context.Context, search string, page, size int, effects bool) ([]DubiasPlan, int64, error) {
+	return s.repo.List(ctx, strings.TrimSpace(search), page, size, effects)
 }
 func (s *DubiasService) History(ctx context.Context, id int64, page, size int) ([]DubiasRun, int64, error) {
 	return s.repo.History(ctx, id, page, size)
@@ -155,6 +160,11 @@ func (o DubiasOptions) next() (time.Time, error) {
 	return next, nil
 }
 func (s *DubiasService) Save(ctx context.Context, id int64, ids []int64, model string, o DubiasOptions) error {
+	if o.EffectPrompt != nil {
+		if !validEffectPrompt(*o.EffectPrompt) || o.Concurrent || (id == 0 && !isEffectTextModel(model)) {
+			return infraerrors.BadRequest("INVALID_EFFECT_PLAN", "expected a text model, one generation and a prompt of at most 4000 characters")
+		}
+	}
 	next, err := o.next()
 	if err != nil {
 		return err
@@ -181,7 +191,13 @@ func (s *DubiasService) Save(ctx context.Context, id int64, ids []int64, model s
 		return infraerrors.BadRequest("INVALID_DUBIAS_PLAN", "missing or duplicate account")
 	}
 	for _, a := range accounts {
-		if !supportsTextProbePlatform(a) || a.IsSyntheticUITest() || (a.IsOpenAI() && isOpenAIImageModel(a.GetMappedModel(model))) || (a.IsGemini() && strings.Contains(strings.ToLower(a.GetMappedModel(model)), "image")) || !a.IsModelSupported(model) {
+		mapped := a.GetMappedModel(model)
+		if o.EffectPrompt != nil && a.IsOpenAI() {
+			mapped = resolveOpenAIAccountUpstreamModelForRequest(a, model, false)
+		}
+		if !supportsTextProbePlatform(a) || a.IsSyntheticUITest() || !a.IsModelSupported(model) ||
+			(o.EffectPrompt != nil && !isEffectTextModel(mapped)) || (a.IsOpenAI() && isOpenAIImageModel(mapped)) ||
+			(a.IsGemini() && strings.Contains(strings.ToLower(mapped), "image")) {
 			return infraerrors.BadRequest("INVALID_DUBIAS_PLAN", fmt.Sprintf("account #%d does not support this text model", a.ID))
 		}
 	}
@@ -255,6 +271,8 @@ func (s *DubiasService) execute(parent context.Context, p *DubiasPlan) {
 }
 func (r *DubiasRun) consume(e TestEvent) {
 	switch data := e.Data.(type) {
+	case effectResultData:
+		r.Effect = &ModelEffectResult{ProbeID: data.ProbeID, Model: e.Model, Source: e.Text}
 	case DubiasContext:
 		r.CodexContext = &data
 	case fingerprintSample:
@@ -298,12 +316,20 @@ func (s *AccountTestService) runDubias(ctx context.Context, p *DubiasPlan) (r Du
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/admin/dubias", nil)
 	c.Set(accountTestBackgroundKey, true)
 	c.Set(dubiasRunKey, &r)
-	err := s.TestAccountConnection(c, p.AccountID, p.ModelID, "", AccountTestModeFingerprint, AccountTestOptions{
-		UseCodex: p.UseCodex, FingerprintWarmup: p.Warmup, FingerprintConcurrent: p.Concurrent,
+	mode := AccountTestModeFingerprint
+	if p.EffectPrompt != nil {
+		mode = AccountTestModeEffect
+		r.EffectPrompt = p.EffectPrompt
+	}
+	err := s.TestAccountConnection(c, p.AccountID, p.ModelID, "", mode, AccountTestOptions{
+		EffectPrompt: p.EffectPrompt,
+		UseCodex:     p.UseCodex, FingerprintWarmup: p.Warmup, FingerprintConcurrent: p.Concurrent,
 	})
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].Sample < r.Samples[j].Sample })
 	if ctx.Err() != nil {
 		r.Error = ctx.Err().Error()
+	} else if p.EffectPrompt != nil {
+		r.finishEffect(err)
 	} else if err != nil || r.Ranking == nil {
 		if r.Error == "" && err != nil {
 			r.Error = (&TestDiagnostic{}).clean(err.Error())

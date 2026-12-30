@@ -3,6 +3,7 @@ import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import zh from '@/i18n/locales/zh'
 import ModelEffectsView from '../ModelEffectsView.vue'
+import ModelEffectQuickTest from '@/components/admin/account/ModelEffectQuickTest.vue'
 import ModelEffectFrame from '@/components/admin/account/ModelEffectFrame.vue'
 import Select from '@/components/common/Select.vue'
 
@@ -23,7 +24,7 @@ function response(text = source) {
 }
 function view() {
   const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
-  const wrapper = mount(ModelEffectsView, {
+  const wrapper = mount(ModelEffectQuickTest, {
     global: {
       plugins: [i18n],
       stubs: {
@@ -46,6 +47,25 @@ describe('model effects page', () => {
     post.mockResolvedValue(response())
   })
 
+  it('defaults to plans and opens the quick dialog only for a shortcut or explicit action', async () => {
+    const mountPage = () => mount(ModelEffectsView, { global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh } })],
+      stubs: { DubiasView: true, ModelEffectQuickTest: true, BaseDialog: { name: 'BaseDialog', template: '<div><slot /></div>' } }
+    } })
+    route.query = {}
+    const plans = mountPage()
+    expect(plans.getComponent({ name: 'DubiasView' }).props('effects')).toBe(true)
+    expect(plans.findComponent(ModelEffectQuickTest).exists()).toBe(false)
+    plans.getComponent({ name: 'DubiasView' }).vm.$emit('quick', 2)
+    expect(replace).toHaveBeenCalledWith({ query: { quick: '1', account: '2' } })
+    route.query = { account: '2' }
+    const shortcut = mountPage()
+    expect(shortcut.findComponent(ModelEffectQuickTest).exists()).toBe(true)
+    shortcut.getComponent({ name: 'BaseDialog' }).vm.$emit('close')
+    expect(replace).toHaveBeenCalledWith({ query: { quick: undefined, account: undefined } })
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it('opens an account shortcut without generating, then previews and replays locally', async () => {
     const { wrapper, button } = view()
     await flushPromises()
@@ -56,7 +76,7 @@ describe('model effects page', () => {
     ])
     await button('开始测试').trigger('click')
     await flushPromises()
-    expect(post).toHaveBeenCalledWith('/admin/accounts/2/test', { model_id: 'alias', mode: 'effect' }, expect.anything())
+    expect(post).toHaveBeenCalledWith('/admin/accounts/2/test', { model_id: 'alias', mode: 'effect', effect_prompt: '', use_codex: false, fingerprint_warmup: false }, expect.anything())
     expect(wrapper.text()).toContain('mapped-id')
     const frame = wrapper.get('iframe')
     expect(frame.attributes('sandbox')).toBe('allow-same-origin')
@@ -76,6 +96,20 @@ describe('model effects page', () => {
     await button('预览').trigger('click')
     expect(wrapper.find('iframe').exists()).toBe(true)
     expect(post).toHaveBeenCalledOnce()
+  })
+
+  it('sends a custom task once and omits burger checks', async () => {
+    const { wrapper, button } = view()
+    await flushPromises()
+    await wrapper.get('[name="effect_prompt"]').setValue('mountains')
+    await wrapper.get('[name="use_codex"]').setValue(true)
+    await wrapper.get('[name="fingerprint_warmup"]').setValue(true)
+    await button('开始测试').trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledOnce()
+    expect(post.mock.calls[0][1]).toEqual({ model_id: 'alias', mode: 'effect', effect_prompt: 'mountains', use_codex: true, fingerprint_warmup: true })
+    expect(wrapper.find('[data-check="visible"]').exists()).toBe(false)
+    expect(wrapper.find('iframe').exists()).toBe(true)
   })
 
   it('lists accounts on demand and rejects unsupported accounts', async () => {

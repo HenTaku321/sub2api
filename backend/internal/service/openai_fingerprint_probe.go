@@ -76,16 +76,8 @@ func fingerprintWarmupPrompt() string {
 	return b.String()
 }
 
-func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, credentials *Account, target textProbeTarget) (*fingerprintRound, error) {
-	detector, err := dubias.Load(c.Request.Context())
-	if err != nil {
-		return nil, fmt.Errorf("Could not load the bundled Dubias reference data: %w", err)
-	}
-	challenges, err := lmfpd.GenerateChallenges(fingerprintSamples)
-	if err != nil {
-		return nil, err
-	}
-
+func (s *AccountTestService) textProbeWarmup(c *gin.Context, account, credentials *Account, target textProbeTarget) ([]openAITestMessage, error) {
+	var err error
 	var history []openAITestMessage
 	if target.warmup {
 		// newTextProbeRequest already prepends the filled template. In that
@@ -102,12 +94,31 @@ func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, creden
 				return errors.New("Dubias warmup reply is too large")
 			}
 			history = append(warmup.messages, openAITestMessage{Role: "assistant", Content: strings.Clone(result.text)})
-			s.sendEvent(c, TestEvent{Type: "fingerprint_sample", Data: result.sample})
+			if !target.effect {
+				s.sendEvent(c, TestEvent{Type: "fingerprint_sample", Data: result.sample})
+			}
 			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
+	}
+	return history, nil
+}
+
+func (s *AccountTestService) newFingerprintRound(c *gin.Context, account, credentials *Account, target textProbeTarget) (*fingerprintRound, error) {
+	detector, err := dubias.Load(c.Request.Context())
+	if err != nil {
+		return nil, fmt.Errorf("Could not load the bundled Dubias reference data: %w", err)
+	}
+	challenges, err := lmfpd.GenerateChallenges(fingerprintSamples)
+	if err != nil {
+		return nil, err
+	}
+
+	history, err := s.textProbeWarmup(c, account, credentials, target)
+	if err != nil {
+		return nil, err
 	}
 
 	// Each request carries the same completed warmup, never a sibling's reply.

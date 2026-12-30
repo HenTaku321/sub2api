@@ -1313,12 +1313,28 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			respBody, readErr := s.readUpstreamErrorBodyWithError(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			// Policy errors take precedence over all same-account recovery paths.
+			// Protected request errors take precedence over recovery and rules.
+			if account.Platform == PlatformOpenAI && protectedOpenAIHTTPRule(account, resp.StatusCode, respBody, upstreamModel, billingModel, originalModel) {
+				return s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel, billingModel, originalModel)
+			}
 			if hit, _, _ := detectCyberError(respBody, true); hit {
 				return s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel)
 			}
-			if ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody); ruleErr != nil {
+			ruleErr := s.applyUpstreamErrorRule(ctx, c, account, resp, respBody, upstreamModel, billingModel, originalModel)
+			filtered := filteredHost != "" && resp.StatusCode == http.StatusBadRequest && s.requestFilteredSignal(c, respBody)
+			if ruleErr != nil && (!filtered || !ruleErr.ShouldRetryNextAccount()) {
 				return nil, ruleErr
+			}
+			if filtered {
+				failure := requestFilteredFailure()
+				if ruleErr != nil {
+					failure.UpstreamRule = ruleErr.UpstreamRule
+				}
+				if readErr != nil || imageIntent || !OpenAIRequestFilteredReplaySafe(c, body) {
+					failure.NextAccountAction = NextAccountStop
+				}
+				logger.WriteSinkEvent("info", requestFilteredAuditComponent, "rejected", nil)
+				return nil, s.withBuiltInHTTPRule(c, account, failure, false)
 			}
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
@@ -1334,14 +1350,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			respBody = s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			if filteredHost != "" && resp.StatusCode == http.StatusBadRequest && s.requestFilteredSignal(c, respBody) {
-				failure := requestFilteredFailure()
-				if readErr != nil || imageIntent || !OpenAIRequestFilteredReplaySafe(c, body) {
-					failure.NextAccountAction = NextAccountStop
-				}
-				logger.WriteSinkEvent("info", requestFilteredAuditComponent, "rejected", nil)
-				return nil, failure
-			}
 			invalidEncryptedContentError := upstreamCode == "invalid_encrypted_content" ||
 				(upstreamCode == "thinking_signature_invalid" &&
 					strings.Contains(upstreamMsg, "The encrypted content") &&
@@ -1456,7 +1464,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				})
 
 				shouldDisable := s.handleFailoverSideEffects(ctx, resp, account, respBody, upstreamModel)
-				return nil, s.newOpenAIAccountFailoverError(
+				return nil, s.withBuiltInHTTPRule(c, account, s.newOpenAIAccountFailoverError(
 					account,
 					resp.StatusCode,
 					resp.Header,
@@ -1464,9 +1472,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					upstreamMsg,
 					shouldDisable,
 					!shouldDisable && account.IsSameAccountRetryEnabled() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
-				)
+				), false)
 			}
-			return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
+			return s.handleHTTPErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 		}
 		defer func() { _ = resp.Body.Close() }()
 

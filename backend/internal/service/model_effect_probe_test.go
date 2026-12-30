@@ -14,6 +14,55 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestModelEffectPlan(t *testing.T) {
+	const page = "<html><body>private output</body></html>"
+	a := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"}, Extra: map[string]any{openai_compat.ExtraKeyResponsesSupported: true}}
+	prompt := "private scene"
+	p := &DubiasPlan{ID: 42, AccountID: 1, ModelID: "gpt-test", DubiasOptions: DubiasOptions{EffectPrompt: &prompt}}
+	svc, up := newFingerprintTestService(a, newJSONResponse(200, fmt.Sprintf(`{"output_text":%q,"status":"completed"}`, page)))
+	run := svc.runDubias(t.Context(), p)
+	require.Len(t, up.requests, 1)
+	require.Equal(t, "success", run.Status, run.Error)
+	require.Nil(t, run.Ranking)
+	require.Empty(t, run.Samples)
+	require.Nil(t, p.LastScored)
+	require.Equal(t, page, run.Effect.Source)
+	require.Equal(t, p.ModelID, run.Effect.Model)
+	body, err := io.ReadAll(up.requests[0].Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), prompt)
+	require.Contains(t, string(body), run.Effect.ProbeID)
+	require.NotContains(t, string(body), "Flying Burger")
+	cfg := TelegramNotificationOptions{Enabled: true, Events: TelegramNotificationEvents{Success: true, Failure: true}}
+	n := newDubiasNotice(p, run)
+	require.NotContains(t, n.text, "private")
+	require.False(t, n.matches(cfg))
+	cfg.Events.EffectSuccess = true
+	require.True(t, n.matches(cfg))
+	svc, up = newFingerprintTestService(a, newJSONResponse(200, `{"output_text":"<html>unfinished"}`))
+	run = svc.runDubias(t.Context(), p)
+	require.Len(t, up.requests, 1)
+	require.Equal(t, "failed", run.Status)
+	require.NotEmpty(t, run.Error)
+	require.Equal(t, "<html>unfinished", run.Effect.Source)
+	n = newDubiasNotice(p, run)
+	require.False(t, n.matches(cfg))
+	cfg.Events.EffectFailure = true
+	require.True(t, n.matches(cfg))
+	p.UseCodex, p.Warmup = true, true
+	p.EffectPrompt = new(string)
+	svc, up = newFingerprintTestService(a, newJSONResponse(200, `{"output_text":"warmup reply","status":"completed"}`), newJSONResponse(200, fmt.Sprintf(`{"output_text":%q,"status":"completed"}`, page)))
+	run = svc.runDubias(t.Context(), p)
+	require.Equal(t, "success", run.Status, run.Error)
+	require.Len(t, up.requests, 2)
+	require.Empty(t, run.Samples)
+	require.NotNil(t, run.CodexContext)
+	body, err = io.ReadAll(up.requests[1].Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "warmup reply")
+	require.Contains(t, string(body), "Flying Burger")
+}
+
 func TestModelEffectSingleGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		platform, model, path, input, budget, reply string

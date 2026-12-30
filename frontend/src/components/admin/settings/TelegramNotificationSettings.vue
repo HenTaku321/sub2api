@@ -81,6 +81,7 @@ const ns = 'admin.settings.notifications.telegram.'
 const eventGroups = [
   { title: 'results', keys: ['success', 'failure', 'incomplete'] },
   { title: 'changes', keys: ['model_changed', 'family_changed', 'bank_changed'] },
+  { title: 'effects', keys: ['effect_success', 'effect_failure'] },
 ] as const
 const form = ref<TelegramNotificationOptions>()
 const token = ref('')

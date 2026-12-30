@@ -70,13 +70,22 @@ func TestUpstreamErrorRuleResponses(t *testing.T) {
 
 func TestUpstreamErrorRuleBudgets(t *testing.T) {
 	var b upstreamRuleBudget
-	failure := &service.UpstreamFailoverError{StatusCode: 400, UpstreamRule: &service.UpstreamErrorRuleMatch{ID: "one", MaxSwitches: 1}}
-	require.True(t, b.allow(zap.NewNop(), 1, failure, 0, 3))
-	require.False(t, b.allow(zap.NewNop(), 2, failure, 1, 3))
-	failure.UpstreamRule = &service.UpstreamErrorRuleMatch{ID: "two", MaxSwitches: 0}
-	require.True(t, b.allow(zap.NewNop(), 2, failure, 1, 3))
-	require.True(t, b.allow(zap.NewNop(), 3, failure, 2, 3))
-	require.False(t, b.allow(zap.NewNop(), 4, failure, 3, 3))
+	failure := &service.UpstreamFailoverError{StatusCode: 429, UpstreamRule: &service.UpstreamErrorRuleMatch{Source: "built_in", ID: "one", Action: "return", MaxSwitches: 1}}
+	decide := func(total int, guard func() string) string {
+		return b.decide(zap.NewNop(), int64(total+1), failure, total, 3, guard)
+	}
+	unexpectedGuard := func() string { t.Fatal("guard invoked for a blocked switch"); return "" }
+	require.Equal(t, "disabled", decide(0, unexpectedGuard))
+	failure.UpstreamRule.Action = "switch"
+	require.Equal(t, "oauth_limit", decide(0, func() string { return "oauth_limit" }))
+	require.Equal(t, "switch", decide(0, nil))
+	require.Equal(t, "rule_limit", decide(1, unexpectedGuard))
+	failure.UpstreamRule = &service.UpstreamErrorRuleMatch{Source: "custom", ID: "one", Action: "switch", MaxSwitches: 1}
+	require.Equal(t, "switch", decide(1, nil))
+	require.Equal(t, "rule_limit", decide(2, unexpectedGuard))
+	failure.UpstreamRule = &service.UpstreamErrorRuleMatch{Source: "custom", ID: "two", Action: "switch"}
+	require.Equal(t, "switch", decide(2, nil))
+	require.Equal(t, "gateway_limit", decide(3, unexpectedGuard))
 }
 
 func TestUpstreamErrorRuleCompatibleEndpoints(t *testing.T) {

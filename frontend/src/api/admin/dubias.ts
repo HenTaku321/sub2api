@@ -67,6 +67,8 @@ export interface DubiasStatus {
   }
 }
 export interface DubiasRun {
+  effect_prompt?: string
+  effect?: { probe_id: string; model: string; source: string }
   codex_context?: DubiasContext
   status: string
   started_at: string
@@ -81,6 +83,7 @@ export interface DubiasRun {
   bank_changed?: boolean
 }
 export interface DubiasOptions {
+  effect_prompt?: string
   cron_expression: string
   max_results: number
   use_codex: boolean
@@ -92,6 +95,7 @@ export interface DubiasPlan extends DubiasOptions {
   id: number
   account_id: number
   account_name: string
+  platform?: string
   model_id: string
   queued: boolean
   running: boolean
@@ -114,8 +118,8 @@ export const dubiasAPI = {
   },
   status: async () => (await apiClient.get<DubiasStatus>(base + '/status')).data,
   refresh: async () => (await apiClient.post<DubiasStatus>(base + '/refresh')).data,
-  list: async (page: number, page_size: number, search: string, opts?: FetchOptions) =>
-    (await apiClient.get<BasePaginationResponse<DubiasPlan>>(plans, { ...opts, params: { page, page_size, search } })).data,
+  list: async (page: number, page_size: number, search: string, opts?: FetchOptions, effects = false) =>
+    (await apiClient.get<BasePaginationResponse<DubiasPlan>>(plans, { ...opts, params: { page, page_size, search, ...(effects ? { mode: 'effect' } : {}) } })).data,
   history: async (id: number, page: number) =>
     (await apiClient.get<BasePaginationResponse<DubiasRun>>(`${plans}/${id}/results`, { params: { page, page_size: 10 } })).data,
   create: (account_ids: number[], model_id: string, options: DubiasOptions) => apiClient.post(plans, { account_ids, model_id, ...options }),

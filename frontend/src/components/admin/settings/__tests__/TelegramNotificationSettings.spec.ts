@@ -49,6 +49,7 @@ describe('TelegramNotificationSettings', () => {
 
     await wrapper.get('[name="enabled"]').setValue(true)
     await wrapper.get('[name="success"]').setValue(true)
+    await wrapper.get('[name="effect_failure"]').setValue(true)
     await wrapper.findAll('button').find((button) => button.text() === '保存')!.trigger('click')
     await flushPromises()
 
@@ -56,7 +57,7 @@ describe('TelegramNotificationSettings', () => {
       enabled: true,
       chat_id: '@new_channel',
       include_manual: true,
-      events: { success: true, failure: true, incomplete: false, model_changed: true, family_changed: true, bank_changed: false },
+      events: { success: true, failure: true, incomplete: false, model_changed: true, family_changed: true, bank_changed: false, effect_failure: true },
       bot_token: '123:unsaved-token',
       clear_bot_token: false,
     })

@@ -160,10 +160,14 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	db, err := sql.Open("postgres", dsn+" search_path="+schema)
 	require.NoError(t, err)
 	defer db.Close()
-	_, err = db.Exec(`CREATE TABLE accounts(id bigint PRIMARY KEY, name text, deleted_at timestamptz);
+	_, err = db.Exec(`CREATE TABLE accounts(id bigint PRIMARY KEY, name text, deleted_at timestamptz,platform text DEFAULT 'openai');
 		INSERT INTO accounts VALUES(1,'alpha'),(2,'beta')`)
 	require.NoError(t, err)
 	migration, err := migrations.FS.ReadFile("255_dubias_plans.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(migration))
+	require.NoError(t, err)
+	migration, err = migrations.FS.ReadFile("260_model_effect_plans.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
@@ -177,6 +181,9 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	upstream.responses = append(upstream.responses, &http.Response{
 		StatusCode: 429, Header: http.Header{"Retry-After": {"30"}},
 		Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit","message":"quota reached"}}`)),
+	})
+	upstream.responses = append(upstream.responses, &http.Response{
+		StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"output_text":"<html><body>saved scene</body></html>","status":"completed"}`)),
 	})
 	cfg := &config.Config{}
 	tests := service.NewAccountTestService(&dubiasAccounts{}, nil, nil, nil, nil, upstream, cfg, nil)
@@ -216,7 +223,6 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return db.QueryRow("SELECT count(*) FROM dubias_results").Scan(&count) == nil && count == 1
 	}, 5*time.Second, 10*time.Millisecond)
-	runner.Stop()
 	require.Len(t, upstream.requests, 3)
 	run := request("GET", path+"/results", "", 200).Get("items.0")
 	require.Equal(t, "failed", run.Get("status").String())
@@ -232,9 +238,28 @@ func TestDubiasPlanHTTPToHistory(t *testing.T) {
 	require.Equal(t, "rate_limit", plan.Get("latest.diagnostic.code").String())
 	request("DELETE", path, "", 200)
 	require.Zero(t, request("GET", path+"/results", "", 200).Get("total").Int())
-	// Create, update, queue, claim, finish, delete. Failed writes and idle
-	// scheduler ticks must not advance the browser cursor.
-	require.EqualValues(t, 6, request("GET", "/changes", "", 200).Get("plans").Int())
+	// The same account/model may also have an independent visual plan.
+	request("POST", "/plans", `{"account_ids":[2],"model_id":"gpt-5.4","effect_prompt":"","fingerprint_concurrent":true}`, 400)
+	request("POST", "/plans", `{"account_ids":[2],"model_id":"gpt-5.4","effect_prompt":"","enabled":false}`, 200)
+	page = request("GET", "/plans?mode=effect", "", 200)
+	require.EqualValues(t, 1, page.Get("total").Int())
+	require.True(t, page.Get("items.0.effect_prompt").Exists())
+	require.EqualValues(t, 1, request("GET", "/plans", "", 200).Get("total").Int())
+	path = "/plans/" + page.Get("items.0.id").String()
+	request("PUT", path, `{"enabled":false}`, 409)
+	request("POST", path+"/run", "", 200)
+	require.Eventually(t, func() bool {
+		return db.QueryRow("SELECT count(*) FROM dubias_results").Scan(&count) == nil && count == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	runner.Stop()
+	require.Len(t, upstream.requests, 4)
+	run = request("GET", path+"/results", "", 200).Get("items.0")
+	require.Equal(t, "success", run.Get("status").String(), run.Raw)
+	require.Contains(t, run.Get("effect.source").String(), "saved scene")
+	require.NotContains(t, request("GET", "/plans?mode=effect", "", 200).Raw, "saved scene")
+	// Six fingerprint changes plus four visual changes (create/queue/claim/finish).
+	// Failed writes and idle scheduler ticks must not advance the browser cursor.
+	require.EqualValues(t, 10, request("GET", "/changes", "", 200).Get("plans").Int())
 }
 
 func TestDubiasRequiresUnrestrictedAdmin(t *testing.T) {

@@ -62,7 +62,7 @@ func TestOpenAIRetryTraceScoresOncePerRequestAndAccount(t *testing.T) {
 	}
 	for _, f := range []*service.UpstreamFailoverError{
 		{RequestScopedTransient: true}, {ConnectionResetBeforeOutput: true},
-		{Stage: service.GatewayFailureStageRequestCompatibility}, {UpstreamRule: &service.UpstreamErrorRuleMatch{}},
+		{Stage: service.GatewayFailureStageRequestCompatibility}, {UpstreamRule: &service.UpstreamErrorRuleMatch{Source: "custom"}},
 	} {
 		require.False(t, f.ShouldReportAccountScheduleFailure())
 	}
@@ -159,4 +159,25 @@ func TestOpenAIRetryTraceFallsBackToSafeStatus(t *testing.T) {
 	ev = service.OpsFailoverEvent(c, 1, a, f)
 	require.Zero(t, ev.UpstreamStatusCode)
 	require.Equal(t, "credential_unavailable", ev.Message)
+}
+
+func TestOpenAIRetryTraceRejectsAlternate(t *testing.T) {
+	c, _ := newOpenAIResponsesFailoverTestContext(t, context.Background())
+	original := &service.Account{ID: 11, Platform: service.PlatformOpenAI}
+	f := &service.UpstreamFailoverError{StatusCode: 429, RetryableOnSameAccount: true, SameAccountRetryDelay: time.Millisecond, UpstreamRule: &service.UpstreamErrorRuleMatch{ID: "capacity_or_rate_limit", Source: "built_in", Action: "return"}}
+	var trace openAIRetryTrace
+	trace.begin(c, original)
+	trace.forwarded(c, original, nil, f)
+	sel := &service.AccountSelectionResult{Account: original}
+	require.True(t, trace.wait(c.Request.Context(), c, zap.NewNop(), "retry", sel, f, 1, 1))
+	require.Nil(t, trace.rejectRetryAlternate(sel, nil))
+	releases := 0
+	alternate := &service.AccountSelectionResult{Account: &service.Account{ID: 12}, Acquired: true, ReleaseFunc: func() { releases++ }}
+	require.Same(t, f, trace.rejectRetryAlternate(alternate, nil))
+	require.Equal(t, 1, releases)
+	require.Equal(t, "stop", trace.event.Decision.Action)
+	require.Equal(t, "retry_account_unavailable", trace.event.Decision.RuleDecision)
+	require.Empty(t, trace.rules.counts)
+	trace.begin(c, original)
+	require.Nil(t, trace.rejectRetryAlternate(alternate, nil))
 }

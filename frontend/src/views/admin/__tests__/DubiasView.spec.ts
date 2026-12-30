@@ -14,18 +14,18 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showS
 vi.mock('@/api/admin/dubias', () => ({ dubiasAPI: { list: plans, status, create, refresh, history, changes } }))
 vi.mock('@/composables/usePersistedPageSize', () => ({ getPersistedPageSize: () => 20 }))
 
-function mountView() {
+function mountView(effects = false) {
   const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
-  return mount(DubiasView, { global: { plugins: [i18n], stubs: {
+  return mount(DubiasView, { props: { effects }, global: { plugins: [i18n], stubs: {
     AppLayout: { template: '<div><slot /></div>' },
     TablePageLayout: { template: '<div><slot name="actions" /><slot name="filters" /><slot name="table" /></div>' },
     DataTable: {
       props: ['data'],
       template: `<div><div v-for="row in data" :key="row.id">
-        <slot name="cell-prediction" :row="row" /><slot name="cell-status" :row="row" />
+        <slot name="cell-task" :row="row" /><slot name="cell-prediction" :row="row" /><slot name="cell-status" :row="row" />
         <slot name="cell-actions" :row="row" /></div><slot v-if="!data.length" name="empty" /></div>`
     },
-    BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+    BaseDialog: { name: 'BaseDialog', props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
     ConfirmDialog: true, PlatformTypeBadge: true, Icon: true, Pagination: true, AccountTestModal: true, SearchInput: true
   } } })
 }
@@ -45,6 +45,65 @@ describe('DubiasView', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('creates single-generation plans without exposing fingerprint sampling settings', async () => {
+    list.mockResolvedValue({ items: [{ id: 3, name: 'demo', platform: 'openai', type: 'apikey', status: 'active' }], total: 1, pages: 1 })
+    const wrapper = mountView(true)
+    const click = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!.trigger('click')
+    try {
+      await flushPromises()
+      expect(plans.mock.calls[0][4]).toBe(true)
+      expect(wrapper.text()).not.toContain('指纹参考库')
+      await click('新建计划')
+      await flushPromises()
+      await click('选中本页')
+      await click('新建计划')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('三次采样')
+      expect(wrapper.text()).toContain('本轮共 1 次请求')
+      await wrapper.get('[name="fingerprint_warmup"]').setValue(true)
+      expect(wrapper.text()).toContain('本轮共 2 次请求')
+      await wrapper.get('[name="effect_prompt"]').setValue('custom')
+      await wrapper.get('[name="model_id"]').setValue('alias')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(create).toHaveBeenCalledWith([3], 'alias', expect.objectContaining({
+        effect_prompt: 'custom', fingerprint_warmup: true, fingerprint_concurrent: false
+      }))
+    } finally { wrapper.unmount() }
+  })
+
+  it('compares saved pages across plans without generating or executing their source', async () => {
+    const rows = [1, 2].map(id => ({ id, account_id: id, account_name: 'Account' + id, model_id: 'alias', effect_prompt: '' }))
+    const source = '<html><body><script>ignored()</script><main>demo</main></body></html>'
+    plans.mockResolvedValue({ items: rows, total: 2, pages: 1 })
+    history.mockImplementation(async id => ({ items: [1, 2].map(i => ({
+      started_at: '2026-12-20T10:00:0' + i + 'Z', status: 'success', elapsed_ms: 500,
+      effect: { source, model: 'mapped' + id, probe_id: 'abcdefghijklmnop' }, effect_prompt: 'Task' + id
+    })), pages: 1 }))
+    const wrapper = mountView(true)
+    const click = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+    try {
+      await flushPromises()
+      await click('历史记录')
+      await flushPromises()
+      expect(wrapper.findAll('iframe')).toHaveLength(1)
+      await click('加入对比')
+      wrapper.findComponent({ name: 'BaseDialog' }).vm.$emit('close')
+      await flushPromises()
+      await wrapper.findAll('button').filter(b => b.text() === '历史记录')[1].trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('iframe')).toHaveLength(2)
+      expect(wrapper.text()).toContain('Task1')
+      expect(wrapper.text()).toContain('Task2')
+      await click('重播')
+      await click('原始源码')
+      expect(wrapper.get('pre code').text()).toBe(source)
+      expect(wrapper.find('script').exists()).toBe(false)
+      expect(wrapper.get('iframe').attributes('srcdoc')).not.toContain('ignored')
+      expect(history).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
   })
 
   it('keeps Telegram notification configuration out of the Dubias page', async () => {

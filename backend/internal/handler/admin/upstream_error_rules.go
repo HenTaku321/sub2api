@@ -9,16 +9,17 @@ import (
 )
 
 func (h *SettingHandler) GetUpstreamErrorRules(c *gin.Context) {
-	rules, err := h.settingService.GetUpstreamErrorRules(c.Request.Context())
+	rules, err := h.settingService.GetUpstreamRuleConfiguration(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"rules": rules})
+	response.Success(c, rules)
 }
 
 type upstreamRulesRequest struct {
-	Rules []service.UpstreamErrorRule `json:"rules" binding:"required"`
+	BuiltIn *[]service.BuiltInUpstreamRuleOverride `json:"built_in_rules"`
+	Rules   []service.UpstreamErrorRule            `json:"rules" binding:"required"`
 }
 
 func (h *SettingHandler) UpdateUpstreamErrorRules(c *gin.Context) {
@@ -28,17 +29,18 @@ func (h *SettingHandler) UpdateUpstreamErrorRules(c *gin.Context) {
 		response.BadRequest(c, "Invalid rules")
 		return
 	}
-	rules, err := h.settingService.SetUpstreamErrorRules(c.Request.Context(), req.Rules)
+	rules, err := h.settingService.SetUpstreamRuleConfiguration(c.Request.Context(), req.Rules, req.BuiltIn)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"rules": rules})
+	response.Success(c, rules)
 }
 
 func (h *SettingHandler) TestUpstreamErrorRules(c *gin.Context) {
 	var req struct {
 		upstreamRulesRequest
+		Path      string `json:"path"`
 		GroupID   int64  `json:"group_id"`
 		AccountID int64  `json:"account_id"`
 		Status    int    `json:"status" binding:"required"`
@@ -49,10 +51,23 @@ func (h *SettingHandler) TestUpstreamErrorRules(c *gin.Context) {
 		response.BadRequest(c, "Invalid rule test")
 		return
 	}
-	match, err := service.PreviewUpstreamErrorRules(req.Rules, req.GroupID, req.AccountID, req.Status, []byte(req.Body))
+	var overrides []service.BuiltInUpstreamRuleOverride
+	if req.BuiltIn != nil {
+		overrides = *req.BuiltIn
+	} else {
+		config, err := h.settingService.GetUpstreamRuleConfiguration(c.Request.Context())
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		for _, rule := range config.BuiltIn {
+			overrides = append(overrides, service.BuiltInUpstreamRuleOverride{ID: rule.ID, Enabled: &rule.Enabled, MaxSwitches: rule.MaxSwitches})
+		}
+	}
+	match, depends, err := service.PreviewOpenAIUpstreamRuleConfiguration(req.Rules, overrides, req.GroupID, req.AccountID, req.Status, req.Path, []byte(req.Body))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"match": match})
+	response.Success(c, gin.H{"match": match, "requires_account_state": depends})
 }

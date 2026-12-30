@@ -102,15 +102,16 @@ type OpenAIAccountScheduleRequest struct {
 }
 
 type OpenAIAccountScheduleDecision struct {
-	Layer               string
-	StickyPreviousHit   bool
-	StickySessionHit    bool
-	CandidateCount      int
-	TopK                int
-	LatencyMs           int64
-	LoadSkew            float64
-	SelectedAccountID   int64
-	SelectedAccountType string
+	CompactSourceAccountID int64
+	Layer                  string
+	StickyPreviousHit      bool
+	StickySessionHit       bool
+	CandidateCount         int
+	TopK                   int
+	LatencyMs              int64
+	LoadSkew               float64
+	SelectedAccountID      int64
+	SelectedAccountType    string
 }
 
 type OpenAIAccountSchedulerMetricsSnapshot struct {

@@ -20,7 +20,7 @@ import (
 
 const SettingKeyUpstreamErrorRules = "upstream_error_rules"
 
-// UpstreamErrorRule applies only to OpenAI HTTP 400 responses. Array order is
+// UpstreamErrorRule applies to OpenAI HTTP errors (400 when status_codes is omitted). Array order is
 // priority order. A nil switch limit defaults to one, zero uses the gateway cap.
 type UpstreamErrorRule struct {
 	ID          string   `json:"id"`
@@ -28,6 +28,7 @@ type UpstreamErrorRule struct {
 	Enabled     bool     `json:"enabled"`
 	Scope       string   `json:"scope"`
 	ScopeIDs    []int64  `json:"scope_ids"`
+	StatusCodes []int    `json:"status_codes,omitempty"`
 	ErrorCode   string   `json:"error_code"`
 	Keywords    []string `json:"keywords"`
 	Pattern     string   `json:"pattern"`
@@ -42,13 +43,15 @@ type compiledUpstreamErrorRule struct {
 }
 
 type upstreamErrorRuleSet struct {
-	rules []compiledUpstreamErrorRule
+	rules   []compiledUpstreamErrorRule
+	builtIn map[string]BuiltInUpstreamRuleOverride
 }
 
 func (set *upstreamErrorRuleSet) snapshot() []UpstreamErrorRule {
 	out := make([]UpstreamErrorRule, len(set.rules))
 	for i, r := range set.rules {
 		out[i] = r.UpstreamErrorRule
+		out[i].StatusCodes = slices.Clone(r.StatusCodes)
 		out[i].Keywords = slices.Clone(r.Keywords)
 		out[i].ScopeIDs = slices.Clone(r.ScopeIDs)
 		limit := *r.MaxSwitches
@@ -90,6 +93,17 @@ func compileUpstreamErrorRules(input []UpstreamErrorRule) (*upstreamErrorRuleSet
 		}
 		if r.Action != "switch" && r.Action != "return" {
 			return nil, invalid("invalid action")
+		}
+		if r.StatusCodes != nil {
+			if len(r.StatusCodes) == 0 || len(r.StatusCodes) > 200 {
+				return nil, invalid("select 1–200 HTTP status codes")
+			}
+			r.StatusCodes = slices.Clone(r.StatusCodes)
+			slices.Sort(r.StatusCodes)
+			r.StatusCodes = slices.Compact(r.StatusCodes)
+			if r.StatusCodes[0] < 400 || r.StatusCodes[len(r.StatusCodes)-1] > 599 {
+				return nil, invalid("status_codes must be 400–599")
+			}
 		}
 		limit := 1
 		if r.MaxSwitches != nil {
@@ -173,9 +187,10 @@ type UpstreamErrorRuleMatch struct {
 	Name        string `json:"name"`
 	Action      string `json:"action"`
 	MaxSwitches int    `json:"max_switches"`
+	Source      string `json:"source,omitempty"`
 }
 
-func (set *upstreamErrorRuleSet) match(groupID, accountID int64, body []byte) (*UpstreamErrorRuleMatch, string) {
+func (set *upstreamErrorRuleSet) match(groupID, accountID int64, status int, body []byte) (*UpstreamErrorRuleMatch, string) {
 	if set == nil || len(set.rules) == 0 {
 		return nil, ""
 	}
@@ -190,7 +205,8 @@ func (set *upstreamErrorRuleSet) match(groupID, accountID int64, body []byte) (*
 	}
 	var lowered []string
 	for _, r := range set.rules {
-		if !r.Enabled || (r.ErrorCode != "" && !strings.EqualFold(r.ErrorCode, code)) {
+		if !r.Enabled || (r.StatusCodes == nil && status != http.StatusBadRequest) ||
+			(r.StatusCodes != nil && !slices.Contains(r.StatusCodes, status)) || (r.ErrorCode != "" && !strings.EqualFold(r.ErrorCode, code)) {
 			continue
 		}
 		if r.Scope != "global" {
@@ -222,7 +238,7 @@ func (set *upstreamErrorRuleSet) match(groupID, accountID int64, body []byte) (*
 		if len(messages) > 0 {
 			message = messages[0]
 		}
-		return &UpstreamErrorRuleMatch{ID: r.ID, Name: r.Name, Action: r.Action, MaxSwitches: *r.MaxSwitches}, message
+		return &UpstreamErrorRuleMatch{ID: r.ID, Name: r.Name, Action: r.Action, MaxSwitches: *r.MaxSwitches, Source: "custom"}, message
 	}
 	return nil, ""
 }
@@ -234,13 +250,13 @@ func PreviewUpstreamErrorRules(input []UpstreamErrorRule, groupID, accountID int
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusBadRequest {
+	if status < 400 || status > 599 {
 		return nil, nil
 	}
-	if hit, _, _ := detectOpenAICyberPolicy(body); hit {
+	if protectedOpenAIHTTPRule(nil, status, body) {
 		return nil, nil
 	}
-	match, _ := set.match(groupID, accountID, body)
+	match, _ := set.match(groupID, accountID, status, body)
 	return match, nil
 }
 
@@ -256,53 +272,110 @@ func (s *SettingService) loadUpstreamErrorRules(ctx context.Context) (*upstreamE
 	cache := &s.upstreamRules
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	raw, err := s.settingRepo.GetValue(ctx, SettingKeyUpstreamErrorRules)
-	var input []UpstreamErrorRule
-	switch {
-	case errors.Is(err, ErrSettingNotFound):
-		input = defaultUpstreamErrorRules()
-	case err != nil:
-		return nil, err
-	default:
-		if err := json.Unmarshal([]byte(raw), &input); err != nil {
-			return nil, err
-		}
-	}
-	set, err := compileUpstreamErrorRules(input)
-	if err != nil {
-		return nil, err
-	}
-	cache.current.Store(set)
-	return set, nil
-}
-
-func (s *SettingService) GetUpstreamErrorRules(ctx context.Context) ([]UpstreamErrorRule, error) {
-	set, err := s.loadUpstreamErrorRules(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return set.snapshot(), nil
-}
-
-func (s *SettingService) SetUpstreamErrorRules(ctx context.Context, input []UpstreamErrorRule) ([]UpstreamErrorRule, error) {
-	set, err := compileUpstreamErrorRules(input)
-	if err != nil {
-		return nil, err
-	}
-	rules := set.snapshot()
-	raw, err := json.Marshal(rules)
-	if err != nil {
-		return nil, err
-	}
-	cache := &s.upstreamRules
-	cache.mu.Lock()
-	err = s.settingRepo.Set(ctx, SettingKeyUpstreamErrorRules, string(raw))
+	set, err := s.readUpstreamErrorRules(ctx)
 	if err == nil {
 		cache.current.Store(set)
 	}
+	return set, err
+}
+
+func (s *SettingService) readUpstreamErrorRules(ctx context.Context) (*upstreamErrorRuleSet, error) {
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyUpstreamErrorRules)
+	var input upstreamRuleSettings
+	switch {
+	case errors.Is(err, ErrSettingNotFound):
+		input.Rules = defaultUpstreamErrorRules()
+	case err != nil:
+		return nil, upstreamRuleReadError{err}
+	case strings.HasPrefix(strings.TrimSpace(raw), "{"):
+		if err := json.Unmarshal([]byte(raw), &input); err != nil {
+			return nil, err
+		}
+	default:
+		if err := json.Unmarshal([]byte(raw), &input.Rules); err != nil {
+			return nil, err
+		}
+	}
+	return compileUpstreamRuleSettings(input.Rules, input.BuiltIn)
+}
+
+// A failed read must not be mistaken for corrupted data that an admin is
+// replacing. Saving against a stale cache could undo another node's override.
+type upstreamRuleReadError struct{ error }
+
+func (err upstreamRuleReadError) Unwrap() error { return err.error }
+
+func (s *SettingService) GetUpstreamErrorRules(ctx context.Context) ([]UpstreamErrorRule, error) {
+	result, err := s.GetUpstreamRuleConfiguration(ctx)
+	return result.Rules, err
+}
+
+func (s *SettingService) SetUpstreamErrorRules(ctx context.Context, input []UpstreamErrorRule) ([]UpstreamErrorRule, error) {
+	result, err := s.SetUpstreamRuleConfiguration(ctx, input, nil)
+	return result.Rules, err
+}
+
+func (s *SettingService) GetUpstreamRuleConfiguration(ctx context.Context) (UpstreamRuleConfiguration, error) {
+	set, err := s.loadUpstreamErrorRules(ctx)
+	if err != nil {
+		return UpstreamRuleConfiguration{}, err
+	}
+	return set.configuration(), nil
+}
+
+func (s *SettingService) SetUpstreamRuleConfiguration(ctx context.Context, input []UpstreamErrorRule, overrides *[]BuiltInUpstreamRuleOverride) (UpstreamRuleConfiguration, error) {
+	set, err := compileUpstreamErrorRules(input)
+	if err != nil {
+		return UpstreamRuleConfiguration{}, err
+	}
+	cache := &s.upstreamRules
+	cache.mu.Lock()
+	err = func() error {
+		var saved []BuiltInUpstreamRuleOverride
+		if overrides != nil {
+			var err error
+			set.builtIn, saved, err = compileBuiltInUpstreamOverrides(*overrides)
+			if err != nil {
+				return err
+			}
+		} else {
+			// Legacy requests omit the built-ins. Prefer the persisted snapshot
+			// even if invalidation from another instance is still in flight.
+			prev, err := s.readUpstreamErrorRules(ctx)
+			if err != nil {
+				var readErr upstreamRuleReadError
+				if errors.As(err, &readErr) {
+					return readErr.error
+				}
+				prev = cache.current.Load()
+				if prev == nil {
+					return err
+				}
+			}
+			set.builtIn = prev.builtIn
+			for _, rule := range builtInUpstreamRules {
+				if override, ok := set.builtIn[rule.ID]; ok {
+					saved = append(saved, override)
+				}
+			}
+		}
+		rules := set.snapshot()
+		var value any = rules
+		if len(saved) > 0 {
+			value = upstreamRuleSettings{Rules: rules, BuiltIn: saved}
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if err = s.settingRepo.Set(ctx, SettingKeyUpstreamErrorRules, string(raw)); err == nil {
+			cache.current.Store(set)
+		}
+		return err
+	}()
 	cache.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return UpstreamRuleConfiguration{}, err
 	}
 	if cache.publish != nil {
 		notify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -311,7 +384,7 @@ func (s *SettingService) SetUpstreamErrorRules(ctx context.Context, input []Upst
 			slog.Warn("upstream_error_rules.publish_failed", "error", err)
 		}
 	}
-	return rules, nil
+	return set.configuration(), nil
 }
 
 func (s *SettingService) refreshUpstreamErrorRules(ctx context.Context) {

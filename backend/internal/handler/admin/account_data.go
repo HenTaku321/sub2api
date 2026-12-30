@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,13 @@ const (
 	dataVersion    = 1
 	dataPageCap    = 1000
 )
+
+// Account IDs are local to this installation; never resolve them on import.
+func portableAccountExtra(extra map[string]any) map[string]any {
+	result := maps.Clone(extra)
+	delete(result, service.OpenAICompactAccountIDExtraKey)
+	return result
+}
 
 type DataPayload struct {
 	Type       string        `json:"type,omitempty"`
@@ -205,7 +213,7 @@ func (h *AccountHandler) ExportData(c *gin.Context) {
 			Platform:           acc.Platform,
 			Type:               acc.Type,
 			Credentials:        acc.Credentials,
-			Extra:              acc.Extra,
+			Extra:              portableAccountExtra(acc.Extra),
 			ProxyKey:           proxyKey,
 			Concurrency:        acc.Concurrency,
 			Priority:           acc.Priority,
@@ -439,7 +447,7 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 			Platform:             item.Platform,
 			Type:                 item.Type,
 			Credentials:          item.Credentials,
-			Extra:                item.Extra,
+			Extra:                portableAccountExtra(item.Extra),
 			ProxyID:              proxyID,
 			Concurrency:          item.Concurrency,
 			Priority:             item.Priority,
