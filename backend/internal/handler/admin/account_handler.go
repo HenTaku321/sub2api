@@ -1293,6 +1293,7 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
+	EffectPrompt          *string         `json:"effect_prompt"`
 	ModelID               string          `json:"model_id"`
 	Prompt                string          `json:"prompt"`
 	Mode                  string          `json:"mode"`
@@ -1337,6 +1338,7 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 
 	opts := service.AccountTestOptions{
+		EffectPrompt:          req.EffectPrompt,
 		UseCodex:              req.UseCodex,
 		FingerprintWarmup:     req.FingerprintWarmup,
 		FingerprintConcurrent: req.FingerprintConcurrent,

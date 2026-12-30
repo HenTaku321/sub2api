@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 )
@@ -16,6 +17,37 @@ const (
 	modelEffectTimeout = 3 * time.Minute
 	maxEffectTextBytes = 64 << 10
 )
+
+type ModelEffectResult struct {
+	ProbeID string `json:"probe_id"`
+	Model   string `json:"model"`
+	Source  string `json:"source"`
+}
+
+type effectResultData struct {
+	ProbeID string `json:"probe_id"`
+	Elapsed int64  `json:"elapsed_ms"`
+}
+
+func validEffectPrompt(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && utf8.RuneCountInString(s) <= 4000
+}
+
+// Keep incomplete output in history for source inspection, but don't count it as a successful page.
+var effectDocument = regexp.MustCompile(`(?is)<html[\s>].*?<body(?:\s[^>]*)?>\s*[^\s].*?</body\s*>.*?</html\s*>`)
+
+func (r *DubiasRun) finishEffect(err error) {
+	r.Status = "failed"
+	if err != nil {
+		if r.Error == "" {
+			r.Error = (&TestDiagnostic{}).clean(err.Error())
+		}
+	} else if r.Effect == nil || !effectDocument.MatchString(r.Effect.Source) {
+		r.Error = "No complete HTML document with a non-empty body"
+	} else {
+		r.Status = "success"
+	}
+}
 
 var nonTextEffectModel = regexp.MustCompile(`(?i)(^|[-_/.:])(image|imagen|dall-e|sora|veo|video|audio|tts|whisper|transcribe|realtime|embedding|embeddings|moderation)([-_/.:0-9]|$)`)
 
@@ -40,33 +72,44 @@ Give html and body full viewport height with zero margin and no scrollbars. Make
 
 // Share only transport, rate limits and protocol parsing with the other text
 // probes. Do not acquire a reference bank, sample history or a retry handle.
-func (s *AccountTestService) testModelEffect(c *gin.Context, account, credentials *Account, target textProbeTarget) error {
+func (s *AccountTestService) testModelEffect(c *gin.Context, account, credentials *Account, target textProbeTarget, custom *string) error {
 	target.effect = true
 	id, prompt := newEffectPrompt()
+	if custom != nil && strings.TrimSpace(*custom) != "" {
+		prompt = fmt.Sprintf("Return only one complete HTML document with a nonempty body. Use HTML layout elements and inline CSS only. No scripts, SVG, canvas, images, links, forms or external resources. Add data-probe-id=%q to the main element without showing it as text.\nTask: %s", id, *custom)
+	}
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: target.model})
-	job := textProbeJob{messages: []openAITestMessage{{Role: "user", Content: prompt}}}
-	err := s.runTextProbeBatch(c, account, credentials, target, []textProbeJob{job}, func(reply textProbeReply) error {
-		if reply.err != nil {
-			return reply.err
-		}
-		switch reply.sample.stopReason {
-		case "", "end_turn", "stop_sequence", "STOP":
-		default:
-			return errors.New("upstream stopped before completing the HTML document")
-		}
-		if len(reply.text) > maxEffectTextBytes {
-			return errors.New("generated source exceeds the 64 KiB limit")
-		}
-		if strings.TrimSpace(reply.text) == "" {
-			return errors.New("upstream returned no text")
-		}
-		// This is untrusted source, never a page served as text/html. The UI
-		// verifies the document and the marker and measures the rendered scene.
-		s.sendEvent(c, TestEvent{Type: "effect_result", Text: reply.text, Model: target.model, Data: gin.H{
-			"probe_id": id, "elapsed_ms": reply.sample.Elapsed,
-		}})
-		return nil
-	})
+	if target.codex {
+		target.codexInput = s.dubiasTemplateCache().current().generate(target.model)
+		s.sendEvent(c, TestEvent{Type: "effect_context", Data: target.codexInput.info})
+	}
+	history, err := s.textProbeWarmup(c, account, credentials, target)
+	if err == nil {
+		job := textProbeJob{messages: append(history, openAITestMessage{Role: "user", Content: prompt})}
+		err = s.runTextProbeBatch(c, account, credentials, target, []textProbeJob{job}, func(reply textProbeReply) error {
+			if reply.err != nil {
+				return reply.err
+			}
+			switch reply.sample.stopReason {
+			case "", "end_turn", "stop_sequence", "STOP":
+			default:
+				return errors.New("upstream stopped before completing the HTML document")
+			}
+			if len(reply.text) > maxEffectTextBytes {
+				return errors.New("generated source exceeds the 64 KiB limit")
+			}
+			if strings.ContainsRune(reply.text, 0) || !utf8.ValidString(reply.text) {
+				return errors.New("invalid generated text")
+			}
+			if strings.TrimSpace(reply.text) == "" {
+				return errors.New("upstream returned no text")
+			}
+			// This is untrusted source, never a page served as text/html. The UI
+			// verifies the document and the marker and measures the rendered scene.
+			s.sendEvent(c, TestEvent{Type: "effect_result", Text: reply.text, Model: target.model, Data: effectResultData{ProbeID: id, Elapsed: reply.sample.Elapsed}})
+			return nil
+		})
+	}
 	if err != nil {
 		var diag *TestDiagnostic
 		if errors.As(err, &diag) {

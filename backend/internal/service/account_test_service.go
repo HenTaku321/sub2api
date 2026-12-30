@@ -68,6 +68,7 @@ type TestEvent struct {
 // AccountTestOptions carries optional parameters for admin connectivity tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
 type AccountTestOptions struct {
+	EffectPrompt          *string
 	ImageDataURL          string
 	AudioDataURL          string
 	UseCodex              bool // Use the Codex Responses format only for this OpenAI text test.
@@ -430,14 +431,36 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		if !isEffectTextModel(modelID) || !account.IsModelSupported(modelID) {
 			return s.sendErrorAndEnd(c, "Model preview requires a supported text model")
 		}
-		// Neither user-supplied prompts nor Dubias/Codex options affect this test.
+		// Legacy quick previews have no effect settings; never inherit the
+		// connectivity test's generic prompt or fingerprint retry options.
+		if testOpts.EffectPrompt == nil {
+			testOpts = AccountTestOptions{}
+		} else if !validEffectPrompt(*testOpts.EffectPrompt) {
+			return s.sendErrorAndEnd(c, "Invalid effect prompt")
+		}
+		testOpts.FingerprintConcurrent = false
+		var manual *DubiasRun
+		if s.telegramNotifications != nil && !c.GetBool(accountTestBackgroundKey) {
+			manual = &DubiasRun{Started: time.Now(), Status: "failed"}
+			c.Set(dubiasRunKey, manual)
+		}
 		ctx, cancel := context.WithTimeout(ctx, modelEffectTimeout)
 		defer cancel()
 		c.Request = c.Request.WithContext(ctx)
 		if account.IsOpenAI() {
-			return s.testOpenAIAccountConnection(c, account, modelID, "", AccountTestModeEffect)
+			err = s.testOpenAIAccountConnection(c, account, modelID, "", AccountTestModeEffect, testOpts)
+		} else {
+			err = s.testNativeTextProbe(c, account, modelID, AccountTestModeEffect, testOpts)
 		}
-		return s.testNativeTextProbe(c, account, modelID, AccountTestModeEffect, AccountTestOptions{})
+		if manual != nil {
+			c.Set(dubiasRunKey, nil)
+			manual.finishEffect(err)
+			manual.Duration = time.Since(manual.Started).Milliseconds()
+			if c.Request.Context().Err() != context.Canceled {
+				s.telegramNotifications.EnqueueDubias(&DubiasPlan{AccountID: accountID, AccountName: account.Name, ModelID: modelID, DubiasOptions: DubiasOptions{EffectPrompt: new(string)}}, *manual)
+			}
+		}
+		return err
 	}
 	if testMode == AccountTestModeFingerprint {
 		if account.IsSyntheticUITest() || !supportsTextProbePlatform(account) {
@@ -1127,7 +1150,7 @@ func (s *AccountTestService) testNativeTextProbe(c *gin.Context, account *Accoun
 		target.url = normalized
 	}
 	if mode == AccountTestModeEffect {
-		return s.testModelEffect(c, account, credentials, target)
+		return s.testModelEffect(c, account, credentials, target, options.EffectPrompt)
 	}
 	return s.testOpenAIFingerprint(c, account, credentials, target)
 }
@@ -1287,7 +1310,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			requestedModel: modelID, adminID: options.FingerprintAdminID, retry: options.FingerprintRetry,
 		}
 		if mode == AccountTestModeEffect {
-			return s.testModelEffect(c, account, credentialAccount, target)
+			return s.testModelEffect(c, account, credentialAccount, target, options.EffectPrompt)
 		}
 		return s.testOpenAIFingerprint(c, account, credentialAccount, target)
 	}

@@ -10,6 +10,7 @@ import (
 // Only bounded display text and routing flags cross the queue. Never retain a
 // request context, account credentials, sample replies or raw error messages.
 type dubiasNotice struct {
+	effect        bool
 	at            time.Time
 	planID        int64 // zero for a manual fingerprint test
 	status        string
@@ -24,6 +25,9 @@ func (n dubiasNotice) matches(cfg TelegramNotificationOptions) bool {
 		return false
 	}
 	e := cfg.Events
+	if n.effect {
+		return n.status == "success" && e.EffectSuccess || n.status == "failed" && e.EffectFailure
+	}
 	switch n.status {
 	case "scored":
 		return e.Success || (e.ModelChanged && n.modelChanged) || (e.FamilyChanged && n.familyChanged) || (e.BankChanged && n.bankChanged)
@@ -45,6 +49,15 @@ func newDubiasNotice(p *DubiasPlan, r DubiasRun) dubiasNotice {
 	origin := "手动检测"
 	if p.ID > 0 {
 		origin = fmt.Sprintf("计划 #%d", p.ID)
+	}
+	if p.EffectPrompt != nil {
+		n.effect = true
+		title := "生成失败"
+		if r.Status == "success" {
+			title = "生成成功"
+		}
+		n.text = fmt.Sprintf("效果测试 · %s · %s\n账号：%s #%d\n请求模型：%s\n%s · 耗时 %s", title, origin, dubiasLabel(p.AccountName), p.AccountID, dubiasLabel(p.ModelID), r.Started.Format("2006-01-02 15:04:05 MST"), time.Duration(r.Duration)*time.Millisecond)
+		return n
 	}
 	title := "无法评分"
 	switch r.Status {

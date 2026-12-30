@@ -26,6 +26,7 @@ export function fingerprintRankingTitle(
 
 export function dubiasOptions(plan?: DubiasOptions): DubiasOptions {
   return {
+    ...(plan?.effect_prompt != null ? { effect_prompt: plan.effect_prompt } : {}),
     cron_expression: plan?.cron_expression ?? '0 0 * * *',
     max_results: plan?.max_results ?? 100,
     enabled: plan?.enabled ?? true,

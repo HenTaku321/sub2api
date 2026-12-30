@@ -1,6 +1,8 @@
 import { apiClient } from '../client'
 
 export interface TelegramNotificationEvents {
+  effect_success: boolean
+  effect_failure: boolean
   success: boolean
   failure: boolean
   incomplete: boolean

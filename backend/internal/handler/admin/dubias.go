@@ -96,7 +96,7 @@ func (h *ScheduledTestHandler) dubiasList(c *gin.Context) {
 	if id := c.GetInt64("dubiasID"); id != 0 {
 		items, total, err = s.History(ctx, id, page, size)
 	} else {
-		items, total, err = s.List(ctx, c.Query("search"), page, size)
+		items, total, err = s.List(ctx, c.Query("search"), page, size, c.Query("mode") == "effect")
 	}
 	if err != nil {
 		response.InternalError(c, "could not read Dubias records")

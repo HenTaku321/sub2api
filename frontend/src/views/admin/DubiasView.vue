@@ -2,8 +2,12 @@
   <AppLayout>
     <TablePageLayout>
       <template #actions>
-        <div v-if="info && bank" class="grid gap-3 text-sm text-gray-700 dark:text-gray-200 lg:grid-cols-[2fr_1fr]">
-          <section aria-labelledby="dubias-bank" class="card min-w-0 space-y-2 p-4">
+        <div v-if="info && (effects || bank)" class="grid gap-3 text-sm text-gray-700 dark:text-gray-200 lg:grid-cols-[2fr_1fr]">
+          <section v-if="effects" class="card flex flex-col items-start justify-center gap-3 p-4">
+            <p>{{ t(fx + 'plansHint') }}</p>
+            <button class="btn btn-primary btn-sm" @click="emit('quick')">{{ t(fx + 'quick') }}</button>
+          </section>
+          <section v-else-if="bank" aria-labelledby="dubias-bank" class="card min-w-0 space-y-2 p-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 id="dubias-bank" class="font-semibold">{{ t(ns + 'bank') }}</h2>
               <button class="btn btn-secondary btn-sm" :disabled="checking || (bank.checking && !statusError)" @click="loadStatus(true)">{{ t(ns + 'check') }}</button>
@@ -51,6 +55,11 @@
         <div v-else class="card p-4 text-sm">{{ statusError || t('common.loading') }}</div>
       </template>
       <template #filters>
+        <div v-if="pinned" class="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-primary-500/10 p-3 text-sm">
+          <strong>{{ t(fx + 'compare') }} · {{ pinned.title }} · {{ time(pinned.run.started_at) }}</strong>
+          <span>{{ t(fx + 'compareHint') }}</span>
+          <button class="btn btn-secondary btn-sm" @click="pinned = undefined">{{ t(fx + 'unpin') }}</button>
+        </div>
         <div class="mb-3 flex flex-wrap items-center gap-2">
           <button v-for="tab in ['plans', 'accounts']" :key="tab" class="btn btn-sm" :class="view === tab ? 'btn-primary' : 'btn-secondary'" @click="switchView(tab)">{{ t(ns + tab) }}</button>
           <div class="ml-auto flex flex-wrap gap-2">
@@ -85,7 +94,10 @@
             <code class="text-xs">{{ row.cron_expression }}</code>
             <p class="text-xs text-gray-500 dark:text-gray-400">{{ row.enabled ? time(row.next_run_at) : t(ns + 'paused') }}</p>
           </template>
-          <template #cell-prediction="{ row }">
+          <template v-if="effects" #cell-task="{ row }">
+            <p class="max-w-xs line-clamp-2 [overflow-wrap:anywhere]" :title="row.effect_prompt">{{ row.effect_prompt || t(fx + 'scene') }}</p>
+          </template>
+          <template v-if="!effects" #cell-prediction="{ row }">
             <strong class="text-cyan-700 dark:text-cyan-300">{{ row.last_scored?.display_name || '—' }}</strong>
             <span v-if="row.latest?.status === 'scored' && row.latest.ranking?.results?.[0]?.probability != null" class="ml-2 text-xs tabular-nums">{{ (row.latest.ranking.results[0].probability * 100).toFixed(2) }}%</span>
             <small v-if="row.last_scored && row.latest?.status !== 'scored'" class="block">{{ t(ns + 'lastValid') }}</small>
@@ -126,10 +138,10 @@
               type="button"
               class="btn btn-primary btn-sm"
               :disabled="!supportsDubias(row)"
-              @click="selected = row"
+              @click="effects ? emit('quick', row.id) : selected = row"
             >
               <Icon name="beaker" size="sm" />
-              {{ t('admin.accounts.openai.fingerprint.configure') }}
+              {{ t(effects ? fx + 'quick' : 'admin.accounts.openai.fingerprint.configure') }}
             </button>
           </template>
           <template #empty>
@@ -151,14 +163,34 @@
         />
       </template>
     </TablePageLayout>
-    <DubiasPlanDialog v-if="editing" :accounts="picked" :plan="edited" :timezone="info?.timezone" @saved="saved" @close="editing = false" />
+    <DubiasPlanDialog v-if="editing" :effects="effects" :accounts="picked" :plan="edited" :timezone="info?.timezone" @saved="saved" @close="editing = false" />
     <ConfirmDialog :show="!!removing" danger :title="t('common.delete')" :message="t(ns + 'remove', { name: removing?.account_name, model: removing?.model_id })" @cancel="removing = undefined" @confirm="removePlan" />
-    <BaseDialog :show="!!opened" width="wide" :title="t(ns + 'history') + ' · ' + (opened?.account_name || '') + ' / ' + (opened?.model_id || '')" @close="closeHistory">
+    <BaseDialog :show="!!opened" :width="effects ? 'full' : 'wide'" :title="t(ns + 'history') + ' · ' + (opened?.account_name || '') + ' / ' + (opened?.model_id || '')" @close="closeHistory">
       <p v-if="historyLoading && !runs.length">{{ t('common.loading') }}</p>
       <p v-else-if="historyError" role="alert" class="text-rose-600 dark:text-rose-400">{{ historyError }}</p>
       <p v-else-if="!runs.length">{{ t('empty.noData') }}</p>
-      <p v-else class="mb-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t(ns + 'historyHint') }}</p>
-      <details v-for="(run, i) in runs" :key="run.started_at" :open="i === 0" class="mb-3 rounded-xl border border-gray-200 p-3 text-sm dark:border-dark-600">
+      <p v-else class="mb-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t(effects ? fx + 'historyHint' : ns + 'historyHint') }}</p>
+      <template v-if="effects && opened && currentRun">
+        <div class="mb-3 flex gap-2 overflow-x-auto pb-2">
+          <button v-for="run in runs" :key="run.started_at" class="btn btn-sm shrink-0 flex-col"
+                  :class="currentRun === run ? 'btn-primary' : 'btn-secondary'"
+                  :aria-pressed="currentRun === run" @click="activeTime = run.started_at">
+            <span>{{ time(run.started_at) }}</span>
+            <span>{{ summary(run) }} · {{ duration(run.elapsed_ms) }}</span>
+          </button>
+        </div>
+        <div class="mb-3 grid gap-3" :class="{ 'lg:grid-cols-2': comparing }">
+          <ModelEffectResultCard v-if="comparing && pinned" :key="pinned.run.started_at" :title="pinned.title" :run="pinned.run">
+            <button class="btn btn-secondary btn-sm" @click="pinned = undefined">{{ t(fx + 'unpin') }}</button>
+          </ModelEffectResultCard>
+          <ModelEffectResultCard :key="opened.id + ':' + currentRun.started_at" :title="effectTitle(opened)" :run="currentRun">
+            <button v-if="!comparing && currentRun.effect" class="btn btn-secondary btn-sm"
+                    @click="togglePin(opened, currentRun)">{{ t(fx + (pinned ? 'unpin' : 'add')) }}</button>
+          </ModelEffectResultCard>
+        </div>
+        <p v-if="pinned && !comparing" class="mb-2 text-xs">{{ t(fx + 'compareHint') }}</p>
+      </template>
+      <details v-for="(run, i) in fingerprintRuns" :key="run.started_at" :open="i === 0" class="mb-3 rounded-xl border border-gray-200 p-3 text-sm dark:border-dark-600">
         <summary class="cursor-pointer leading-relaxed [overflow-wrap:anywhere]" :class="tone(run)">
           <span class="whitespace-nowrap tabular-nums">{{ time(run.started_at) }}</span> ·
           {{ summary(run, true) }} ·
@@ -175,7 +207,7 @@
         <button class="btn btn-secondary" :disabled="historyPage >= historyPages" @click="history(opened, historyPage + 1)">→</button>
       </div>
     </BaseDialog>
-    <AccountTestModal :show="!!selected" :account="selected" fingerprint-only @close="selected = null" />
+    <AccountTestModal v-if="!effects" :show="!!selected" :account="selected" fingerprint-only @close="selected = null" />
   </AppLayout>
 </template>
 
@@ -199,9 +231,13 @@ import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DubiasPlanDialog from '@/components/admin/account/DubiasPlanDialog.vue'
+import ModelEffectResultCard from '@/components/admin/account/ModelEffectResultCard.vue'
 import DubiasReport from '@/components/admin/account/DubiasReport.vue'
 import { dubiasOptions, fingerprintContextLabel, supportsDubias } from '@/utils/dubias'
 
+const props = defineProps<{ effects?: boolean }>()
+const emit = defineEmits<{ quick: [accountId?: number] }>()
+const fx = 'admin.modelEffects.'
 const { t } = useI18n()
 const selected = ref<AccountListItem | null>(null)
 const failed = ref(false)
@@ -245,13 +281,23 @@ const planError = ref('')
 const historyError = ref('')
 const opened = ref<DubiasPlan>()
 const runs = ref<DubiasRun[]>([])
+const fingerprintRuns = computed(() => props.effects ? [] : runs.value)
+const activeTime = ref('')
+const currentRun = computed(() => runs.value.find(run => run.started_at === activeTime.value) ?? runs.value[0])
+const pinned = ref<{ id: number; title: string; run: DubiasRun }>()
+const comparing = computed(() => !!pinned.value && (pinned.value.id !== opened.value?.id ||
+  pinned.value.run.started_at !== currentRun.value?.started_at))
+const effectTitle = (p: DubiasPlan) => p.account_name + ' #' + p.account_id + ' / ' + p.model_id
+function togglePin(plan: DubiasPlan, run: DubiasRun) {
+  pinned.value = pinned.value ? undefined : { id: plan.id, title: effectTitle(plan), run }
+}
 const historyPage = ref(1)
 const historyPages = ref(1)
 const historyLoading = ref(false)
 let historyRequest = 0
 const pending = reactive({ plans: false, history: false, status: false })
-const planColumns = computed(() => ['target', 'schedule', 'prediction', 'status', 'actions'].map(key => ({
-  key, label: key === 'status' || key === 'actions' ? t('common.' + key) : t(ns + key)
+const planColumns = computed(() => ['target', 'schedule', props.effects ? 'task' : 'prediction', 'status', 'actions'].map(key => ({
+  key, label: key === 'status' || key === 'actions' ? t('common.' + key) : t((key === 'task' ? fx : ns) + key)
 })))
 const plans = useTableLoader<DubiasPlan, { search: string }>({
   initialParams: { search: '' },
@@ -259,7 +305,16 @@ const plans = useTableLoader<DubiasPlan, { search: string }>({
     const background = pending.plans
     pending.plans = false
     try {
-      const result = await dubiasAPI.list(page, size, params.search.trim(), opts)
+      const result = await dubiasAPI.list(page, size, params.search.trim(), opts, props.effects)
+      // The change cursor is global. Don't fetch up to ten full documents
+      // for every unrelated account queued, started or finished in a batch.
+      if (props.effects && opened.value && !opts?.signal?.aborted) {
+        const updated = result.items.find(row => row.id === opened.value?.id)
+        if (updated && updated.latest?.started_at !== opened.value.latest?.started_at) {
+          opened.value = updated
+          pending.history = true
+        }
+      }
       planError.value = ''
       return result
     } catch (e) {
@@ -280,6 +335,7 @@ const busy = (p: DubiasPlan) => saving.value || p.running || p.queued
 const tone = (r?: DubiasRun) => {
   if (!r) return 'text-gray-500'
   if (r.status === 'failed') return 'text-rose-600 dark:text-rose-400'
+  if (r.status === 'success') return 'text-emerald-700 dark:text-emerald-400'
   if (r.model_changed || r.family_changed || r.bank_changed || r.status !== 'scored') return 'text-amber-700 dark:text-amber-300'
   return 'text-emerald-700 dark:text-emerald-400'
 }
@@ -296,6 +352,7 @@ function summary(r?: DubiasRun, inHistory = false) {
     const http = r.diagnostic?.http_status
     return t(ns + 'failed') + (http && http >= 300 ? ' · HTTP ' + http : '')
   }
+  if (r.status === 'success') return t(fx + 'generated')
   if (r.status === 'not_model') return t(ns + 'noMatch')
   const best = r.ranking?.results?.[0]
   if (!best?.display_name) return t(ns + 'insufficient')
@@ -360,6 +417,7 @@ function removePlan() {
   removing.value = undefined
   if (id) void mutate(async () => {
     await dubiasAPI.delete(id)
+    if (pinned.value?.id === id) pinned.value = undefined
     if (planRows.value.length === 1 && plans.pagination.page > 1) plans.pagination.page--
   })
 }
@@ -377,6 +435,7 @@ async function history(p: DubiasPlan, page = 1, silent = false) {
   historyLoading.value = true
   historyPage.value = page
   if (!silent) {
+    activeTime.value = ''
     historyError.value = ''
     runs.value = []
     historyPages.value = 1
@@ -444,8 +503,8 @@ function syncVisibility() {
     if (sync) lastSync = now
     const plansChanged = sync || next?.plans !== cursor?.plans
     if (plansChanged || planError.value) pending.plans = view.value === 'plans'
-    if (plansChanged || historyError.value) pending.history = !!opened.value
-    if (sync || next?.references !== cursor?.references || next?.template !== cursor?.template || statusError.value) pending.status = true
+    if ((!props.effects && plansChanged) || historyError.value) pending.history = !!opened.value
+    if (sync || (!props.effects && next?.references !== cursor?.references) || next?.template !== cursor?.template || statusError.value) pending.status = true
     cursor = next
     // Bound request frequency even if writes arrive in rapid bursts.
     timer = setTimeout(poll, next ? 500 : retry)
