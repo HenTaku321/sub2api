@@ -789,6 +789,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	var queueRoute accountWaitRouting
 	defer queueRoute.close()
+	checkCompactRoute := needsResponses && requestPlatform == service.PlatformOpenAI
+	compactUnavailable := func() {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_account_unavailable", "The configured compact account is unavailable for this request", streamStarted)
+	}
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
@@ -806,20 +810,33 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			filteredSelections++
 		}
 		reqLog.Debug("openai.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
-		selection, scheduleDecision, err := queueRoute.selectCapability(h.gatewayService,
-			selectionCtx,
-			apiKey.GroupID,
-			previousResponseID,
-			sessionHash,
-			forwardModel,
-			failedAccountIDs,
-			requiredTransport,
-			requiredCapability,
-			requireCompact,
-			false,
-			!imageIntent,
-			requestPlatform,
-		)
+		var selection *service.AccountSelectionResult
+		var scheduleDecision service.OpenAIAccountScheduleDecision
+		var err error
+		if checkCompactRoute {
+			// Resolve once, before any ordinary compact fallback or account retry.
+			checkCompactRoute = false
+			selection, scheduleDecision, err = h.gatewayService.SelectDedicatedCompactAccount(selectionCtx, service.OpenAIAccountScheduleRequest{
+				GroupID: apiKey.GroupID, SessionHash: sessionHash, PreviousResponseID: previousResponseID,
+				RequestedModel: forwardModel, RequiredTransport: requiredTransport, RequiredCapability: requiredCapability,
+				RequireCompact: requireCompact, UseUpstreamTokenCost: !imageIntent,
+			})
+			if err != nil {
+				reqLog.Warn("openai.compact_route_failed", zap.Int64("source_account_id", scheduleDecision.CompactSourceAccountID), zap.Error(err))
+				if errors.Is(err, service.ErrCompactAccountContinuation) {
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", err.Error(), streamStarted)
+				} else {
+					compactUnavailable()
+				}
+				return
+			}
+		}
+		compactPinned := selection != nil
+		if !compactPinned {
+			selection, scheduleDecision, err = queueRoute.selectCapability(h.gatewayService, selectionCtx, apiKey.GroupID,
+				previousResponseID, sessionHash, forwardModel, failedAccountIDs, requiredTransport, requiredCapability,
+				requireCompact, false, !imageIntent, requestPlatform)
+		}
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
@@ -907,6 +924,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			reqLog.Debug("openai.account_selected_with_previous_response_id", zap.Int64("account_id", selection.Account.ID))
 		}
 		reqLog.Debug("openai.account_schedule_decision",
+			zap.Int64("compact_source_account_id", scheduleDecision.CompactSourceAccountID),
 			zap.String("layer", scheduleDecision.Layer),
 			zap.Bool("sticky_previous_hit", scheduleDecision.StickyPreviousHit),
 			zap.Bool("sticky_session_hit", scheduleDecision.StickySessionHit),
@@ -921,6 +939,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
+			}
+			if compactPinned {
+				compactUnavailable()
+				return
 			}
 			videoSkippedIncompatible = true
 			continue
@@ -1021,7 +1043,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				}
-				if previousResponseID != "" && compositePoolResponseStateGuardApplies(c, apiKey) {
+				if compactPinned || (previousResponseID != "" && compositePoolResponseStateGuardApplies(c, apiKey)) {
 					respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
 					return
 				}
@@ -1044,6 +1066,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog, &queueRoute)
+		if compactPinned && (slotResult == openAISlotAcquireProfitVetoed || slotResult == openAISlotAcquireRescheduled) {
+			compactUnavailable()
+			return
+		}
 		if slotResult == openAISlotAcquireRescheduled {
 			continue
 		}
@@ -1244,7 +1270,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						streamStarted = true
 					}
 					retryTrace.track(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), failoverErr)
-					if filteredSource != "" {
+					if compactPinned || filteredSource != "" {
 						// No same-account retry or further rotation, even for a
 						// different retryable failure on the alternate.
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -1347,7 +1373,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		ruleBudget.completed = err == nil
-		h.gatewayService.CommitOpenAIPriorityFailback(c.Request.Context(), selection, result, err)
+		if !compactPinned {
+			h.gatewayService.CommitOpenAIPriorityFailback(c.Request.Context(), selection, result, err)
+		}
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {

@@ -120,7 +120,8 @@ func (s *OpenAIGatewayService) openAIStickyLegacyTTL(ttl time.Duration) time.Dur
 }
 
 func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) (int64, error) {
-	if s == nil || s.cache == nil {
+	// The compact source probe already resolved (or discarded) the binding.
+	if s == nil || s.cache == nil || isCompactSourceLookup(ctx) {
 		return 0, nil
 	}
 
@@ -152,7 +153,7 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
-	if s == nil || s.cache == nil || accountID <= 0 || isAccountWaitProbe(ctx) {
+	if s == nil || s.cache == nil || accountID <= 0 || isAccountWaitProbe(ctx) || isCompactSourceLookup(ctx) {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
@@ -179,7 +180,7 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {
-	if s == nil || s.cache == nil {
+	if s == nil || s.cache == nil || isCompactSourceLookup(ctx) {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
@@ -200,7 +201,7 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 }
 
 func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) error {
-	if s == nil || s.cache == nil {
+	if s == nil || s.cache == nil || isCompactSourceLookup(ctx) {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)

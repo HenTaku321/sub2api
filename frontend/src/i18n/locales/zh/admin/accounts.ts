@@ -1074,6 +1074,10 @@ export default {
         compactModeAuto: '自动',
         compactModeForceOn: '强制开启',
         compactModeForceOff: '强制关闭',
+        compactAccount: '专用压缩账号',
+        compactAccountDefault: '不指定，按原规则调度',
+        compactAccountHint: '传统和流式压缩都会将对话内容发送给指定账号，可选当前分组外的 OpenAI 账号。目标不可用时直接报错，不切换账号。普通对话不受影响。',
+        compactAccountLoadFailed: '加载账号失败，请重新搜索。',
         compactModelMapping: 'Compact 专属模型映射',
         compactModelMappingDesc:
           '仅在 /responses/compact 请求中生效。当上游 compact 端点需要特殊 compact 模型时使用。',

@@ -1614,6 +1614,7 @@ export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seed
 
 export interface OpenAICompactState {
   openai_compact_mode?: OpenAICompactMode
+  openai_compact_account_id?: number
   openai_compact_supported?: boolean
   openai_compact_checked_at?: string
   openai_compact_last_status?: number

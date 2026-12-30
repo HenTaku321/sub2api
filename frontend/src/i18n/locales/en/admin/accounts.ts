@@ -954,6 +954,10 @@ export default {
         compactModeAuto: 'Auto',
         compactModeForceOn: 'Force On',
         compactModeForceOff: 'Force Off',
+        compactAccount: 'Dedicated compact account',
+        compactAccountDefault: 'Use default scheduling',
+        compactAccountHint: 'Legacy and streaming compaction send conversation content to this OpenAI account, even outside the current group. If unavailable, the request fails without failover. Regular conversations are unaffected.',
+        compactAccountLoadFailed: 'Could not load accounts. Please search again.',
         compactModelMapping: 'Compact-only model mapping',
         compactModelMappingDesc:
           'Only applies to /responses/compact. Use this when the upstream compact endpoint requires a special compact model.',
