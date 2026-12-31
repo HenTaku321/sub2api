@@ -98,6 +98,19 @@ describe('BulkEditAccountModal', () => {
     } as any)
   })
 
+  it('翻译账号批量编辑保留倍率，不允许改组或修改 AI 设置', async () => {
+    const wrapper = mountModal({ translationOnly: true, selectedPlatforms: ['google', 'deepl'] })
+    expect(wrapper.find('#bulk-edit-groups').exists()).toBe(false)
+    expect(wrapper.findComponent(ModelWhitelistSelector).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('upstreamBilling.autoProbe')
+    await wrapper.get('#bulk-edit-rate-multiplier-enabled').setValue(true)
+    expect(wrapper.find('[data-testid="bulk-rate-sync-warning"]').exists()).toBe(false)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { rate_multiplier: 1 })
+    wrapper.unmount()
+  })
+
   it('批量修改倍率时提示自动同步账号需要先关闭同步', async () => {
     const wrapper = mountModal()
 

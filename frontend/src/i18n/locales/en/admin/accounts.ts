@@ -14,8 +14,9 @@ export default {
         language: 'Target language code',
         remove: 'Remove model',
         add: 'Add model',
-        maxChars: 'Maximum source characters per request',
-        maxCharsHint: 'Enter 1–{max} (default {max}). Only the first characters up to this limit are translated and billed.',
+        sourceCharacters: 'Source characters',
+        maxChars: 'Maximum source characters per chunk',
+        maxCharsHint: 'Enter 1–{max} (default {max}). Longer text is translated in chunks and reassembled in order. The full source text is billed. Up to 128 provider calls per request.',
         hint: '/v1/chat/completions translates only the last user message (text only). Use target codes supported by the provider.',
         price: 'Site default: USD {price} per million source characters. One Unicode code point counts as one input unit; output is free. Override the input rate in group or channel model pricing.',
         invalid: 'Check the character limit, unique model names, language codes and required API key.'

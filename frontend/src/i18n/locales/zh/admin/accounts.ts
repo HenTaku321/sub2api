@@ -14,8 +14,9 @@ export default {
         language: '目标语言代码',
         remove: '删除模型',
         add: '添加模型',
-        maxChars: '每次最多翻译的原文字符数',
-        maxCharsHint: '可填 1–{max}，默认 {max}。超出时只翻译开头的部分，截掉的内容不计费。',
+        sourceCharacters: '原文字符',
+        maxChars: '每段最多翻译的原文字符数',
+        maxCharsHint: '可填 1–{max}，默认 {max}。长文自动分段翻译，按原顺序拼接，按完整原文计费。每次请求最多调用上游 128 次。',
         hint: '通过 /v1/chat/completions 仅翻译最后一条用户消息（纯文本）。语言代码须为该服务支持的目标语言。',
         price: '站内默认每百万原文字符 {price} 美元。1 个 Unicode 码点记作 1 个输入单位，译文不计费。可在分组或渠道的模型定价中覆盖输入单价。',
         invalid: '请检查原文字符数上限、模型名是否重复、语言代码和所需的 API Key。'

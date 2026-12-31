@@ -4,6 +4,7 @@
       <template #filters>
         <div class="flex flex-wrap-reverse items-start justify-between gap-3">
           <AccountTableFilters
+            :translation-only="translationOnly"
             v-model:searchQuery="params.search"
             :filters="params"
             :groups="groups"
@@ -83,64 +84,66 @@
                     @click.stop
                   >
                     <div class="overflow-y-auto p-2" :style="{ maxHeight: `${accountToolsDropdownPosition.maxHeight}px` }">
-                      <div class="px-2 py-2">
-                        <div class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                          {{ t('admin.accounts.dataActions') }}
+                      <template v-if="!translationOnly">
+                        <div class="px-2 py-2">
+                          <div class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                            {{ t('admin.accounts.dataActions') }}
+                          </div>
                         </div>
-                      </div>
-                      <button class="account-tools-menu-item" @click="openSyncFromCrs">
-                        <span class="account-tools-menu-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300">
-                          <Icon name="sync" size="sm" />
-                        </span>
-                        <span class="flex-1 text-left">{{ t('admin.accounts.syncFromCrs') }}</span>
-                      </button>
-                      <button class="account-tools-menu-item" @click="openImportData">
-                        <span class="account-tools-menu-icon bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
-                          <Icon name="upload" size="sm" />
-                        </span>
-                        <span class="flex-1 text-left">{{ t('admin.accounts.dataImport') }}</span>
-                      </button>
-                      <button class="account-tools-menu-item" @click="openExportDataDialogFromMenu">
-                        <span class="account-tools-menu-icon bg-violet-50 text-violet-600 dark:bg-violet-900/30 dark:text-violet-300">
-                          <Icon name="download" size="sm" />
-                        </span>
-                        <span class="flex-1 text-left">
-                          {{ selIds.length ? t('admin.accounts.dataExportSelected') : t('admin.accounts.dataExport') }}
-                        </span>
-                        <span
-                          v-if="selIds.length"
-                          class="rounded-full bg-primary-100 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
-                        >
-                          {{ t('admin.accounts.selectedCount', { count: selIds.length }) }}
-                        </span>
-                      </button>
+                        <button class="account-tools-menu-item" @click="openSyncFromCrs">
+                          <span class="account-tools-menu-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300">
+                            <Icon name="sync" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">{{ t('admin.accounts.syncFromCrs') }}</span>
+                        </button>
+                        <button class="account-tools-menu-item" @click="openImportData">
+                          <span class="account-tools-menu-icon bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-300">
+                            <Icon name="upload" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">{{ t('admin.accounts.dataImport') }}</span>
+                        </button>
+                        <button class="account-tools-menu-item" @click="openExportDataDialogFromMenu">
+                          <span class="account-tools-menu-icon bg-violet-50 text-violet-600 dark:bg-violet-900/30 dark:text-violet-300">
+                            <Icon name="download" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">
+                            {{ selIds.length ? t('admin.accounts.dataExportSelected') : t('admin.accounts.dataExport') }}
+                          </span>
+                          <span
+                            v-if="selIds.length"
+                            class="rounded-full bg-primary-100 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                          >
+                            {{ t('admin.accounts.selectedCount', { count: selIds.length }) }}
+                          </span>
+                        </button>
 
-                      <div class="my-2 border-t border-gray-100 dark:border-dark-700"></div>
-                      <div class="px-2 py-2">
-                        <div class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                          {{ t('admin.accounts.toolActions') }}
+                        <div class="my-2 border-t border-gray-100 dark:border-dark-700"></div>
+                        <div class="px-2 py-2">
+                          <div class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                            {{ t('admin.accounts.toolActions') }}
+                          </div>
                         </div>
-                      </div>
-                      <button class="account-tools-menu-item" @click="openErrorPassthrough">
-                        <span class="account-tools-menu-icon bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-300">
-                          <Icon name="shield" size="sm" />
-                        </span>
-                        <span class="flex-1 text-left">{{ t('admin.errorPassthrough.title') }}</span>
-                      </button>
-                      <button class="account-tools-menu-item" @click="openUpstreamErrorRules">
-                        <span class="account-tools-menu-icon bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-300">
-                          <Icon name="refresh" size="sm" />
-                        </span>
-                        <span class="flex-1 text-left">{{ t('admin.accounts.upstreamRules.title') }}</span>
-                      </button>
-                      <button class="account-tools-menu-item" @click="openTLSFingerprintProfiles">
-                        <span class="account-tools-menu-icon bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-200">
-                          <Icon name="lock" size="sm" />
-                        </span>
-                        <span class="flex-1 text-left">{{ t('admin.tlsFingerprintProfiles.title') }}</span>
-                      </button>
+                        <button class="account-tools-menu-item" @click="openErrorPassthrough">
+                          <span class="account-tools-menu-icon bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-300">
+                            <Icon name="shield" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">{{ t('admin.errorPassthrough.title') }}</span>
+                        </button>
+                        <button class="account-tools-menu-item" @click="openUpstreamErrorRules">
+                          <span class="account-tools-menu-icon bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-300">
+                            <Icon name="refresh" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">{{ t('admin.accounts.upstreamRules.title') }}</span>
+                        </button>
+                        <button class="account-tools-menu-item" @click="openTLSFingerprintProfiles">
+                          <span class="account-tools-menu-icon bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-200">
+                            <Icon name="lock" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">{{ t('admin.tlsFingerprintProfiles.title') }}</span>
+                        </button>
 
-                      <div class="my-2 border-t border-gray-100 dark:border-dark-700"></div>
+                        <div class="my-2 border-t border-gray-100 dark:border-dark-700"></div>
+                      </template>
                       <div class="px-2 py-2">
                         <div class="flex items-center justify-between gap-3">
                           <span class="text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
@@ -182,6 +185,7 @@
       </template>
       <template #table>
         <AccountBulkActionsBar
+          :translation-only="translationOnly"
           :selected-ids="selIds"
           :total-results="pagination.total"
           :selecting-all="selectingAllResults"
@@ -206,8 +210,8 @@
           row-key="id"
           :server-side-sort="true"
           @sort="handleSort"
-          default-sort-key="name"
-          default-sort-order="asc"
+          :default-sort-key="translationOnly ? 'id' : 'name'"
+          :default-sort-order="translationOnly ? 'desc' : 'asc'"
           :sort-storage-key="ACCOUNT_SORT_STORAGE_KEY"
           :estimate-row-height="156"
           :overscan="5"
@@ -270,6 +274,11 @@
               </span>
             </div>
           </template>
+          <template #cell-targets="{ row }">
+            <div class="max-h-28 max-w-xs overflow-auto">
+              <div v-for="(lang, model) in row.credentials?.translation_targets" :key="model" class="break-all font-mono text-xs">{{ model }} → {{ lang }}</div>
+            </div>
+          </template>
           <template #cell-notes="{ value }">
             <span v-if="value" :title="value" class="block max-w-xs truncate text-sm text-gray-600 dark:text-gray-300">{{ value }}</span>
             <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
@@ -280,7 +289,7 @@
                 <PlatformTypeBadge :platform="row.platform" :type="row.type"
                   :auth-mode="getOpenAIAuthMode(row)"
                   :plan-type="getAccountPlanType(row)"
-                  :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
+                  :privacy-mode="translationOnly ? undefined : row.extra?.privacy_mode || row.parent_privacy_mode"
                   :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
                 <span
                   v-if="getAntigravityTierLabel(row)"
@@ -336,6 +345,7 @@
           </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
+              :translation-only="translationOnly"
               :stats="todayStatsByAccountId[String(row.id)] ?? null"
               :loading="todayStatsLoading"
               :error="todayStatsError"
@@ -493,17 +503,26 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
-    <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
+    <CreateAccountModal
+      :translation-only="translationOnly"
+      :initial-platform="params.platform"
+      :show="showCreate"
+      :proxies="proxies"
+      :groups="groups"
+      @close="showCreate = false"
+      @created="handleAccountsCreated"
+    />
+    <EditAccountModal :translation-only="translationOnly" :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <ReAuthAccountModal v-if="!translationOnly" :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" :fingerprint-only="fingerprintOnly" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
-    <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
+    <ScheduledTestsPanel v-if="!translationOnly" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @custom-duplicate="customDuplicateAcc = $event" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
-    <DuplicateAccountModal :show="customDuplicateAcc !== null" :account="customDuplicateAcc" @close="customDuplicateAcc = null" @duplicated="reload" />
-    <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
-    <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
+    <DuplicateAccountModal v-if="!translationOnly" :show="customDuplicateAcc !== null" :account="customDuplicateAcc" @close="customDuplicateAcc = null" @duplicated="reload" />
+    <SyncFromCrsModal v-if="!translationOnly" :show="showSync" @close="showSync = false" @synced="reload" />
+    <ImportDataModal v-if="!translationOnly" :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
+      :translation-only="translationOnly"
       :show="showBulkEdit"
       :account-ids="selIds"
       :selected-platforms="selPlatforms"
@@ -533,8 +552,8 @@
       </label>
     </ConfirmDialog>
     <UpstreamErrorRulesModal v-if="showUpstreamErrorRules" @close="showUpstreamErrorRules = false" />
-    <ErrorPassthroughRulesModal :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
-    <TLSFingerprintProfilesModal :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
+    <ErrorPassthroughRulesModal v-if="!translationOnly" :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
+    <TLSFingerprintProfilesModal v-if="!translationOnly" :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
     <TotpStepUpDialog :controller="accountExportStepUp" />
   </AppLayout>
 </template>
@@ -596,6 +615,9 @@ import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
 import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
 
+const { translationOnly = false } = defineProps<{ translationOnly?: boolean }>()
+const platformScope = translationOnly ? '__translation__' : '__ai__'
+const storagePrefix = translationOnly ? 'translation-account' : 'account'
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
@@ -695,6 +717,11 @@ watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[]
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
 const handleAccountsCreated = (): void => {
+  if (translationOnly) {
+    Object.assign(params, { platform: '', search: '', status: '', group: '' })
+    clearSelection()
+    saveAccountFilterValues()
+  }
   void reload()
   void loadProxies()
 }
@@ -740,13 +767,14 @@ const accountToolsDropdownStyle = computed(() => ({
 }))
 const hiddenColumns = reactive<Set<string>>(new Set())
 const DEFAULT_HIDDEN_COLUMNS = ['today_stats', 'proxy', 'notes', 'scheduler_score', 'rate_multiplier']
-const HIDDEN_COLUMNS_KEY = 'account-hidden-columns'
+if (translationOnly) DEFAULT_HIDDEN_COLUMNS.push('priority', 'last_used_at', 'created_at', 'expires_at')
+const HIDDEN_COLUMNS_KEY = storagePrefix + '-hidden-columns'
 // One-time migration: hide scheduler score for existing admins too, because showing it opt-ins to heavy backend scoring.
-const HIDDEN_COLUMNS_VERSION_KEY = 'account-hidden-columns-version'
+const HIDDEN_COLUMNS_VERSION_KEY = storagePrefix + '-hidden-columns-version'
 const HIDDEN_COLUMNS_CURRENT_VERSION = 'scheduler-score-hidden-by-default'
 
 // Account filter settings
-const ACCOUNT_FILTER_STORAGE_KEY = 'account-filter-values'
+const ACCOUNT_FILTER_STORAGE_KEY = storagePrefix + '-filter-values'
 type AccountFilterValues = {
   platform: string
   status: string
@@ -761,7 +789,7 @@ const loadInitialAccountFilterValues = (): AccountFilterValues => {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return fallback
     const values = parsed as Record<string, unknown>
     return {
-      platform: typeof values.platform === 'string' && !isTranslationPlatform(values.platform) && CONCRETE_PLATFORM_OPTIONS.some(option => option.value === values.platform)
+      platform: typeof values.platform === 'string' && isTranslationPlatform(values.platform) === translationOnly && CONCRETE_PLATFORM_OPTIONS.some(option => option.value === values.platform)
         ? values.platform : '',
       status: typeof values.status === 'string' && ['active', 'inactive', 'error', 'rate_limited', 'temp_unschedulable', 'unschedulable'].includes(values.status)
         ? values.status : '',
@@ -773,7 +801,7 @@ const loadInitialAccountFilterValues = (): AccountFilterValues => {
 }
 
 // Sorting settings
-const ACCOUNT_SORT_STORAGE_KEY = 'account-table-sort'
+const ACCOUNT_SORT_STORAGE_KEY = storagePrefix + '-table-sort'
 type AccountSortOrder = 'asc' | 'desc'
 type AccountSortState = {
   sort_by: string
@@ -794,7 +822,7 @@ const ACCOUNT_SORTABLE_KEYS = new Set([
   'expires_at'
 ])
 const loadInitialAccountSortState = (): AccountSortState => {
-  const fallback: AccountSortState = { sort_by: 'name', sort_order: 'asc' }
+  const fallback: AccountSortState = translationOnly ? { sort_by: 'id', sort_order: 'desc' } : { sort_by: 'name', sort_order: 'asc' }
   try {
     const raw = localStorage.getItem(ACCOUNT_SORT_STORAGE_KEY)
     if (!raw) return fallback
@@ -814,7 +842,7 @@ const sortState = reactive<AccountSortState>(loadInitialAccountSortState())
 // Auto refresh settings
 const showAutoRefreshDropdown = ref(false)
 const autoRefreshDropdownRef = ref<HTMLElement | null>(null)
-const AUTO_REFRESH_STORAGE_KEY = 'account-auto-refresh'
+const AUTO_REFRESH_STORAGE_KEY = storagePrefix + '-auto-refresh'
 const autoRefreshIntervals = [5, 10, 15, 30] as const
 const autoRefreshEnabled = ref(false)
 const autoRefreshIntervalSeconds = ref<(typeof autoRefreshIntervals)[number]>(30)
@@ -1043,7 +1071,7 @@ const refreshTodayStatsBatch = async () => {
   // - today_stats column shows dedicated today's metrics.
   // - usage column also embeds today's stats for Key/Bedrock rows.
   // So we only skip fetching when BOTH columns are hidden.
-  if (hiddenColumns.has('today_stats') && hiddenColumns.has('usage')) {
+  if (hiddenColumns.has('today_stats') && (translationOnly || hiddenColumns.has('usage'))) {
     todayStatsLoading.value = false
     todayStatsError.value = null
     return
@@ -1235,7 +1263,7 @@ const toggleColumn = (key: string) => {
 }
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
-const shouldIncludeSchedulerScore = () => isColumnVisible('scheduler_score')
+const shouldIncludeSchedulerScore = () => !translationOnly && isColumnVisible('scheduler_score')
 const syncAccountListDerivedParams = () => {
   // Keep every load path, including auto-refresh and sorting, aligned with the current column visibility.
   const requestParams = params as any
@@ -1243,7 +1271,9 @@ const syncAccountListDerivedParams = () => {
 }
 
 // Keep pagination, bulk targets, exports and the billing overlay on the same server-side scope.
-const aiPlatform = (platform: unknown) => typeof platform === 'string' && platform && !isTranslationPlatform(platform) ? platform : '__ai__'
+const scopedPlatform = (platform: unknown) =>
+  typeof platform === 'string' && isTranslationPlatform(platform) === translationOnly &&
+  CONCRETE_PLATFORM_OPTIONS.some(option => option.value === platform) ? platform : platformScope
 
 const {
   items: accounts,
@@ -1256,7 +1286,7 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: (page, size, filters, options) => adminAPI.accounts.list(page, size, { ...filters, platform: aiPlatform(filters.platform) }, options),
+  fetchFn: (page, size, filters, options) => adminAPI.accounts.list(page, size, { ...filters, platform: scopedPlatform(filters.platform) }, options),
   initialParams: {
     ...loadInitialAccountFilterValues(),
     type: '',
@@ -1360,7 +1390,7 @@ const reload = async () => {
 const buildUpstreamBillingRateFilters = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   return {
-    platform: aiPlatform(rawParams.platform),
+    platform: scopedPlatform(rawParams.platform),
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
     group: typeof rawParams.group === 'string' ? rawParams.group : '',
@@ -1428,6 +1458,7 @@ const applyUpstreamBillingRateSnapshots = async (
 }
 
 const refreshUpstreamBillingRates = async (force = false) => {
+  if (translationOnly) return
   if (upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
   if (!force && (
     probingUpstreamBilling.size > 0 ||
@@ -1665,7 +1696,7 @@ const refreshAccountsIncrementally = async () => {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
       pagination.page_size,
-      { ...toRaw(params), platform: aiPlatform(params.platform) },
+      { ...toRaw(params), platform: scopedPlatform(params.platform) },
       { etag: autoRefreshETag.value, signal: controller.signal }
     )
     if (controller.signal.aborted) return
@@ -1695,6 +1726,7 @@ const handleManualRefresh = async () => {
 }
 
 const loadUpstreamBillingProbeGlobalState = async () => {
+  if (translationOnly) return
   try {
     const settings = await adminAPI.accounts.getUpstreamBillingProbeSettings()
     upstreamBillingProbeGloballyEnabled.value = settings.enabled
@@ -1860,6 +1892,7 @@ function grok45ResponsesPlanIsHeavy(snapshot: Record<string, any> | undefined): 
 // (covers SuperGrok and Heavy). 8300/53M only upgrades when the window came
 // from grok-4.5 Responses (or a carried 4.5 hint).
 function getAccountPlanType(row: any): string | undefined {
+  if (row?.platform === 'deepl') return row.credentials?.deepl_plan
   if (!row) return undefined
   if (row.platform === 'grok') {
     const extra = (row.extra || {}) as Record<string, any>
@@ -2001,6 +2034,7 @@ const allColumns = computed(() => {
     { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
     { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
     { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false },
+    ...(translationOnly ? [{ key: 'targets', label: t('admin.accounts.translation.targets'), sortable: false }] : []),
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: true },
     { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
@@ -2023,7 +2057,7 @@ const allColumns = computed(() => {
     { key: 'notes', label: t('admin.accounts.columns.notes'), sortable: false },
     { key: 'actions', label: t('admin.accounts.columns.actions'), sortable: false }
   )
-  return c
+  return translationOnly ? c.filter(col => !['usage', 'scheduler_score', 'upstream_billing_rate'].includes(col.key)) : c
 })
 
 // Columns that can be toggled (exclude select, name, and actions)
@@ -2265,7 +2299,7 @@ const buildBulkEditFilterSnapshot = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
   return {
-    platform: aiPlatform(rawParams.platform),
+    platform: scopedPlatform(rawParams.platform),
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
     group: typeof rawParams.group === 'string' ? rawParams.group : '',
@@ -2342,7 +2376,7 @@ const handleDataImported = () => { showImportData.value = false; reload() }
 const ACCOUNT_UNGROUPED_GROUP_QUERY_VALUE = 'ungrouped'
 const ACCOUNT_PRIVACY_MODE_UNSET_QUERY_VALUE = '__unset__'
 const buildAccountQueryFilters = () => ({
-  platform: aiPlatform(params.platform),
+  platform: scopedPlatform(params.platform),
   type: params.type || '',
   status: params.status || '',
   group: params.group || '',
@@ -2353,7 +2387,7 @@ const buildAccountQueryFilters = () => ({
 })
 const accountMatchesCurrentFilters = (account: Account) => {
   const filters = buildAccountQueryFilters()
-  if (isTranslationPlatform(account.platform) || (filters.platform !== '__ai__' && account.platform !== filters.platform)) return false
+  if (isTranslationPlatform(account.platform) !== translationOnly || (filters.platform !== platformScope && account.platform !== filters.platform)) return false
   if (filters.type && account.type !== filters.type) return false
   if (filters.status) {
     const now = Date.now()
@@ -2821,7 +2855,7 @@ onMounted(async () => {
     adminAPI.groups.getAll()
   ])
   if (groupsResult.status === 'fulfilled') {
-    groups.value = groupsResult.value.filter(group => !isTranslationPlatform(group.platform))
+    groups.value = groupsResult.value.filter(group => group.platform === 'composite' || isTranslationPlatform(group.platform) === translationOnly)
   } else {
     console.error('Failed to load groups:', groupsResult.reason)
   }

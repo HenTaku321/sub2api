@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
@@ -201,32 +203,106 @@ func translationResponse(platform string, raw []byte) string {
 
 type translationResult struct {
 	output string
-	units  int // Source Unicode code points actually sent to the provider.
+	units  int // Source Unicode code points, including separators between chunks.
 }
 
-// Build an isolated request: no client headers, tools, system prompt or history.
+// Prefer a sentence or word boundary in the latter half of a full chunk.
+// Offsets are byte indices into the original string; the limit counts runes.
+func translationChunkEnd(text string, limit int) int {
+	sentence, word, count := 0, 0, 0
+	for i, r := range text {
+		if count == limit {
+			if unicode.IsSpace(r) {
+				return i
+			}
+			if sentence > 0 {
+				return sentence
+			}
+			if word > 0 {
+				return word
+			}
+			return i
+		}
+		count++
+		if count*2 <= limit {
+			continue
+		}
+		switch {
+		case strings.ContainsRune("。！？.!?\n", r):
+			sentence = i + utf8.RuneLen(r)
+		case unicode.IsSpace(r):
+			word = i
+		}
+	}
+	return len(text)
+}
+
+// Bound fan-out before making any billable requests. Preserve separators locally:
+// providers may trim whitespace or reject whitespace-only chunks.
+func translationChunks(text string, limit int) ([]string, error) {
+	const maxRequests = 128
+	var chunks []string
+	for requests := 0; len(text) > 0; requests++ {
+		if rest := strings.TrimLeftFunc(text, unicode.IsSpace); len(rest) < len(text) {
+			chunks = append(chunks, text[:len(text)-len(rest)])
+			text = rest
+			if text == "" {
+				break
+			}
+		}
+		if requests >= maxRequests {
+			return nil, fmt.Errorf("Translation requires more than %d upstream requests; split the message or increase the chunk size", maxRequests)
+		}
+		end := translationChunkEnd(text, limit)
+		chunk := strings.TrimRightFunc(text[:end], unicode.IsSpace)
+		chunks = append(chunks, chunk)
+		text = text[len(chunk):]
+	}
+	return chunks, nil
+}
+
 func translate(ctx context.Context, upstream HTTPUpstream, account *Account, model, text string) (translationResult, int, error) {
 	creds, err := translationCredentials(account.Platform, account.Type, account.Credentials)
 	if err != nil {
 		return translationResult{}, 400, err
 	}
 	limit := creds["translation_max_chars"].(int)
-	units := 0
-	for i := range text {
-		if units == limit {
-			text = text[:i]
-			break
-		}
-		units++
-	}
 	if strings.TrimSpace(text) == "" {
-		return translationResult{}, 400, errors.New("Translation requires non-blank text within the character limit of the last user message")
+		return translationResult{}, 400, errors.New("Translation requires non-blank text in the last user message")
+	}
+	units := utf8.RuneCountInString(text)
+	chunks := []string{text}
+	if units > limit {
+		chunks, err = translationChunks(text, limit)
+		if err != nil {
+			return translationResult{}, 400, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	var output strings.Builder
+	for _, chunk := range chunks {
+		if strings.TrimSpace(chunk) == "" {
+			output.WriteString(chunk)
+			continue
+		}
+		if ctx.Err() != nil {
+			return translationResult{}, 502, errors.New("Translation request canceled or timed out")
+		}
+		translated, status, err := translateChunk(ctx, upstream, account, creds, model, chunk)
+		if err != nil {
+			return translationResult{}, status, err
+		}
+		output.WriteString(translated)
+	}
+	return translationResult{output: output.String(), units: units}, 200, nil
+}
+
+// Build an isolated request and release the response before the next chunk.
+func translateChunk(ctx context.Context, upstream HTTPUpstream, account *Account, creds map[string]any, model, text string) (string, int, error) {
 	req, err := translationRequest(ctx, account.Platform, creds, model, text)
 	if err != nil {
-		return translationResult{}, 400, err
+		return "", 400, err
 	}
 	var proxy string
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -234,23 +310,23 @@ func translate(ctx context.Context, upstream HTTPUpstream, account *Account, mod
 	}
 	resp, err := upstream.Do(req, proxy, account.ID, account.Concurrency)
 	if err != nil {
-		return translationResult{}, 502, errors.New("Translation service unavailable")
+		return "", 502, errors.New("Translation service unavailable")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 429 || resp.StatusCode == 456 {
-		return translationResult{}, 429, errors.New("Translation provider rate or quota limit reached")
+		return "", 429, errors.New("Translation provider rate or quota limit reached")
 	}
 	if resp.StatusCode != 200 {
-		return translationResult{}, 502, fmt.Errorf("Translation provider returned HTTP %d", resp.StatusCode)
+		return "", 502, fmt.Errorf("Translation provider returned HTTP %d", resp.StatusCode)
 	}
 	const maxResponse = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err == nil && len(raw) <= maxResponse {
 		if output := translationResponse(account.Platform, raw); output != "" {
-			return translationResult{output: output, units: units}, 200, nil
+			return output, 200, nil
 		}
 	}
-	return translationResult{}, 502, errors.New("Invalid translation response")
+	return "", 502, errors.New("Invalid translation response")
 }
 
 func (s *OpenAIGatewayService) forwardTranslationChat(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {

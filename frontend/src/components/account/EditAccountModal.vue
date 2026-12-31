@@ -835,7 +835,7 @@
       </div>
 
       <!-- Header Override Section (eligible API-key platforms + grok OAuth) -->
-      <div v-if="headerOverrideCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!isTranslationPlatform(account.platform) && headerOverrideCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.headerOverride.title') }}</label>
@@ -1646,7 +1646,7 @@
       </div>
 
       <!-- Temp Unschedulable Rules -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
+      <div v-if="!isTranslationPlatform(account.platform)" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.tempUnschedulable.title') }}</label>
@@ -1873,6 +1873,7 @@
       </div>
 
       <UpstreamRequestIdHeaderField
+        v-if="!isTranslationPlatform(account.platform)"
         v-model="upstreamRequestIdHeader"
         :platform="account.platform"
         :type="account.type"
@@ -2657,7 +2658,7 @@
       </div>
       <!-- 配额控制 (非 Anthropic apikey/bedrock，以及 Vertex service_account) -->
       <div
-        v-else-if="supportsAccountQuota(account?.type)"
+        v-else-if="!isTranslationPlatform(account.platform) && supportsAccountQuota(account?.type)"
         class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4"
       >
         <div class="mb-3">
@@ -3626,6 +3627,7 @@
 
       <!-- Group Selection - 仅标准模式显示 -->
       <GroupSelector
+        v-if="!isTranslationPlatform(account.platform)"
         v-model="form.group_ids"
         :groups="selectableGroups"
         :platform="account?.platform"
@@ -3834,6 +3836,7 @@ import {
 } from '@/composables/useModelWhitelist'
 
 interface Props {
+  translationOnly?: boolean
   show: boolean
   account: Account | null
   proxies: Proxy[]
@@ -4576,11 +4579,13 @@ const {
 } = useQuotaNotifyState()
 
 // Load global feature states once
-adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
-  webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
-}).catch(() => { webSearchGlobalEnabled.value = false })
+if (!props.translationOnly) {
+  adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
+    webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
+  }).catch(() => { webSearchGlobalEnabled.value = false })
 
-loadQuotaNotifyGlobal()
+  loadQuotaNotifyGlobal()
+}
 const editQuotaLimit = ref<number | null>(null)
 const editQuotaDailyLimit = ref<number | null>(null)
 const editQuotaWeeklyLimit = ref<number | null>(null)
@@ -5624,7 +5629,7 @@ watch(
     }
     if (!wasShow || newAccount !== previousAccount) {
       syncFormFromAccount(newAccount)
-      loadTLSProfiles()
+      if (!isTranslationPlatform(newAccount.platform)) loadTLSProfiles()
     }
   },
   { immediate: true }
@@ -6197,11 +6202,31 @@ const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Ac
   return updatedAccount
 }
 
+function applyRpmSettings(sharedExtra: Record<string, unknown>) {
+  if (rpmLimitEnabled.value) {
+    const DEFAULT_BASE_RPM = 15
+    sharedExtra.base_rpm = (baseRpm.value != null && baseRpm.value > 0)
+      ? baseRpm.value
+      : DEFAULT_BASE_RPM
+    sharedExtra.rpm_strategy = rpmStrategy.value
+    if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
+      sharedExtra.rpm_sticky_buffer = rpmStickyBuffer.value
+    } else {
+      delete sharedExtra.rpm_sticky_buffer
+    }
+  } else {
+    delete sharedExtra.base_rpm
+    delete sharedExtra.rpm_strategy
+    delete sharedExtra.rpm_sticky_buffer
+  }
+}
+
 const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
   submitting.value = true
   try {
-    const syncCapabilities = modelsDevForceMatchChanged(props.account?.extra, updatePayload.extra as Record<string, unknown>)
-    updatePayload.credentials = withAccountRetryCredentials((updatePayload.credentials as Record<string, unknown>) || (props.account?.credentials as Record<string, unknown>) || {})
+    const translation = isTranslationPlatform(props.account?.platform ?? '')
+    const syncCapabilities = !translation && modelsDevForceMatchChanged(props.account?.extra, updatePayload.extra as Record<string, unknown>)
+    if (!translation) updatePayload.credentials = withAccountRetryCredentials((updatePayload.credentials as Record<string, unknown>) || (props.account?.credentials as Record<string, unknown>) || {})
     let updatedAccount = await adminAPI.accounts.update(accountID, withAntigravityConfirmFlag(updatePayload))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)
     if (syncCapabilities) {
@@ -6297,7 +6322,13 @@ const handleSubmit = async () => {
         appStore.showError(t('admin.accounts.translation.invalid'))
         return
       }
+      delete updatePayload.group_ids
       updatePayload.credentials = credentials
+      const extra = { ...props.account.extra }
+      applyRpmSettings(extra)
+      updatePayload.extra = extra
+      await submitUpdateAccount(accountID, updatePayload)
+      return
     } else if (props.account.type === 'apikey') {
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newBaseUrl = editBaseUrl.value.trim() || defaultBaseUrl.value
@@ -7092,22 +7123,7 @@ const handleSubmit = async () => {
     delete sharedExtra.models_dev_force_match
     if (modelsDevForceMatchIDs.length > 0) sharedExtra.models_dev_force_models = modelsDevForceMatchIDs
     else delete sharedExtra.models_dev_force_models
-    if (rpmLimitEnabled.value) {
-      const DEFAULT_BASE_RPM = 15
-      sharedExtra.base_rpm = (baseRpm.value != null && baseRpm.value > 0)
-        ? baseRpm.value
-        : DEFAULT_BASE_RPM
-      sharedExtra.rpm_strategy = rpmStrategy.value
-      if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
-        sharedExtra.rpm_sticky_buffer = rpmStickyBuffer.value
-      } else {
-        delete sharedExtra.rpm_sticky_buffer
-      }
-    } else {
-      delete sharedExtra.base_rpm
-      delete sharedExtra.rpm_strategy
-      delete sharedExtra.rpm_sticky_buffer
-    }
+    applyRpmSettings(sharedExtra)
     updatePayload.extra = sharedExtra
     if (
       updatePayload.extra &&

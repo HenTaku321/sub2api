@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -17,10 +18,16 @@ type translationUpstream struct {
 	HTTPUpstream
 	request  *http.Request
 	response *http.Response
+	requests []*http.Request
+	replies  []*http.Response
 }
 
 func (u *translationUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	u.request = req
+	u.requests = append(u.requests, req)
+	if len(u.replies) > 0 {
+		u.response, u.replies = u.replies[0], u.replies[1:]
+	}
 	return u.response, nil
 }
 
@@ -45,6 +52,11 @@ func TestTranslationAccount(t *testing.T) {
 			continue
 		}
 		repo.accounts[account.ID] = account
+		ids := []int64{}
+		_, err = svc.UpdateAccount(t.Context(), account.ID, &UpdateAccountInput{GroupIDs: &ids})
+		require.ErrorContains(t, err, "only be set at creation")
+		_, err = svc.BulkUpdateAccounts(t.Context(), &BulkUpdateAccountsInput{AccountIDs: []int64{account.ID}, GroupIDs: &ids, SkipMixedChannelCheck: true})
+		require.ErrorContains(t, err, "only be set at creation")
 		updated, err := svc.UpdateAccount(t.Context(), account.ID, &UpdateAccountInput{Credentials: map[string]any{"deepl_plan": "pro", "translation_max_chars": float64(1200), "translation_targets": map[string]any{"my-en": "en-us"}}})
 		require.NoError(t, err)
 		require.Equal(t, 1200, updated.Credentials["translation_max_chars"])
@@ -64,32 +76,61 @@ func TestTranslationAccount(t *testing.T) {
 	}
 }
 
-func TestTranslationGoogleTruncatesSource(t *testing.T) {
+func TestTranslationGoogleChunks(t *testing.T) {
+	long := strings.Repeat("中", 4999) + "🌎"
 	for _, tc := range []struct {
 		limit        int
 		prefix, tail string
-		units        int
+		chunks       []string
 	}{
-		{0, strings.Repeat("中", 4999) + "🌎", "x", 5000}, // Existing account without a limit.
-		{1, "🌎", "中文", 1},
-		{3, "a 🌎", "", 3},
-		{4, "a 🌎中", "文", 4},
+		{0, long, "x", []string{long, "x"}},
+		{1, "🌎", "中文", []string{"🌎", "中", "文"}},
+		{3, "a 🌎", "", []string{"a 🌎"}},
+		{4, "a 🌎", "中文", []string{"a 🌎中", "文"}},
+		{5, "你好。世", "界欢迎你", []string{"你好。", "世界欢迎你"}},
 	} {
 		c, w := newTestContext()
-		up := &translationUpstream{response: newJSONResponse(200, `[[["ok"]]]`)}
+		up := &translationUpstream{}
+		for range tc.chunks {
+			up.replies = append(up.replies, newJSONResponse(200, `[[["ok"]]]`))
+		}
 		svc := &OpenAIGatewayService{httpUpstream: up}
 		a := &Account{Platform: PlatformGoogle, Type: AccountTypeAPIKey, Credentials: map[string]any{"translation_targets": map[string]any{"demo": "en"}}}
 		if tc.limit > 0 {
-			a.Credentials["translation_max_chars"] = float64(tc.limit)
+			a.Credentials["translation_max_chars"] = tc.limit
 		}
 		body := `{"model":"demo","messages":[{"role":"user","content":["` + tc.prefix + `",{"type":"text","text":"` + tc.tail + `"}]}]}`
 		result, err := svc.forwardTranslationChat(t.Context(), c, a, []byte(body))
 		require.NoError(t, err)
-		require.NoError(t, up.request.ParseForm())
-		require.Equal(t, tc.prefix, up.request.PostForm.Get("q"))
-		require.Equal(t, tc.units, result.Usage.InputTokens)
-		require.Equal(t, int64(tc.units), gjson.Get(w.Body.String(), "usage.total_tokens").Int())
+		require.Len(t, up.requests, len(tc.chunks))
+		for i, req := range up.requests {
+			require.NoError(t, req.ParseForm())
+			require.Equal(t, tc.chunks[i], req.PostForm.Get("q"))
+		}
+		units := utf8.RuneCountInString(tc.prefix + tc.tail)
+		require.Equal(t, units, result.Usage.InputTokens)
+		require.Equal(t, int64(units), gjson.Get(w.Body.String(), "usage.total_tokens").Int())
+		require.Equal(t, strings.Repeat("ok", len(tc.chunks)), gjson.Get(w.Body.String(), "choices.0.message.content").String())
 	}
+}
+
+func TestTranslationChunkFailure(t *testing.T) {
+	up := &translationUpstream{replies: []*http.Response{newJSONResponse(200, `[[["partial"]]]`), newJSONResponse(429, "private")}}
+	svc := &OpenAIGatewayService{httpUpstream: up}
+	a := &Account{Platform: PlatformGoogle, Type: AccountTypeAPIKey, Credentials: map[string]any{"translation_targets": map[string]any{"demo": "en"}, "translation_max_chars": 1}}
+	_, status, err := translate(t.Context(), up, a, "demo", strings.Repeat("x", 129))
+	require.Error(t, err)
+	require.Equal(t, 400, status)
+	require.Empty(t, up.requests)
+	c, w := newTestContext()
+	result, err := svc.forwardTranslationChat(t.Context(), c, a, []byte(`{"model":"demo","stream":true,"messages":[{"role":"user","content":"abc"}]}`))
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Len(t, up.requests, 2)
+	require.Equal(t, 429, w.Code)
+	require.NotContains(t, w.Body.String(), "partial")
+	require.NotContains(t, w.Body.String(), "private")
+	require.NotContains(t, w.Body.String(), "[DONE]")
 }
 
 func TestTranslationGoogleChat(t *testing.T) {
@@ -115,33 +156,36 @@ func TestTranslationGoogleChat(t *testing.T) {
 func TestTranslationDeepLStreamAndTestConnection(t *testing.T) {
 	a := &Account{ID: 1, Platform: PlatformDeepL, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "private-test", "deepl_plan": "pro", "translation_targets": map[string]any{"demo": "zh-hans"}}}
 	const reply = `{"translations":[{"text":"你好"}]}`
-	up := &translationUpstream{response: newJSONResponse(200, reply)}
+	up := &translationUpstream{replies: []*http.Response{newJSONResponse(200, reply), newJSONResponse(200, `{"translations":[{"text":"世界"}]}`)}}
 	svc := &OpenAIGatewayService{httpUpstream: up}
 	c, w := newTestContext()
 	a.Credentials["translation_max_chars"] = 5
 	res, err := svc.ForwardAsChatCompletions(t.Context(), c, a, []byte(`{"model":"demo","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hello world"}]}`), "", "")
 	require.NoError(t, err)
 	require.True(t, res.Stream)
-	require.Equal(t, 5, res.Usage.InputTokens)
+	require.Equal(t, 11, res.Usage.InputTokens)
 	require.Equal(t, "https://api.deepl.com/v2/translate", up.request.URL.String())
 	require.Equal(t, "DeepL-Auth-Key private-test", up.request.Header.Get("Authorization"))
-	raw, err := io.ReadAll(up.request.Body)
+	require.Len(t, up.requests, 2)
+	raw, err := io.ReadAll(up.requests[0].Body)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"text":["hello"],"target_lang":"ZH-HANS"}`, string(raw))
 	frames := strings.Split(strings.TrimSpace(w.Body.String()), "\n\n")
 	require.Len(t, frames, 4)
-	require.Contains(t, frames[0], "你好")
+	require.Contains(t, frames[0], "你好 世界")
 	require.Contains(t, frames[1], `"finish_reason":"stop"`)
-	require.Contains(t, frames[2], `"prompt_tokens":5`)
+	require.Contains(t, frames[2], `"prompt_tokens":11`)
 	require.Equal(t, "data: [DONE]", frames[3])
 	a.Credentials["deepl_plan"] = "free"
-	up.response = newJSONResponse(200, reply)
+	up.replies = []*http.Response{newJSONResponse(200, reply), newJSONResponse(200, reply), newJSONResponse(200, reply)}
 	tester, _ := newFingerprintTestService(a)
 	tester.httpUpstream = up
 	c, w = newTestContext()
 	require.NoError(t, tester.TestAccountConnection(c, 1, "", "", "default"))
 	require.Equal(t, "api-free.deepl.com", up.request.URL.Host)
-	raw, err = io.ReadAll(up.request.Body)
+	require.Len(t, up.requests, 5)
+	require.Contains(t, w.Body.String(), "你好你好你好")
+	raw, err = io.ReadAll(up.requests[2].Body)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"text":["Hello"],"target_lang":"ZH-HANS"}`, string(raw))
 	require.Contains(t, w.Body.String(), "test_complete")
@@ -155,7 +199,7 @@ func TestTranslationRejectsUnsupportedInputsAndRedactsErrors(t *testing.T) {
 		`{"model":"demo","messages":[]}`,
 		`{"model":"bad","messages":[{"role":"user","content":"test"}]}`,
 		`{"model":"demo","messages":[{"role":"user","content":[{"type":"image_url"}]}]}`,
-		`{"model":"demo","messages":[{"role":"user","content":"` + strings.Repeat(" ", 5000) + `hidden"}]}`,
+		`{"model":"demo","messages":[{"role":"user","content":"` + strings.Repeat(" ", 5000) + `"}]}`,
 	} {
 		c, w := newTestContext()
 		_, err := svc.forwardTranslationChat(t.Context(), c, a, []byte(body))
@@ -186,10 +230,10 @@ func TestTranslationRecordUsage(t *testing.T) {
 		}
 		svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
 		a := &Account{ID: 1, Platform: group.Platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"translation_targets": map[string]any{"my-translation": "en"}}}
-		svc.httpUpstream = &translationUpstream{response: newJSONResponse(200, `[[["Test"]]]`)}
+		svc.httpUpstream = &translationUpstream{replies: []*http.Response{newJSONResponse(200, `[[["Test"]]]`), newJSONResponse(200, `[[["x"]]]`), newJSONResponse(200, `[[["y"]]]`)}}
 		c, _ := newTestContext()
 		a.Credentials["translation_max_chars"] = 2
-		result, err := svc.ForwardAsChatCompletions(t.Context(), c, a, []byte(`{"model":"my-translation","messages":[{"role":"user","content":"测试不计费"}]}`), "", "")
+		result, err := svc.ForwardAsChatCompletions(t.Context(), c, a, []byte(`{"model":"my-translation","messages":[{"role":"user","content":"测试全计费"}]}`), "", "")
 		require.NoError(t, err)
 		err = svc.RecordUsage(t.Context(), &OpenAIRecordUsageInput{
 			Result: result, APIKey: &APIKey{ID: 1, GroupID: &group.ID, Group: group},
@@ -197,9 +241,9 @@ func TestTranslationRecordUsage(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NotNil(t, repo.lastLog)
-		require.Equal(t, 2, repo.lastLog.InputTokens)
+		require.Equal(t, 5, repo.lastLog.InputTokens)
 		require.Zero(t, repo.lastLog.OutputTokens)
-		require.InDelta(t, 2*want/1e6, repo.lastLog.InputCost, 1e-10)
+		require.InDelta(t, 5*want/1e6, repo.lastLog.InputCost, 1e-10)
 	}
 }
 

@@ -1,14 +1,11 @@
 <template>
   <section class="space-y-3 rounded-lg border border-gray-200 p-4 dark:border-dark-600">
     <p v-if="platform === 'google'" class="input-hint">{{ t('admin.accounts.translation.google') }}</p>
-    <div v-else class="flex flex-wrap gap-3">
-      <label>
-        <span class="input-label">{{ t('admin.accounts.translation.plan') }}</span>
-        <select v-model="form.plan" class="input">
-          <option value="free">DeepL API Free</option>
-          <option value="pro">DeepL API Pro</option>
-        </select>
-      </label>
+    <div v-else class="grid gap-4 sm:grid-cols-2">
+      <div>
+        <label class="input-label" for="deepl-plan">{{ t('admin.accounts.translation.plan') }}</label>
+        <Select id="deepl-plan" v-model="form.plan" :options="planOptions" />
+      </div>
       <label class="flex-1">
         <span class="input-label">DeepL API Key</span>
         <input v-model="form.key" class="input" type="password" autocomplete="new-password"
@@ -42,11 +39,16 @@
 </template>
 
 <script setup lang="ts">
+import Select from '@/components/common/Select.vue'
 import { useI18n } from 'vue-i18n'
 import { getPlatformSpec } from '@/constants/platformCatalog'
 import { TRANSLATION_MAX_CHARS, type TranslationForm } from './translationAccount'
 
 defineProps<{ platform: string; editing?: boolean }>()
+const planOptions = [
+  { value: 'free', label: 'DeepL API Free' },
+  { value: 'pro', label: 'DeepL API Pro' }
+]
 const form = defineModel<TranslationForm>({ required: true })
 const { t } = useI18n()
 </script>

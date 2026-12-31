@@ -26,7 +26,7 @@
       <!-- Tokens -->
       <div class="flex items-center gap-1">
         <span class="text-gray-500 dark:text-gray-400"
-          >{{ t('admin.accounts.stats.tokens') }}:</span
+          >{{ t(props.translationOnly ? 'admin.accounts.translation.sourceCharacters' : 'admin.accounts.stats.tokens') }}:</span
         >
         <span class="font-medium text-gray-700 dark:text-gray-300">{{
           formatTokens(props.stats.tokens)
@@ -79,6 +79,7 @@ import { formatNumber, formatCurrency } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
+    translationOnly?: boolean
     stats?: WindowStats | null
     loading?: boolean
     error?: string | null

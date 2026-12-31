@@ -49,7 +49,7 @@
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
           <label class="input-label mb-0">{{ t('admin.accounts.accountName') }}</label>
           <UpstreamGroupSyncButton
-            v-if="form.type === 'apikey'"
+            v-if="!translationOnly && form.type === 'apikey'"
             v-model:name="form.name"
             v-model:notes="form.notes"
             :source="upstreamGroupSource"
@@ -66,7 +66,7 @@
           :placeholder="t('admin.accounts.enterAccountName')"
           data-tour="account-form-name"
         />
-        <p v-if="form.type === 'apikey' && upstreamGroupSyncEnabled" class="input-hint">
+        <p v-if="!translationOnly && form.type === 'apikey' && upstreamGroupSyncEnabled" class="input-hint">
           {{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}
         </p>
       </div>
@@ -82,7 +82,30 @@
       </div>
 
       <!-- Platform Selection - Segmented Control Style -->
-      <div>
+      <template v-if="translationOnly">
+        <div>
+          <label class="input-label">{{ t('admin.accounts.platform') }}</label>
+          <div class="mt-2 flex flex-wrap rounded-lg bg-gray-100 p-1 dark:bg-dark-700" data-tour="account-form-platform">
+            <button
+              v-for="provider in translationPlatforms"
+              :key="provider"
+              type="button"
+              :data-testid="'platform-button-' + provider"
+              :aria-pressed="form.platform === provider"
+              class="flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all"
+              :class="form.platform === provider
+                ? 'bg-white text-primary-600 shadow-sm dark:bg-dark-600 dark:text-primary-400'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'"
+              @click="form.platform = provider"
+            >
+              <PlatformIcon :platform="provider" size="sm" />
+              {{ platformDisplayName(provider) }}
+            </button>
+          </div>
+        </div>
+        <TranslationAccountFields :key="form.platform" v-model="translationForm" :platform="form.platform" />
+      </template>
+      <div v-else>
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
         <div class="mt-2 flex flex-wrap rounded-lg bg-gray-100 p-1 dark:bg-dark-700" data-tour="account-form-platform">
           <button
@@ -1649,7 +1672,7 @@
       </div>
 
       <!-- API Key input (only for apikey type, excluding Antigravity which has its own fields) -->
-      <div v-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
+      <div v-if="!translationOnly && form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
         <div v-if="!isMultiProtocolPlatform || apiProtocol !== 'adaptive'">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
@@ -2446,7 +2469,7 @@
 
       <!-- 配额控制 (非 Anthropic apikey/bedrock，以及 Vertex service_account) -->
       <div
-        v-else-if="supportsAccountQuota(form.type)"
+        v-else-if="!translationOnly && supportsAccountQuota(form.type)"
         class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4"
       >
         <div class="mb-3">
@@ -2725,7 +2748,7 @@
       </div>
 
       <!-- Temp Unschedulable Rules -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
+      <div v-if="!translationOnly" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.tempUnschedulable.title') }}</label>
@@ -3334,6 +3357,7 @@
       </div>
 
       <UpstreamRequestIdHeaderField
+        v-if="!translationOnly"
         v-model="upstreamRequestIdHeader"
         :platform="form.platform"
         :type="form.type"
@@ -3965,7 +3989,7 @@
         <OpenAIImageSizeTiersField v-model="openAIImageSizeTiers" />
       </div>
 
-      <section class="border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
+      <section v-if="!translationOnly" class="border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
         <div class="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-800/50">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
@@ -4587,7 +4611,9 @@ import {
   type OpenCodeAccountMode,
   type OpenCodeGoProtocolRule
 } from '@/components/account/credentialsBuilder'
-import { listPlatforms } from '@/constants/platformCatalog'
+import TranslationAccountFields from './TranslationAccountFields.vue'
+import { isTranslationPlatform, loadTranslationForm, translationCredentials } from './translationAccount'
+import { listPlatforms, platformDisplayName } from '@/constants/platformCatalog'
 import {
   formatDateTimeLocalInput,
   getBrowserTimeZone,
@@ -4663,7 +4689,7 @@ const applyRpmLimitToExtra = (extra: Record<string, unknown>) => {
 
 const withUpstreamRequestIdHeader = (extra?: Record<string, unknown>): Record<string, unknown> | undefined => {
   const merged: Record<string, unknown> = { ...(extra || {}) }
-  applyModelsDevForceMatchToExtra(merged)
+  if (!props.translationOnly) applyModelsDevForceMatchToExtra(merged)
   applyRpmLimitToExtra(merged)
   const name = upstreamRequestIdHeader.value.trim()
   if (name) merged.upstream_request_id_header = name
@@ -4729,6 +4755,8 @@ const apiKeyValuePlaceholder = computed(() => {
 })
 
 interface Props {
+  translationOnly?: boolean
+  initialPlatform?: string
   show: boolean
   proxies: Proxy[]
   groups: AdminGroup[]
@@ -5283,11 +5311,13 @@ const {
 } = useQuotaNotifyState()
 
 // Load global feature states once
-adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
-  webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
-}).catch(() => { webSearchGlobalEnabled.value = false })
+if (!props.translationOnly) {
+  adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
+    webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
+  }).catch(() => { webSearchGlobalEnabled.value = false })
 
-loadQuotaNotifyGlobal()
+  loadQuotaNotifyGlobal()
+}
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
 const antigravityAccountType = ref<'oauth' | 'upstream'>('oauth') // For antigravity: oauth or upstream
@@ -5562,10 +5592,13 @@ const tempUnschedPresets = computed(() => [
   }
 ])
 
+const translationPlatforms = ['google', 'deepl'] as const
+const initialPlatform = () => props.translationOnly ? (props.initialPlatform === 'deepl' ? 'deepl' : 'google') : 'anthropic'
+const translationForm = ref(loadTranslationForm(initialPlatform()))
 const form = reactive({
   name: '',
   notes: '',
-  platform: 'anthropic' as AccountPlatform,
+  platform: initialPlatform() as AccountPlatform,
   type: 'oauth' as AccountType, // Will be 'oauth', 'setup-token', or 'apikey'
   credentials: {} as Record<string, unknown>,
   proxy_id: null as number | null,
@@ -5583,6 +5616,7 @@ const resolvedRateMultiplier = computed(() => resolveNonNegativeNumberInput(form
 
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
+  if (props.translationOnly) return false
   // Antigravity upstream 类型不需要 OAuth 流程
   if (form.platform === 'antigravity' && antigravityAccountType.value === 'upstream') {
     return false
@@ -5629,6 +5663,10 @@ watch(
   () => props.show,
   (newVal) => {
     if (newVal) {
+      if (props.translationOnly) {
+        form.platform = initialPlatform()
+        return
+      }
       // Load TLS fingerprint profiles
       adminAPI.tlsFingerprintProfiles.list()
         .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
@@ -5657,6 +5695,10 @@ watch(
 watch(
   [accountCategory, addMethod, antigravityAccountType, () => form.platform],
   ([category, method, agType]) => {
+    if (props.translationOnly) {
+      form.type = 'apikey'
+      return
+    }
     // Antigravity upstream 类型（实际创建为 apikey）
     if (form.platform === 'antigravity' && agType === 'upstream') {
       form.type = 'apikey'
@@ -5682,6 +5724,11 @@ watch(
 watch(
   () => form.platform,
   (newPlatform) => {
+    if (props.translationOnly) {
+      translationForm.value = loadTranslationForm(newPlatform)
+      form.group_ids = []
+      return
+    }
     // Reset base URL based on platform
     if (isMultiProtocolApiKeyPlatform(newPlatform)) {
       apiKeyBaseUrl.value = defaultCNBaseUrl(newPlatform, currentOpenCodeOrCNMode(), apiProtocol.value)
@@ -6174,8 +6221,9 @@ const resetForm = () => {
   step.value = 1
   form.name = ''
   form.notes = ''
-  form.platform = 'anthropic'
-  form.type = 'oauth'
+  form.platform = initialPlatform()
+  form.type = props.translationOnly ? 'apikey' : 'oauth'
+  if (props.translationOnly) translationForm.value = loadTranslationForm(form.platform)
   form.credentials = {}
   form.proxy_id = null
   form.concurrency = 10
@@ -6212,13 +6260,14 @@ const resetForm = () => {
   modelMappings.value = []
   openAICompactModelMappings.value = []
   modelRestrictionMode.value = 'whitelist'
-  allowedModels.value = [...claudeModels] // Default fill related models
-
-  antigravityModelRestrictionMode.value = 'mapping'
-  antigravityWhitelistModels.value = []
-  fetchAntigravityDefaultMappings().then(mappings => {
-    antigravityModelMappings.value = [...mappings]
-  })
+  if (!props.translationOnly) {
+    allowedModels.value = [...claudeModels]
+    antigravityModelRestrictionMode.value = 'mapping'
+    antigravityWhitelistModels.value = []
+    fetchAntigravityDefaultMappings().then(mappings => {
+      antigravityModelMappings.value = [...mappings]
+    })
+  }
   poolModeEnabled.value = false
   accountRetrySettings.value = loadAccountRetrySettings()
   explicitCacheUpstreamEnabled.value = false
@@ -6557,6 +6606,19 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (props.translationOnly) {
+    if (submitting.value || !isTranslationPlatform(form.platform)) return
+    if (!form.name.trim()) return appStore.showError(t('admin.accounts.pleaseEnterAccountName'))
+    const credentials = translationCredentials(form.platform, translationForm.value)
+    if (!credentials) return appStore.showError(t('admin.accounts.translation.invalid'))
+    await submitCreateAccount({
+      ...form, name: form.name.trim(), type: 'apikey', credentials,
+      concurrency: resolvedConcurrency.value, load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value, rate_multiplier: resolvedRateMultiplier.value,
+      auto_pause_on_expired: autoPauseOnExpired.value
+    })
+    return
+  }
   const retryError = accountRetryValidationError(accountRetrySettings.value, poolModeEnabled.value)
   if (retryError) {
     appStore.showError(t(`admin.accounts.accountRetry.${retryError}`))
