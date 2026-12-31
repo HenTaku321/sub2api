@@ -761,7 +761,7 @@ const loadInitialAccountFilterValues = (): AccountFilterValues => {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return fallback
     const values = parsed as Record<string, unknown>
     return {
-      platform: typeof values.platform === 'string' && CONCRETE_PLATFORM_OPTIONS.some(option => option.value === values.platform)
+      platform: typeof values.platform === 'string' && !isTranslationPlatform(values.platform) && CONCRETE_PLATFORM_OPTIONS.some(option => option.value === values.platform)
         ? values.platform : '',
       status: typeof values.status === 'string' && ['active', 'inactive', 'error', 'rate_limited', 'temp_unschedulable', 'unschedulable'].includes(values.status)
         ? values.status : '',
@@ -1242,6 +1242,9 @@ const syncAccountListDerivedParams = () => {
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
 }
 
+// Keep pagination, bulk targets, exports and the billing overlay on the same server-side scope.
+const aiPlatform = (platform: unknown) => typeof platform === 'string' && platform && !isTranslationPlatform(platform) ? platform : '__ai__'
+
 const {
   items: accounts,
   loading,
@@ -1253,7 +1256,7 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: adminAPI.accounts.list,
+  fetchFn: (page, size, filters, options) => adminAPI.accounts.list(page, size, { ...filters, platform: aiPlatform(filters.platform) }, options),
   initialParams: {
     ...loadInitialAccountFilterValues(),
     type: '',
@@ -1357,7 +1360,7 @@ const reload = async () => {
 const buildUpstreamBillingRateFilters = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   return {
-    platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
+    platform: aiPlatform(rawParams.platform),
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
     group: typeof rawParams.group === 'string' ? rawParams.group : '',
@@ -1662,17 +1665,7 @@ const refreshAccountsIncrementally = async () => {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
       pagination.page_size,
-      toRaw(params) as {
-        platform?: string
-        type?: string
-        status?: string
-        privacy_mode?: string
-        group?: string
-        search?: string
-        sort_by?: string
-        sort_order?: AccountSortOrder
-
-      },
+      { ...toRaw(params), platform: aiPlatform(params.platform) },
       { etag: autoRefreshETag.value, signal: controller.signal }
     )
     if (controller.signal.aborted) return
@@ -2272,7 +2265,7 @@ const buildBulkEditFilterSnapshot = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
   return {
-    platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
+    platform: aiPlatform(rawParams.platform),
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
     status: typeof rawParams.status === 'string' ? rawParams.status : '',
     group: typeof rawParams.group === 'string' ? rawParams.group : '',
@@ -2349,7 +2342,7 @@ const handleDataImported = () => { showImportData.value = false; reload() }
 const ACCOUNT_UNGROUPED_GROUP_QUERY_VALUE = 'ungrouped'
 const ACCOUNT_PRIVACY_MODE_UNSET_QUERY_VALUE = '__unset__'
 const buildAccountQueryFilters = () => ({
-  platform: params.platform || '',
+  platform: aiPlatform(params.platform),
   type: params.type || '',
   status: params.status || '',
   group: params.group || '',
@@ -2360,7 +2353,7 @@ const buildAccountQueryFilters = () => ({
 })
 const accountMatchesCurrentFilters = (account: Account) => {
   const filters = buildAccountQueryFilters()
-  if (filters.platform && account.platform !== filters.platform) return false
+  if (isTranslationPlatform(account.platform) || (filters.platform !== '__ai__' && account.platform !== filters.platform)) return false
   if (filters.type && account.type !== filters.type) return false
   if (filters.status) {
     const now = Date.now()
@@ -2828,7 +2821,7 @@ onMounted(async () => {
     adminAPI.groups.getAll()
   ])
   if (groupsResult.status === 'fulfilled') {
-    groups.value = groupsResult.value
+    groups.value = groupsResult.value.filter(group => !isTranslationPlatform(group.platform))
   } else {
     console.error('Failed to load groups:', groupsResult.reason)
   }

@@ -1,3 +1,5 @@
+export const TRANSLATION_MAX_CHARS = 5000
+
 export function isTranslationPlatform(platform: string): platform is 'google' | 'deepl' {
   return platform === 'google' || platform === 'deepl'
 }
@@ -9,12 +11,17 @@ export function loadTranslationForm(platform: string, credentials?: Record<strin
   if (!targets.length) {
     targets.push({ model: platform + '-zh', lang: platform === 'deepl' ? 'ZH-HANS' : 'zh-CN' })
   }
-  return { targets, plan: credentials?.deepl_plan === 'pro' ? 'pro' : 'free', key: '' }
+  const maxChars = credentials?.translation_max_chars
+  return {
+    targets, plan: credentials?.deepl_plan === 'pro' ? 'pro' : 'free', key: '',
+    maxChars: typeof maxChars === 'number' ? maxChars : TRANSLATION_MAX_CHARS
+  }
 }
 
 export type TranslationForm = ReturnType<typeof loadTranslationForm>
 
 export function translationCredentials(platform: string, form: TranslationForm, editing = false) {
+  if (!Number.isInteger(form.maxChars) || form.maxChars < 1 || form.maxChars > TRANSLATION_MAX_CHARS) return null
   const targets = new Map<string, string>()
   for (const row of form.targets) {
     const model = row.model.trim()
@@ -23,7 +30,10 @@ export function translationCredentials(platform: string, form: TranslationForm, 
     targets.set(model, lang)
   }
   if (!targets.size || targets.size > 100) return null
-  const credentials: Record<string, unknown> = { translation_targets: Object.fromEntries(targets) }
+  const credentials: Record<string, unknown> = {
+    translation_targets: Object.fromEntries(targets),
+    translation_max_chars: form.maxChars
+  }
   if (platform === 'deepl') {
     const key = form.key.trim()
     if (!key && !editing) return null

@@ -77,6 +77,20 @@
     <rect x="65.5996" y="44.8008" width="9.6" height="28.8" rx="4.8" />
     <rect x="36.8008" y="44.8008" width="9.6" height="28.8" rx="4.8" />
   </svg>
+  <svg v-else-if="platform === 'google'" :class="sizeClass" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path fill="#4285F4" d="M23.5 12.3q0-1.15-.21-2.3H12v4.5h6.45a5.6 5.6 0 0 1-2.4 3.58l3.86 3C22.18 19 23.5 15.95 23.5 12.3Z" />
+    <path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.91-2.92l-3.86-3a7.2 7.2 0 0 1-10.8-3.78l-4 3.1A12 12 0 0 0 12 24Z" />
+    <path fill="#FBBC05" d="M5.25 14.3a7.2 7.2 0 0 1 0-4.6l-4-3.1a12 12 0 0 0 0 10.8Z" />
+    <path fill="#EA4335" d="M12 4.8c1.8 0 3.4.62 4.66 1.82L20.1 3.2A11.64 11.64 0 0 0 12 0 12 12 0 0 0 1.25 6.6l4 3.1A7.15 7.15 0 0 1 12 4.8Z" />
+  </svg>
+  <svg v-else-if="platform === 'deepl'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <path fill="#0f2b46" stroke="currentColor" stroke-width=".5" d="M12 0 22.4 6v17.8l-5-2.9L12 24 1.6 18V6Z" />
+    <g fill="white" stroke="white" stroke-width="1.3">
+      <path d="m7 8 9 5m-9 1 5 3m-1-11 5 3" />
+      <circle cx="7" cy="8" r="1" /><circle cx="16" cy="13" r="1" />
+      <circle cx="7" cy="14" r="1" /><circle cx="16" cy="9" r="1" />
+    </g>
+  </svg>
   <!-- Composite group icon -->
   <svg v-else-if="platform === 'composite'" :class="sizeClass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
     <circle cx="6" cy="12" r="3" />

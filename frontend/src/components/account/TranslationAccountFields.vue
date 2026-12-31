@@ -15,6 +15,13 @@
           :required="!editing" :placeholder="editing ? t('admin.accounts.translation.keepKey') : ''" />
       </label>
     </div>
+    <p v-if="platform === 'deepl' && form.plan === 'free'" class="input-hint">{{ t('admin.accounts.translation.freeHint') }}</p>
+    <label class="block">
+      <span class="input-label">{{ t('admin.accounts.translation.maxChars') }}</span>
+      <input v-model.number="form.maxChars" class="input" type="number" required min="1" :max="TRANSLATION_MAX_CHARS"
+        step="1" data-testid="translation-max-chars" />
+      <span class="input-hint">{{ t('admin.accounts.translation.maxCharsHint', { max: TRANSLATION_MAX_CHARS }) }}</span>
+    </label>
     <div v-for="(row, i) in form.targets" :key="i" class="flex items-end gap-2">
       <label class="min-w-0 flex-1">
         <span class="input-label">{{ t('admin.accounts.translation.model') }}</span>
@@ -37,7 +44,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { getPlatformSpec } from '@/constants/platformCatalog'
-import type { TranslationForm } from './translationAccount'
+import { TRANSLATION_MAX_CHARS, type TranslationForm } from './translationAccount'
 
 defineProps<{ platform: string; editing?: boolean }>()
 const form = defineModel<TranslationForm>({ required: true })

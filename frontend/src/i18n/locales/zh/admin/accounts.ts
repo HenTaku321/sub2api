@@ -1,6 +1,10 @@
 export default {
     accounts: {
       translation: {
+        title: '翻译管理',
+        description: '管理 Google Translate 和 DeepL 账号、目标语言及分组。',
+        targets: '翻译模型 → 目标语言',
+        freeHint: 'DeepL Free 和 Pro 的站内默认价格相同。如需免费，请在分组定价中将输入单价设为 0。',
         inputPrice: '原文单价（美元 / 百万字符）',
         characters: '按字符',
         google: '使用非官方 Google 翻译接口，无需密钥，可能限流或不可用。',
@@ -10,9 +14,11 @@ export default {
         language: '目标语言代码',
         remove: '删除模型',
         add: '添加模型',
-        hint: '通过 /v1/chat/completions 仅翻译最后一条用户消息（纯文本，最多 5000 个字符）。语言代码须为该服务支持的目标语言。',
+        maxChars: '每次最多翻译的原文字符数',
+        maxCharsHint: '可填 1–{max}，默认 {max}。超出时只翻译开头的部分，截掉的内容不计费。',
+        hint: '通过 /v1/chat/completions 仅翻译最后一条用户消息（纯文本）。语言代码须为该服务支持的目标语言。',
         price: '站内默认每百万原文字符 {price} 美元。1 个 Unicode 码点记作 1 个输入单位，译文不计费。可在分组或渠道的模型定价中覆盖输入单价。',
-        invalid: '请填写不重复的模型名、有效的语言代码和所需的 API Key。'
+        invalid: '请检查原文字符数上限、模型名是否重复、语言代码和所需的 API Key。'
       },
       dubias: {
         bank: 'Dubias 指纹参考库',

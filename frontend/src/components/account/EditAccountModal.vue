@@ -2341,7 +2341,7 @@
         <OpenAIImageSizeTiersField v-model="openAIImageSizeTiers" />
       </div>
 
-      <section class="border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
+      <section v-if="!isTranslationPlatform(account.platform)" class="border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="models-dev-capability-override">
         <div class="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-800/50">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">

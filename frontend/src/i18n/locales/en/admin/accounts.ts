@@ -1,6 +1,10 @@
 export default {
     accounts: {
       translation: {
+        title: 'Translation management',
+        description: 'Manage Google Translate and DeepL accounts, target languages and groups.',
+        targets: 'Translation model → Target language',
+        freeHint: 'DeepL Free and Pro have the same default site price. Set the group input price to 0 to offer free translations.',
         inputPrice: 'Source price (USD / million characters)',
         characters: 'Characters',
         google: 'Unofficial Google Translate endpoint. No key required; availability and rate limits may vary.',
@@ -10,9 +14,11 @@ export default {
         language: 'Target language code',
         remove: 'Remove model',
         add: 'Add model',
-        hint: '/v1/chat/completions translates only the last user message (text only, up to 5,000 characters). Use target codes supported by the provider.',
+        maxChars: 'Maximum source characters per request',
+        maxCharsHint: 'Enter 1–{max} (default {max}). Only the first characters up to this limit are translated and billed.',
+        hint: '/v1/chat/completions translates only the last user message (text only). Use target codes supported by the provider.',
         price: 'Site default: USD {price} per million source characters. One Unicode code point counts as one input unit; output is free. Override the input rate in group or channel model pricing.',
-        invalid: 'Enter unique model names, valid language codes and the required API key.'
+        invalid: 'Check the character limit, unique model names, language codes and required API key.'
       },
       dubias: {
         bank: 'Dubias reference bank',

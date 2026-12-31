@@ -1087,7 +1087,13 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 func (r *accountRepository) accountListBaseQuery(platform, accountType, status string, groupID int64, privacyMode string) *dbent.AccountQuery {
 	q := r.client.Account.Query()
 
-	if platform != "" {
+	switch platform {
+	case service.AccountListPlatformAI:
+		q = q.Where(dbaccount.PlatformNotIn(service.PlatformGoogle, service.PlatformDeepL))
+	case service.AccountListPlatformTranslation:
+		q = q.Where(dbaccount.PlatformIn(service.PlatformGoogle, service.PlatformDeepL))
+	case "":
+	default:
 		q = q.Where(dbaccount.PlatformEQ(platform))
 	}
 	if accountType != "" {

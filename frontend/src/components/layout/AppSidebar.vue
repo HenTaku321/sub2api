@@ -447,6 +447,12 @@ const RechargeSubscriptionIcon = {
     )
 }
 
+const TranslationIcon = {
+  render: () => h('svg', { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.6' }, [
+    h('path', { 'stroke-linecap': 'round', 'stroke-linejoin': 'round', d: 'M3 5h12M9 2v3m4 0Q11 14 3 17m2-9q2 5 6 7m1 6 4.5-12L21 21m-7.5-4h6' })
+  ])
+}
+
 const GlobeIcon = {
   render: () =>
     h(
@@ -816,6 +822,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
+    { path: '/admin/translations', label: t('admin.accounts.translation.title'), icon: TranslationIcon },
     { path: '/admin/model-effects', label: t('nav.modelEffects'), icon: ModelEffectsIcon },
     { path: '/admin/dubias', label: t('nav.dubias'), icon: DubiasIcon },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },

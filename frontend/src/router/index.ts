@@ -549,6 +549,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/translations',
+    name: 'AdminTranslations',
+    component: () => import('@/views/admin/TranslationsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Translation Management',
+      titleKey: 'admin.accounts.translation.title',
+      descriptionKey: 'admin.accounts.translation.description'
+    }
+  },
+  {
     path: '/admin/model-effects',
     name: 'AdminModelEffects',
     component: () => import('@/views/admin/ModelEffectsView.vue'),

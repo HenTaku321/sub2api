@@ -635,7 +635,7 @@ func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
 	groupID int64,
 	privacyMode string,
 ) []service.Account {
-	if h.adminService == nil || (platform != "" && platform != service.PlatformOpenAI) {
+	if h.adminService == nil || (platform != "" && platform != service.AccountListPlatformAI && platform != service.PlatformOpenAI) {
 		return nil
 	}
 	// 池只用于 OpenAI 分数计算（非 OpenAI 账号会在打分时被丢弃），

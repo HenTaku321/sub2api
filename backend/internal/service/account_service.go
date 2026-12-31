@@ -16,6 +16,12 @@ var (
 	ErrAccountNotInFallback = infraerrors.BadRequest("ACCOUNT_NOT_IN_FALLBACK", "account is not in proxy fallback state")
 )
 
+// Account-list selectors only. An empty platform still means all accounts for API clients.
+const (
+	AccountListPlatformAI          = "__ai__"
+	AccountListPlatformTranslation = "__translation__"
+)
+
 const AccountListGroupUngrouped int64 = -1
 const AccountPrivacyModeUnsetFilter = "__unset__"
 

@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
@@ -37,6 +36,8 @@ func translationPricePerMillion(platform string) float64 {
 		return 0
 	}
 }
+
+const translationMaxChars = 5000
 
 var (
 	translationModel    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$`)
@@ -61,6 +62,25 @@ func translationCredentials(platform, kind string, raw map[string]any) (map[stri
 	}
 	// Model discovery and scheduling consume the public names, never language codes.
 	credentials := map[string]any{"translation_targets": normalized, "model_mapping": mapping}
+	limit := translationMaxChars
+	if value, ok := raw["translation_max_chars"]; ok {
+		var n float64
+		switch v := value.(type) {
+		case float64:
+			n = v
+		case int:
+			n = float64(v)
+		case int64:
+			n = float64(v)
+		case json.Number:
+			n, _ = v.Float64()
+		}
+		if n < 1 || n > translationMaxChars || n != float64(int(n)) {
+			return nil, infraerrors.BadRequest("INVALID_TRANSLATION_MAX_CHARS", "translation_max_chars must be an integer from 1 to 5000")
+		}
+		limit = int(n)
+	}
+	credentials["translation_max_chars"] = limit
 	if platform == PlatformDeepL {
 		plan, _ := raw["deepl_plan"].(string)
 		key, _ := raw["api_key"].(string)
@@ -78,44 +98,55 @@ func (a *Account) TranslationModels() []string {
 	return slices.Sorted(maps.Keys(targets))
 }
 
-func translationText(messages gjson.Result) string {
+func translationText(messages gjson.Result) (string, error) {
 	if !messages.IsArray() {
-		return ""
+		return "", errors.New("Translation requires a messages array")
 	}
 	var content gjson.Result
-	messages.ForEach(func(_, msg gjson.Result) bool {
+	index := -1
+	messages.ForEach(func(key, msg gjson.Result) bool {
 		if msg.Get("role").String() == "user" {
+			index = int(key.Int())
 			content = msg.Get("content")
 		}
 		return true
 	})
+	if index < 0 {
+		return "", errors.New("Translation requires a message with role 'user'; system and assistant messages are not translated")
+	}
 	if content.Type == gjson.String {
-		return content.String()
+		return content.String(), nil
 	}
 	if !content.IsArray() {
-		return ""
+		return "", fmt.Errorf("messages[%d].content must be a string or an array of text parts", index)
 	}
 	var text strings.Builder
-	for _, part := range content.Array() {
-		value := part.Get("text")
-		if part.Get("type").String() != "text" || value.Type != gjson.String {
-			return ""
+	var err error
+	content.ForEach(func(key, part gjson.Result) bool {
+		if part.Type == gjson.String {
+			text.WriteString(part.String())
+			return true
+		}
+		kind, value := part.Get("type").String(), part.Get("text")
+		if (kind != "text" && kind != "input_text") || value.Type != gjson.String {
+			err = fmt.Errorf("messages[%d].content[%d] must be a text or input_text part with a string text field; translation does not support media", index, key.Int())
+			return false
 		}
 		text.WriteString(value.String())
+		return true
+	})
+	if err != nil {
+		return "", err
 	}
-	return text.String()
+	return text.String(), nil
 }
 
-func translationRequest(ctx context.Context, account *Account, model, text string) (*http.Request, error) {
-	creds, err := translationCredentials(account.Platform, account.Type, account.Credentials)
-	if err != nil {
-		return nil, err
-	}
+func translationRequest(ctx context.Context, platform string, creds map[string]any, model, text string) (*http.Request, error) {
 	lang, ok := creds["translation_targets"].(map[string]any)[model].(string)
 	if !ok {
 		return nil, errors.New("Unknown translation model")
 	}
-	if account.Platform == PlatformGoogle {
+	if platform == PlatformGoogle {
 		query := url.Values{"client": {"gtx"}, "sl": {"auto"}, "tl": {lang}, "dt": {"t"}}
 		form := url.Values{"q": {text}}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://translate.googleapis.com/translate_a/single?"+query.Encode(), strings.NewReader(form.Encode()))
@@ -168,16 +199,34 @@ func translationResponse(platform string, raw []byte) string {
 	return result.String()
 }
 
+type translationResult struct {
+	output string
+	units  int // Source Unicode code points actually sent to the provider.
+}
+
 // Build an isolated request: no client headers, tools, system prompt or history.
-func translate(ctx context.Context, upstream HTTPUpstream, account *Account, model, text string) (string, int, error) {
-	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 5000 {
-		return "", 400, errors.New("Expected a text-only last user message of 1-5000 characters")
+func translate(ctx context.Context, upstream HTTPUpstream, account *Account, model, text string) (translationResult, int, error) {
+	creds, err := translationCredentials(account.Platform, account.Type, account.Credentials)
+	if err != nil {
+		return translationResult{}, 400, err
+	}
+	limit := creds["translation_max_chars"].(int)
+	units := 0
+	for i := range text {
+		if units == limit {
+			text = text[:i]
+			break
+		}
+		units++
+	}
+	if strings.TrimSpace(text) == "" {
+		return translationResult{}, 400, errors.New("Translation requires non-blank text within the character limit of the last user message")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := translationRequest(ctx, account, model, text)
+	req, err := translationRequest(ctx, account.Platform, creds, model, text)
 	if err != nil {
-		return "", 400, err
+		return translationResult{}, 400, err
 	}
 	var proxy string
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -185,37 +234,41 @@ func translate(ctx context.Context, upstream HTTPUpstream, account *Account, mod
 	}
 	resp, err := upstream.Do(req, proxy, account.ID, account.Concurrency)
 	if err != nil {
-		return "", 502, errors.New("Translation service unavailable")
+		return translationResult{}, 502, errors.New("Translation service unavailable")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 429 || resp.StatusCode == 456 {
-		return "", 429, errors.New("Translation provider rate or quota limit reached")
+		return translationResult{}, 429, errors.New("Translation provider rate or quota limit reached")
 	}
 	if resp.StatusCode != 200 {
-		return "", 502, fmt.Errorf("Translation provider returned HTTP %d", resp.StatusCode)
+		return translationResult{}, 502, fmt.Errorf("Translation provider returned HTTP %d", resp.StatusCode)
 	}
 	const maxResponse = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err == nil && len(raw) <= maxResponse {
 		if output := translationResponse(account.Platform, raw); output != "" {
-			return output, 200, nil
+			return translationResult{output: output, units: units}, 200, nil
 		}
 	}
-	return "", 502, errors.New("Invalid translation response")
+	return translationResult{}, 502, errors.New("Invalid translation response")
 }
 
 func (s *OpenAIGatewayService) forwardTranslationChat(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
 	start := time.Now()
 	input := gjson.ParseBytes(body)
 	model := input.Get("model").String()
-	text := translationText(input.Get("messages"))
+	text, err := translationText(input.Get("messages"))
+	if err != nil {
+		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 	stream := input.Get("stream").Bool()
 	endpoint := "/translate_a/single"
 	if account.Platform == PlatformDeepL {
 		endpoint = "/v2/translate"
 	}
 	SetActualOpenAIUpstreamEndpoint(c, endpoint)
-	output, status, err := translate(ctx, s.httpUpstream, account, model, text)
+	result, status, err := translate(ctx, s.httpUpstream, account, model, text)
 	if err != nil {
 		typ := "upstream_error"
 		if status == 400 {
@@ -227,11 +280,11 @@ func (s *OpenAIGatewayService) forwardTranslationChat(ctx context.Context, c *gi
 		return nil, err
 	}
 	// One input unit is one source Unicode code point. Output is never metered.
-	units := utf8.RuneCountInString(text)
+	units := result.units
 	id := "chatcmpl-" + uuid.NewString()
 	ms := int(time.Since(start).Milliseconds())
 	usage := gin.H{"prompt_tokens": units, "completion_tokens": 0, "total_tokens": units}
-	message := gin.H{"role": "assistant", "content": output}
+	message := gin.H{"role": "assistant", "content": result.output}
 	response := gin.H{"id": id, "created": start.Unix(), "model": model}
 	MarkResponseCommitted(c)
 	if !stream {
@@ -285,11 +338,11 @@ func (s *AccountTestService) testTranslation(c *gin.Context, account *Account, m
 		prompt = "Hello, world!"
 	}
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: model})
-	output, _, err := translate(c.Request.Context(), s.httpUpstream, account, model, prompt)
+	result, _, err := translate(c.Request.Context(), s.httpUpstream, account, model, prompt)
 	if err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
-	s.sendEvent(c, TestEvent{Type: "content", Text: output})
+	s.sendEvent(c, TestEvent{Type: "content", Text: result.output})
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil
 }

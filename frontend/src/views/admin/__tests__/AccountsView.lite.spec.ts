@@ -434,7 +434,7 @@ describe('admin AccountsView lite account list', () => {
     expect(listAccounts).toHaveBeenCalledWith(
       1,
       20,
-      expect.objectContaining({ lite: '1' }),
+      expect.objectContaining({ lite: '1', platform: '__ai__' }),
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
     wrapper.unmount()

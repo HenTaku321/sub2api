@@ -355,6 +355,7 @@ describe('EditAccountModal', () => {
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
     const payload = updateAccountMock.mock.calls[0][1]
+    expect(wrapper.find('[data-testid="models-dev-capability-override"]').exists()).toBe(false)
     expect(payload.credentials).toMatchObject(account.credentials)
     expect(payload.credentials).not.toHaveProperty('api_key')
     expect(payload.credentials).not.toHaveProperty('base_url')
