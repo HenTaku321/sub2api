@@ -15,7 +15,7 @@
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
           <label class="input-label mb-0">{{ t('common.name') }}</label>
           <UpstreamGroupSyncButton
-            v-if="account.type === 'apikey' || (account.platform === 'antigravity' && account.type === 'upstream')"
+            v-if="(account.type === 'apikey' && !isTranslationPlatform(account.platform)) || (account.platform === 'antigravity' && account.type === 'upstream')"
             v-model:name="form.name"
             v-model:notes="form.notes"
             :source="upstreamGroupSource"
@@ -25,7 +25,7 @@
           />
         </div>
         <input v-model="form.name" type="text" required class="input" data-tour="edit-account-form-name" />
-        <p v-if="account.type === 'apikey' && upstreamGroupSyncEnabled" class="input-hint">
+        <p v-if="account.type === 'apikey' && !isTranslationPlatform(account.platform) && upstreamGroupSyncEnabled" class="input-hint">
           {{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}
         </p>
       </div>
@@ -41,7 +41,8 @@
       </div>
 
       <!-- API Key fields (only for apikey type) -->
-      <div v-if="account.type === 'apikey'" class="space-y-4">
+      <TranslationAccountFields v-if="isTranslationPlatform(account.platform)" v-model="translationForm" :platform="account.platform" editing />
+      <div v-else-if="account.type === 'apikey'" class="space-y-4">
         <div v-if="!isCNApiKeyAccount || editApiProtocol !== 'adaptive'">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
@@ -1944,7 +1945,7 @@
             }}
           </p>
           <div
-            v-if="account?.type === 'apikey'"
+            v-if="account?.type === 'apikey' && !isTranslationPlatform(account.platform)"
             class="mt-3 flex items-center justify-between gap-3"
           >
             <div class="min-w-0">
@@ -2421,7 +2422,7 @@
       </section>
 
       <div
-        v-if="account?.type === 'apikey'"
+        v-if="account?.type === 'apikey' && !isTranslationPlatform(account.platform)"
         class="flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <div>
@@ -3723,6 +3724,8 @@ import Select from '@/components/common/Select.vue'
 import OpenAICompactAccountField from './OpenAICompactAccountField.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import TranslationAccountFields from './TranslationAccountFields.vue'
+import { isTranslationPlatform, loadTranslationForm, translationCredentials } from './translationAccount'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -3982,6 +3985,7 @@ interface TempUnschedRuleForm {
 // State
 const submitting = ref(false)
 const editBaseUrl = ref('https://api.anthropic.com')
+const translationForm = ref(loadTranslationForm('google'))
 const editApiKey = ref('')
 
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
@@ -5124,6 +5128,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load intercept warmup requests setting (applies to all account types)
   const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  translationForm.value = loadTranslationForm(newAccount.platform, credentials)
   interceptWarmupRequests.value = credentials?.intercept_warmup_requests === true
   autoPauseOnExpired.value = newAccount.auto_pause_on_expired === true
   editVertexProjectId.value = ''
@@ -6274,7 +6279,7 @@ const handleSubmit = async () => {
     // load_factor: 空值/NaN/0/负数 时发送 0（后端约定 <= 0 = 清除）
     updatePayload.load_factor = resolveOptionalPositiveIntInput(form.load_factor) ?? 0
     updatePayload.auto_pause_on_expired = autoPauseOnExpired.value
-    if (props.account.type === 'apikey') {
+    if (props.account.type === 'apikey' && !isTranslationPlatform(props.account.platform)) {
       if (form.name === props.account.name) delete updatePayload.name
       if (form.notes === (props.account.notes || '')) delete updatePayload.notes
       updatePayload.upstream_billing_group_sync_enabled = upstreamGroupSyncEnabled.value
@@ -6286,7 +6291,14 @@ const handleSubmit = async () => {
     }
 
     // For apikey type, handle credentials update
-    if (props.account.type === 'apikey') {
+    if (isTranslationPlatform(props.account.platform)) {
+      const credentials = translationCredentials(props.account.platform, translationForm.value, true)
+      if (!credentials) {
+        appStore.showError(t('admin.accounts.translation.invalid'))
+        return
+      }
+      updatePayload.credentials = credentials
+    } else if (props.account.type === 'apikey') {
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newBaseUrl = editBaseUrl.value.trim() || defaultBaseUrl.value
       const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value

@@ -2098,6 +2098,9 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if a == nil {
 		return false
 	}
+	if IsTranslationPlatform(a.Platform) {
+		return a.Type == AccountTypeAPIKey && capability == OpenAIEndpointCapabilityChatCompletions
+	}
 	if capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()
 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&

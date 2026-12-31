@@ -45,6 +45,19 @@ func newCompositePoolTestRouter(t *testing.T, terminal gin.HandlerFunc, ownershi
 	return router
 }
 
+func TestTranslationOnlyDispatchesChat(t *testing.T) {
+	for _, platform := range []string{service.PlatformGoogle, service.PlatformDeepL, service.PlatformComposite} {
+		router := newCompositePoolTestRouter(t, func(c *gin.Context) {
+			dispatchOpenAICompatibleGateway(c, func(c *gin.Context) { c.Status(http.StatusNoContent) }, func(c *gin.Context) { t.Fatal("unexpected generic gateway") })
+		}, compositePoolOwnershipStub{platforms: []string{service.PlatformGoogle, service.PlatformDeepL}}, platform)
+		for path, status := range map[string]int{"/v1/chat/completions": 204, "/v1/responses": 400, "/v1/messages": 400} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"my-en"}`)))
+			require.Equal(t, status, w.Code, platform+path)
+		}
+	}
+}
+
 // 账号池决策必须把完整候选集合写入 ctx（去重升序），且不写单一
 // ResolvedTargetPlatform、不改写 body 模型、来源标记 account_pool。
 func TestCompositeTargetPlatformMiddlewareWritesPoolDecision(t *testing.T) {

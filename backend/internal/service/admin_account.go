@@ -366,6 +366,9 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		platform = option.Platform
 	}
 	crossPlatform := platform != source.Platform
+	if crossPlatform && (IsTranslationPlatform(platform) || IsTranslationPlatform(source.Platform)) {
+		return nil, infraerrors.BadRequest("ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED", "Translation credentials cannot be copied across platforms")
+	}
 	if crossPlatform && (source.Type != AccountTypeAPIKey || platform == PlatformAntigravity) {
 		return nil, infraerrors.BadRequest("ACCOUNT_DUPLICATE_PLATFORM_UNSUPPORTED", "cross-platform duplication requires an API key account and a target supporting API keys")
 	}
@@ -616,6 +619,13 @@ func normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
+	if IsTranslationPlatform(input.Platform) {
+		creds, err := translationCredentials(input.Platform, input.Type, input.Credentials)
+		if err != nil {
+			return nil, err
+		}
+		input.Credentials = creds
+	}
 	if input.Platform == PlatformTypeSafe && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("typesafe accounts only support apikey credentials")
 	}
@@ -916,6 +926,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 		// Strip SSO/password residue that must never sit next to OAuth tokens.
 		account.Credentials = SanitizeStoredCredentials(account.Platform, account.Credentials)
+	}
+	if IsTranslationPlatform(account.Platform) {
+		creds, err := translationCredentials(account.Platform, account.Type, account.Credentials)
+		if err != nil {
+			return nil, err
+		}
+		account.Credentials = creds
 	}
 	// 放在 credentials 分支之外：只改账号类型（不带 credentials）的更新同样要拦，
 	// 否则 api_key 账号改成 OAuth 后会把带变量的覆写值留在 OAuth 账号上。

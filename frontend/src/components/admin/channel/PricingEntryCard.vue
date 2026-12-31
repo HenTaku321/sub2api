@@ -100,7 +100,13 @@
         </div>
 
         <!-- Token mode -->
-        <div v-if="entry.billing_mode === 'token'">
+        <label v-if="translationPrice && entry.billing_mode === 'token'" class="mt-3 block text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.accounts.translation.inputPrice') }}
+          <input :value="entry.input_price" @input="emitField('input_price', ($event.target as HTMLInputElement).value)"
+            type="number" step="any" min="0" class="input mt-1 text-sm" :placeholder="String(translationPrice)" />
+          <span class="input-hint">{{ t('admin.accounts.translation.price', { price: translationPrice }) }}</span>
+        </label>
+        <div v-else-if="entry.billing_mode === 'token'">
           <!-- Default prices (fallback when no interval matches) -->
           <label class="mt-3 block text-xs font-medium text-gray-500 dark:text-gray-400">
             {{ t('admin.channels.form.defaultPrices') }}
@@ -268,7 +274,7 @@
           </div>
         </div>
 
-        <div class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
+        <div v-if="!translationPrice" class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
           <div class="flex items-center justify-between gap-2">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.reasoningEffortMultipliers') }}
@@ -322,6 +328,7 @@ import { perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validat
 import { REASONING_EFFORT_LEVELS, type ReasoningEffortLevel } from '@/constants/channel'
 import type { BillingMode } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
+import { getPlatformSpec } from '@/constants/platformCatalog'
 
 const { t } = useI18n()
 
@@ -345,12 +352,13 @@ const emit = defineEmits<{
 // Collapse state: entries with existing models default to collapsed
 const collapsed = ref(props.entry.models.length > 0)
 
+const translationPrice = computed(() => getPlatformSpec(props.platform)?.translation_price_per_million)
 const billingModeOptions = computed(() => [
-  { value: 'token', label: t('admin.channels.billingMode.token') },
+  { value: 'token', label: t(translationPrice.value ? 'admin.accounts.translation.characters' : 'admin.channels.billingMode.token') },
   { value: 'per_request', label: t('admin.channels.billingMode.perRequest') },
   { value: 'image', label: t('admin.channels.billingMode.image') },
   { value: 'video', label: t('admin.channels.billingMode.video') }
-])
+].filter(o => !translationPrice.value || o.value === 'token' || o.value === 'per_request'))
 
 const billingModeLabel = computed(() => {
   const opt = billingModeOptions.value.find(o => o.value === props.entry.billing_mode)
@@ -428,7 +436,7 @@ async function onModelsUpdate(newModels: string[]) {
   // 条目已有模型时（即使价格留空、按各模型的官方默认价回退）追加模型不应改写整条价格，
   // 一次加入多个模型也不应把第一个模型的价格套用到整条，否则条目内所有模型都会被静默改价。
   const addedModels = newModels.filter(m => !oldModels.includes(m))
-  if (oldModels.length !== 0 || addedModels.length !== 1) return
+  if (translationPrice.value || oldModels.length !== 0 || addedModels.length !== 1) return
 
   // 检查是否所有价格字段都为空
   const e = props.entry

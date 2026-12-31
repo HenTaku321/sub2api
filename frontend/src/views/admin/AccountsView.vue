@@ -250,7 +250,7 @@
                 </HelpTooltip>
                 <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
                 <button
-                  v-if="row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream')"
+                  v-if="(row.type === 'apikey' && !isTranslationPlatform(row.platform)) || (row.platform === 'antigravity' && row.type === 'upstream')"
                   type="button"
                   class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
                   :title="t('admin.accounts.upstreamBilling.saveGroup')"
@@ -578,6 +578,7 @@ import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vu
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
+import { isTranslationPlatform } from '@/components/account/translationAccount'
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'

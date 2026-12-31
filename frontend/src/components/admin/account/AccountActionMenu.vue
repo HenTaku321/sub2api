@@ -35,7 +35,7 @@
               <Icon name="copy" size="sm" class="text-sky-500" />
               {{ t('admin.accounts.duplicateAccount') }}
             </button>
-            <button v-if="canDuplicate && account.type === 'apikey'" @click="$emit('custom-duplicate', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="canDuplicate && account.type === 'apikey' && !isTranslationPlatform(account.platform)" @click="$emit('custom-duplicate', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="copy" size="sm" class="text-violet-500" />
               {{ t('admin.accounts.customDuplicateAccount') }}
             </button>
@@ -81,6 +81,7 @@ import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
+import { isTranslationPlatform } from '@/components/account/translationAccount'
 import { supportsTextProbe } from '@/utils/textProbe'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()

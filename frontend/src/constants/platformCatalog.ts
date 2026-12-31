@@ -46,6 +46,7 @@ export interface PlatformSpec {
   cn_provider: boolean
   litellm_provider?: string
   multi_protocol?: ProviderProfileInfo
+  translation_price_per_million?: number
 }
 
 export interface PlatformCatalog {

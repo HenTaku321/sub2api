@@ -307,6 +307,20 @@
           }
         ]
       }
+    },
+    {
+      "id": "google",
+      "display_name": "Google Translate",
+      "gateway": "openai",
+      "cn_provider": false,
+      "translation_price_per_million": 20
+    },
+    {
+      "id": "deepl",
+      "display_name": "DeepL",
+      "gateway": "openai",
+      "cn_provider": false,
+      "translation_price_per_million": 25
     }
   ],
   "composite_precedence": [
@@ -323,6 +337,8 @@
     "typesafe",
     "command_code",
     "cline",
-    "ollama_cloud"
+    "ollama_cloud",
+    "google",
+    "deepl"
   ]
 }

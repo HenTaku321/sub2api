@@ -2905,6 +2905,14 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 }
 
 func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service.Account) {
+	if service.IsTranslationPlatform(account.Platform) {
+		models := make([]openai.Model, 0)
+		for _, id := range account.TranslationModels() {
+			models = append(models, openai.Model{ID: id, Object: "model", Type: "model", DisplayName: id, OwnedBy: account.Platform})
+		}
+		response.Success(c, models)
+		return
+	}
 	// Handle OpenAI accounts
 	if account.IsOpenAI() {
 		// Prefer the shared, account-keyed upstream catalog. If discovery fails,

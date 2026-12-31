@@ -225,6 +225,26 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each(['google', 'deepl'])('creates an isolated %s translation account', async (platform) => {
+    const wrapper = mountModal()
+    await wrapper.get('[data-testid="platform-button-' + platform + '"]').trigger('click')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('translate')
+    const key = wrapper.find('form input[type="password"]')
+    if (platform === 'deepl') await key.setValue('test-only')
+    else expect(key.exists()).toBe(false)
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const payload = createAccountMock.mock.calls[0][0]
+    expect(payload).toMatchObject({ platform, type: 'apikey', credentials: {
+      translation_targets: { [platform + '-zh']: platform === 'google' ? 'zh-CN' : 'ZH-HANS' }
+    } })
+    expect(payload.credentials.api_key).toBe(platform === 'google' ? undefined : 'test-only')
+    expect(payload.upstream_billing_probe_enabled).toBeUndefined()
+    expect(probeUpstreamBillingMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('saves the configured retry interval for an API account without enabling pool mode', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
@@ -932,6 +952,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       wrapper.get(`[data-testid="${testid}"]`).findAll('button').map(button => button.text().trim())
     expect(labels('platform-row-cn')).toEqual(['Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax'])
     expect(labels('platform-row-aggregators')).toEqual(['OpenCode', 'Command Code', 'Cline', 'Ollama'])
+    expect(labels('platform-row-translation')).toEqual(['Google Translate', 'DeepL'])
     // Ollama Cloud 有专属表单（双额度模式），不得再由平台清单生成一个通用按钮。
     expect(wrapper.find('[data-testid="platform-button-ollama_cloud"]').exists()).toBe(false)
   })

@@ -624,6 +624,27 @@ func codexReasoningEffortsForTest(levels []codexReasoningLevelForTest) []string 
 	return efforts
 }
 
+func TestTranslationModelsCatalog(t *testing.T) {
+	for _, platform := range []string{service.PlatformGoogle, service.PlatformDeepL} {
+		repo := &gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+			1: {{ID: 1, Platform: platform, Type: service.AccountTypeAPIKey,
+				Credentials: map[string]any{"model_mapping": map[string]any{"my-en": "my-en"}}}},
+		}}
+		h := newGatewayModelsHandlerWithConfig(repo, &config.Config{RunMode: config.RunModeStandard}, nil)
+		for _, id := range []int64{1, 2} {
+			list := requestModelForTest(h, &service.Group{ID: id, Platform: platform}, "", "")
+			require.Equal(t, http.StatusOK, list.Code)
+			var got gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(list.Body.Bytes(), &got))
+			if id == 1 {
+				require.Equal(t, []string{"my-en"}, modelIDsForTest(got.Data))
+			} else {
+				require.Empty(t, got.Data)
+			}
+		}
+	}
+}
+
 func TestGatewayModels_OpenCodeGoCatalog(t *testing.T) {
 	const platform = service.PlatformOpenCodeGo
 	const emptyGroup, boundGroup, unmappedGroup int64 = 71, 72, 73

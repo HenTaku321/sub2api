@@ -20,7 +20,8 @@ type PlatformCatalog struct {
 // PlatformCatalogEntry 描述一个具体平台；MultiProtocol 仅多协议 API Key 供应商有值。
 type PlatformCatalogEntry struct {
 	domain.PlatformSpec
-	MultiProtocol *ProviderProfileInfo `json:"multi_protocol,omitempty"`
+	MultiProtocol              *ProviderProfileInfo `json:"multi_protocol,omitempty"`
+	TranslationPricePerMillion float64              `json:"translation_price_per_million,omitempty"`
 }
 
 // ProviderProfileInfo 是 ProviderProfile 的对外形状。
@@ -51,8 +52,9 @@ func BuildPlatformCatalog() PlatformCatalog {
 	}
 	for _, spec := range specs {
 		catalog.Platforms = append(catalog.Platforms, PlatformCatalogEntry{
-			PlatformSpec:  spec,
-			MultiProtocol: providerProfileInfo(LookupProviderProfile(spec.ID)),
+			PlatformSpec:               spec,
+			MultiProtocol:              providerProfileInfo(LookupProviderProfile(spec.ID)),
+			TranslationPricePerMillion: translationPricePerMillion(spec.ID),
 		})
 	}
 	return catalog

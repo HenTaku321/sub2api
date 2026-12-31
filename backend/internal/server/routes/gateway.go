@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -674,6 +675,18 @@ func dispatchOpenAICompatibleCountTokens(c *gin.Context, compatibleHandler, grok
 	}
 }
 
+// Translation providers share the Chat Completions handler, not the other
+// OpenAI endpoints (some of which also select by chat capability).
+func translationRouteAllowed(c *gin.Context) bool {
+	switch c.Request.Method {
+	case http.MethodPost:
+		return strings.HasSuffix(c.FullPath(), "/chat/completions")
+	case http.MethodGet:
+		return strings.HasSuffix(c.FullPath(), "/models") || strings.HasSuffix(c.FullPath(), "/models/:model") || strings.HasSuffix(c.FullPath(), "/usage")
+	}
+	return false
+}
+
 func compositeTargetPlatformMiddleware(
 	resolver *service.CompositeRouteResolver,
 	videoReadEnabled ...func(context.Context, *service.APIKey) bool,
@@ -687,6 +700,10 @@ func compositeTargetPlatformMiddleware(
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
+		if ok && apiKey != nil && apiKey.Group != nil && service.IsTranslationPlatform(apiKey.Group.Platform) && !translationRouteAllowed(c) {
+			writeCompositeRouteAdmissionError(c, http.StatusBadRequest, "Translation models only support /v1/chat/completions")
+			return
+		}
 		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
 			c.Next()
 			return
@@ -736,6 +753,19 @@ func compositeTargetPlatformMiddleware(
 				// 以请求错误拒绝（带模型名与原因），信封按入站 endpoint 协议选择。
 				writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q cannot be resolved to any platform in this composite group (%s)", model, decision.Reason))
 				return
+			}
+			if service.IsTranslationPlatform(decision.TargetPlatform) && !translationRouteAllowed(c) {
+				writeCompositeRouteAdmissionError(c, http.StatusBadRequest, "Translation models only support /v1/chat/completions")
+				return
+			}
+			// Mixed gateway pools use the generic forwarder, which has no translation adapter.
+			if slices.ContainsFunc(decision.CandidatePlatforms, service.IsTranslationPlatform) &&
+				(!translationRouteAllowed(c) || !isCompositeOpenAIFamilyPool(decision.CandidatePlatforms)) {
+				decision.CandidatePlatforms = slices.DeleteFunc(slices.Clone(decision.CandidatePlatforms), service.IsTranslationPlatform)
+				if len(decision.CandidatePlatforms) == 0 {
+					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, "Translation models only support /v1/chat/completions")
+					return
+				}
 			}
 			if isCompositePoolResponsesContinuation(c, decision, body) {
 				// 续链绑定只由 OpenAI 网关链创建，归属账号必然属于 OpenAI 兼容族：候选池收窄到

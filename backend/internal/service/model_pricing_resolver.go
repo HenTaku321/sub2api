@@ -79,7 +79,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 			stripped.Intervals = nil
 			groupPricing = &stripped
 		}
-		resolved := r.resolveConfiguredPricing(groupPricing, input.Model, PricingSourceGroup)
+		resolved := r.resolveConfiguredPricing(ctx, groupPricing, input, PricingSourceGroup)
 		resolved.longContextPricingEnabled = longContextPricingEnabled
 		return resolved
 	}
@@ -106,7 +106,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 	}
 
 	// 1. 获取基础定价
-	basePricing, source := r.resolveBasePricing(input.Model)
+	basePricing, source := r.resolveBasePricing(ctx, input)
 
 	resolved := &ResolvedPricing{
 		Mode:                   BillingModeToken,
@@ -128,7 +128,7 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 	return resolved
 }
 
-func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPricing, model, source string) *ResolvedPricing {
+func (r *ModelPricingResolver) resolveConfiguredPricing(ctx context.Context, config *ChannelModelPricing, input PricingInput, source string) *ResolvedPricing {
 	mode := config.BillingMode
 	if mode == "" {
 		mode = BillingModeToken
@@ -138,7 +138,7 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPric
 		r.applyRequestTierOverrides(config, resolved)
 		return resolved
 	}
-	resolved.BasePricing, _ = r.resolveBasePricing(model)
+	resolved.BasePricing, _ = r.resolveBasePricing(ctx, input)
 	resolved.SupportsCacheBreakdown = resolved.BasePricing != nil && resolved.BasePricing.SupportsCacheBreakdown
 	r.applyTokenOverrides(config, resolved)
 	return resolved
@@ -198,7 +198,19 @@ func matchGroupModelPricingOnce(group *Group, model string) *ChannelModelPricing
 }
 
 // resolveBasePricing 从 LiteLLM 或 Fallback 获取基础定价
-func (r *ModelPricingResolver) resolveBasePricing(model string) (*ModelPricing, string) {
+func (r *ModelPricingResolver) resolveBasePricing(ctx context.Context, input PricingInput) (*ModelPricing, string) {
+	// Translation aliases are admin-defined and can coincide with LLM names.
+	// Price by platform before applying the usual channel/group overrides.
+	if input.Group != nil {
+		platform := input.Group.Platform
+		if platform == PlatformComposite {
+			platform, _ = ResolvedTargetPlatformFromContext(ctx)
+		}
+		if price := translationPricePerMillion(platform); price > 0 {
+			return &ModelPricing{InputPricePerToken: price / 1e6}, PricingSourceFallback
+		}
+	}
+	model := input.Model
 	pricing, err := r.billingService.GetModelPricing(model)
 	if err != nil {
 		slog.Debug("failed to get model pricing from LiteLLM, using fallback",

@@ -346,6 +346,22 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('preserves redacted DeepL credentials and custom translation targets', async () => {
+    const account = { ...buildAccount(), type: 'apikey', platform: 'deepl', credentials: {
+      deepl_plan: 'pro', translation_targets: { custom: 'ES' }
+    } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = updateAccountMock.mock.calls[0][1]
+    expect(payload.credentials).toMatchObject(account.credentials)
+    expect(payload.credentials).not.toHaveProperty('api_key')
+    expect(payload.credentials).not.toHaveProperty('base_url')
+    expect(payload.upstream_billing_probe_enabled).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('loads and updates OAuth retries independently of pool mode', async () => {
     const account = { ...buildAccount(), type: 'oauth', credentials: {
       access_token: 'synthetic-token', same_account_retry_enabled: true, pool_mode_retry_count: 2,

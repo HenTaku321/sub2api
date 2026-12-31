@@ -1,5 +1,19 @@
 export default {
     accounts: {
+      translation: {
+        inputPrice: 'Source price (USD / million characters)',
+        characters: 'Characters',
+        google: 'Unofficial Google Translate endpoint. No key required; availability and rate limits may vary.',
+        plan: 'Plan',
+        keepKey: 'Leave blank to keep the current key',
+        model: 'Model name',
+        language: 'Target language code',
+        remove: 'Remove model',
+        add: 'Add model',
+        hint: '/v1/chat/completions translates only the last user message (text only, up to 5,000 characters). Use target codes supported by the provider.',
+        price: 'Site default: USD {price} per million source characters. One Unicode code point counts as one input unit; output is free. Override the input rate in group or channel model pricing.',
+        invalid: 'Enter unique model names, valid language codes and the required API key.'
+      },
       dubias: {
         bank: 'Dubias reference bank',
         templateTitle: 'Codex request template',

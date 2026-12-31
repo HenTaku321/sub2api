@@ -423,6 +423,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
+	if IsTranslationPlatform(account.Platform) {
+		return s.testTranslation(c, account, modelID, prompt, testMode)
+	}
 	if testMode == AccountTestModeEffect {
 		modelID = strings.TrimSpace(modelID)
 		if account.IsSyntheticUITest() || !supportsTextProbePlatform(account) {

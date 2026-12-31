@@ -44,6 +44,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import { isTranslationPlatform } from '@/components/account/translationAccount'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { buildModelMappingObject, getModelsByPlatform } from '@/composables/useModelWhitelist'
 import { useAppStore } from '@/stores/app'
@@ -57,7 +58,7 @@ const appStore = useAppStore()
 const name = ref('')
 const platform = ref('')
 const submitting = ref(false)
-const platformOptions = computed(() => CONCRETE_PLATFORM_OPTIONS.filter(option => option.value !== 'antigravity'))
+const platformOptions = computed(() => CONCRETE_PLATFORM_OPTIONS.filter(option => option.value !== 'antigravity' && !isTranslationPlatform(option.value)))
 const crossPlatform = computed(() => platform.value !== props.account?.platform)
 
 watch(() => [props.show, props.account] as const, () => {

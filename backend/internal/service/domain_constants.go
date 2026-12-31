@@ -54,6 +54,8 @@ const (
 	PlatformCline       = domain.PlatformCline
 	// PlatformOllamaCloud 是 Ollama Cloud 订阅制聚合上游。
 	PlatformOllamaCloud = domain.PlatformOllamaCloud
+	PlatformGoogle      = domain.PlatformGoogle
+	PlatformDeepL       = domain.PlatformDeepL
 	PlatformComposite   = domain.PlatformComposite
 	// PlatformKiro is retained for unsupported-platform threshold tests and legacy
 	// account rows. Scheduling-threshold evaluation never pauses kiro accounts.

@@ -49,7 +49,7 @@
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
           <label class="input-label mb-0">{{ t('admin.accounts.accountName') }}</label>
           <UpstreamGroupSyncButton
-            v-if="form.type === 'apikey'"
+            v-if="form.type === 'apikey' && !isTranslationPlatform(form.platform)"
             v-model:name="form.name"
             v-model:notes="form.notes"
             :source="upstreamGroupSource"
@@ -66,7 +66,7 @@
           :placeholder="t('admin.accounts.enterAccountName')"
           data-tour="account-form-name"
         />
-        <p v-if="form.type === 'apikey' && upstreamGroupSyncEnabled" class="input-hint">
+        <p v-if="form.type === 'apikey' && !isTranslationPlatform(form.platform) && upstreamGroupSyncEnabled" class="input-hint">
           {{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}
         </p>
       </div>
@@ -266,7 +266,7 @@
             :key="spec.id"
             type="button"
             :data-testid="`platform-button-${spec.id}`"
-            @click="selectGenericMultiProtocolPlatform(spec.id)"
+            @click="selectExtraApiKeyPlatform(spec.id)"
             :class="[
               'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === spec.id
@@ -289,6 +289,21 @@
           >
             <PlatformIcon platform="ollama_cloud" size="sm" />
             Ollama
+          </button>
+        </div>
+        <div class="mt-2 flex rounded-lg bg-gray-100 p-1 dark:bg-dark-700" data-testid="platform-row-translation">
+          <button
+            v-for="spec in translationPlatforms"
+            :key="spec.id"
+            type="button"
+            :data-testid="`platform-button-${spec.id}`"
+            class="flex-1 rounded-md px-3 py-2.5 text-sm font-medium transition-all"
+            :class="form.platform === spec.id
+              ? 'bg-white text-primary-600 shadow-sm dark:bg-dark-600 dark:text-primary-400'
+              : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'"
+            @click="selectExtraApiKeyPlatform(spec.id)"
+          >
+            {{ spec.display_name }}
           </button>
         </div>
       </div>
@@ -1649,7 +1664,8 @@
       </div>
 
       <!-- API Key input (only for apikey type, excluding Antigravity which has its own fields) -->
-      <div v-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
+      <TranslationAccountFields v-if="isTranslationPlatform(form.platform)" v-model="translationForm" :platform="form.platform" />
+      <div v-else-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
         <div v-if="!isMultiProtocolPlatform || apiProtocol !== 'adaptive'">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
@@ -4532,6 +4548,8 @@ import Select from '@/components/common/Select.vue'
 import OpenAICompactAccountField from './OpenAICompactAccountField.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import TranslationAccountFields from './TranslationAccountFields.vue'
+import { isTranslationPlatform, loadTranslationForm, translationCredentials } from './translationAccount'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4810,6 +4828,7 @@ const submitting = ref(false)
 const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>('oauth-based') // UI selection for account category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const apiKeyBaseUrl = ref('https://api.anthropic.com')
+const translationForm = ref(loadTranslationForm('google'))
 const apiKeyValue = ref('')
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
@@ -4855,6 +4874,7 @@ function hasDedicatedMultiProtocolForm(platform: string): boolean {
 const isGenericMultiProtocolPlatform = computed(
   () => isMultiProtocolPlatform.value && !hasDedicatedMultiProtocolForm(form.platform)
 )
+const translationPlatforms = computed(() => listPlatforms().filter(spec => isTranslationPlatform(spec.id)))
 const extraMultiProtocolPlatforms = computed(() =>
   listPlatforms().filter(spec => !!spec.multi_protocol && !hasDedicatedMultiProtocolForm(spec.id))
 )
@@ -5002,10 +5022,11 @@ function selectOllamaCloudPlatform() {
   modelRestrictionMode.value = 'whitelist'
   allowedModels.value = [...getModelsByPlatform('ollama_cloud')]
 }
-function selectGenericMultiProtocolPlatform(platform: string) {
+function selectExtraApiKeyPlatform(platform: string) {
   form.platform = platform
   form.type = 'apikey'
   accountCategory.value = 'apikey'
+  if (isTranslationPlatform(platform)) return
   apiProtocol.value = 'adaptive'
   accountMode.value = resolveProviderAccountMode(platform, undefined)
   apiKeyBaseUrl.value = defaultCNBaseUrl(platform, accountMode.value, apiProtocol.value)
@@ -5682,6 +5703,7 @@ watch(
 watch(
   () => form.platform,
   (newPlatform) => {
+    translationForm.value = loadTranslationForm(newPlatform)
     // Reset base URL based on platform
     if (isMultiProtocolApiKeyPlatform(newPlatform)) {
       apiKeyBaseUrl.value = defaultCNBaseUrl(newPlatform, currentOpenCodeOrCNMode(), apiProtocol.value)
@@ -6718,6 +6740,16 @@ const handleSubmit = async () => {
     return
   }
 
+  if (isTranslationPlatform(form.platform)) {
+    const credentials = translationCredentials(form.platform, translationForm.value)
+    if (!credentials) {
+      appStore.showError(t('admin.accounts.translation.invalid'))
+      return
+    }
+    await createAccountAndFinish(form.platform, 'apikey', credentials)
+    return
+  }
+
   // For apikey type, create directly
   if (!apiKeyValue.value.trim()) {
     appStore.showError(t('admin.accounts.pleaseEnterApiKey'))
@@ -6986,10 +7018,8 @@ const createAccountAndFinish = async (
     rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     expires_at: form.expires_at,
-    // 上游倍率探测对全部 API-key 平台开放（antigravity upstream 走本 helper）；
-    // 非 apikey 类型（bedrock/oauth）不传，后端不动作。
-    upstream_billing_probe_enabled: type === 'apikey' ? upstreamBillingAutoProbeEnabled.value : undefined,
-    upstream_billing_group_sync_enabled: type === 'apikey' ? upstreamGroupSyncEnabled.value : undefined,
+    upstream_billing_probe_enabled: type === 'apikey' && !isTranslationPlatform(platform) ? upstreamBillingAutoProbeEnabled.value : undefined,
+    upstream_billing_group_sync_enabled: type === 'apikey' && !isTranslationPlatform(platform) ? upstreamGroupSyncEnabled.value : undefined,
     auto_pause_on_expired: autoPauseOnExpired.value
   })
 }

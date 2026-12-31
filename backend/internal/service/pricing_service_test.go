@@ -194,9 +194,9 @@ func TestBillingService_DefaultPricingOnlyForChargedRates(t *testing.T) {
 		{"image at custom input", UsageTokens{InputTokens: 10, ImageInputTokens: 10}, PricingInterval{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resolved := resolver.resolveConfiguredPricing(&ChannelModelPricing{
+			resolved := resolver.resolveConfiguredPricing(t.Context(), &ChannelModelPricing{
 				InputPrice: &price, Intervals: []PricingInterval{tc.interval},
-			}, alias, PricingSourceChannel)
+			}, PricingInput{Model: alias}, PricingSourceChannel)
 			cost, err := bs.CalculateCostUnified(CostInput{
 				Model: alias, Tokens: tc.tokens, RateMultiplier: 1, Resolver: resolver, Resolved: resolved,
 			})

@@ -146,6 +146,7 @@ docs/*
 !docs/COMPOSITE_GROUPS.md
 !docs/TRAFFIC_STATISTICS.md
 !docs/ACCOUNT_RETRY.md
+!docs/TRANSLATION.md
 !docs/PLUGIN_DEVELOPMENT.md
 !docs/channel-monitor-v2-safe-defaults.md
 !docs/codex-credits.md
